@@ -103,6 +103,17 @@ func TestCapFallbackSessionIsClearedAgainAfterTheInterruptedTurnIsSaved(t *testi
 	}
 }
 
+// The loop's real dependency wiring must hand the pipeline the budget-stop hooks
+// (a hand-built PipelineDeps in a test would not notice a missing line).
+func TestBuildPipelineDepsWiresTheBudgetStopHooks(t *testing.T) {
+	l := &Loop{id: "a", agentUUID: uuid.New(), provider: &stubProvider{}, model: "m", sessions: &nopSessionStore{}}
+	deps := l.buildPipelineDeps(&RunRequest{SessionKey: "k", RunID: "r"}, nil)
+	if deps.FlushMessages == nil || deps.UpdateMetadata == nil || deps.AfterBudgetStop == nil {
+		t.Fatalf("FlushMessages=%v UpdateMetadata=%v AfterBudgetStop=%v, want all wired",
+			deps.FlushMessages != nil, deps.UpdateMetadata != nil, deps.AfterBudgetStop != nil)
+	}
+}
+
 // warmCapfbSessions writes the .jsonl the real CLI would leave for every capfb
 // work dir under cli.workBase, making those sessions warm.
 func warmCapfbSessions(t *testing.T, cli *fakeCLI, home string, argv []string) {

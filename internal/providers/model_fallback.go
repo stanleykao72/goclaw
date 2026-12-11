@@ -143,6 +143,14 @@ type capSessionResetter interface {
 // and replay the loop history. A failure only logs a Warn.
 func (p *ModelFallbackProvider) resetCapFallbackSessions(req ChatRequest) {
 	key, _ := req.Options[OptSessionKey].(string)
+	p.ResetCapFallbackSessionsFor(key)
+}
+
+// ResetCapFallbackSessionsFor is resetCapFallbackSessions for a session key. The
+// pipeline calls it once more after the interrupted turn has been saved: a run
+// of the same session that started between the first reset and the save would
+// otherwise leave a warm CLI session that does not contain that turn.
+func (p *ModelFallbackProvider) ResetCapFallbackSessionsFor(key string) {
 	if key == "" {
 		return
 	}

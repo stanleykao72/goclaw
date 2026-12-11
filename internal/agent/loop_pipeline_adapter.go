@@ -189,6 +189,7 @@ func (l *Loop) buildPipelineDeps(req *RunRequest, bridgeRS *runState) pipeline.P
 			l.emitSessionCompleted(ctx, sessionKey, req.UserID, msgCount, tokensUsed)
 		},
 		UpdateMetadata:   cb.updateMetadata,
+		AfterBudgetStop:  cb.afterBudgetStop,
 		BootstrapCleanup: cb.bootstrapCleanup,
 		MaybeSummarize:   cb.maybeSummarize,
 	}

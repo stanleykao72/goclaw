@@ -67,6 +67,7 @@ func (l *Loop) pipelineCallbacks(req *RunRequest, bridgeRS *runState) pipelineCa
 		sanitizeContent:    SanitizeAssistantContent,
 		flushMessages:      l.makeFlushMessages(req),
 		updateMetadata:     l.makeUpdateMetadata(req),
+		afterBudgetStop:    l.makeAfterBudgetStop(),
 		bootstrapCleanup:   l.makeBootstrapCleanup(),
 		maybeSummarize:     l.maybeSummarize,
 	}
@@ -96,8 +97,9 @@ type pipelineCallbackSet struct {
 	sanitizeContent    func(string) string
 	flushMessages      func(ctx context.Context, sessionKey string, msgs []providers.Message) error
 	updateMetadata     func(ctx context.Context, sessionKey string, usage, lastUsage providers.Usage, msgCount int) error
+	afterBudgetStop    func(ctx context.Context, state *pipeline.RunState)
 	bootstrapCleanup   func(ctx context.Context, state *pipeline.RunState) error
-	maybeSummarize     func(ctx context.Context, sessionKey string, midLoopCompacted bool)
+	maybeSummarize    func(ctx context.Context, sessionKey string, midLoopCompacted bool)
 }
 
 func (l *Loop) makeResolveWorkspace(req *RunRequest) func(ctx context.Context, input *pipeline.RunInput) (*workspace.WorkspaceContext, error) {
@@ -800,7 +802,17 @@ func (l *Loop) makeUpdateMetadata(req *RunRequest) func(ctx context.Context, ses
 	}
 }
 
-func (l *Loop) makeSkillPostscript() func(ctx context.Context, content string, totalToolCalls int) string {
+// makeAfterBudgetStop clears the cap-fallback CLI sessions again once the
+// interrupted turn is saved (see pipeline.PipelineDeps.AfterBudgetStop).
+func (l *Loop) makeAfterBudgetStop() func(ctx context.Context, state *pipeline.RunState) {
+	return func(_ context.Context, state *pipeline.RunState) {
+		if r, ok := state.Provider.(interface{ ResetCapFallbackSessionsFor(sessionKey string) }); ok && state.Input != nil {
+			r.ResetCapFallbackSessionsFor(state.Input.SessionKey)
+		}
+	}
+}
+
+func (l *Loop) makeSkillPostscript()func(ctx context.Context, content string, totalToolCalls int) string {
 	if !l.skillEvolve || l.skillNudgeInterval <= 0 {
 		return nil // disabled — FinalizeStage skips
 	}

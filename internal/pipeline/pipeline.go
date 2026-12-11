@@ -91,6 +91,11 @@ func (p *Pipeline) persistOnBudgetStop(ctx context.Context, state *RunState, err
 			slog.Warn("budget stop session save failed", "err", merr)
 		}
 	}
+	// Now that the turn is saved: a run of the same session that started after
+	// the provider's own reset may have left a warm session without this turn.
+	if p.Deps.AfterBudgetStop != nil {
+		p.Deps.AfterBudgetStop(bgCtx, state)
+	}
 }
 
 // Run executes the full pipeline for a single agent run.
