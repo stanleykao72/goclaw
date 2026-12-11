@@ -545,12 +545,21 @@ var ErrCLIMessageTooLarge = errors.New("message too large to send to the CLI")
 func coldSeedUserMsg(priorTurns []Message, userMsg string, viaArgv bool) (string, error) {
 	budget := coldArgvMaxBytes
 	if viaArgv {
-		if len(userMsg) > coldArgvMaxBytes {
-			return "", fmt.Errorf("%w (%d bytes, limit %d)", ErrCLIMessageTooLarge, len(userMsg), coldArgvMaxBytes)
+		if err := checkArgvMessage(userMsg, true); err != nil {
+			return "", err
 		}
 		budget = coldArgvMaxBytes - len(userMsg)
 	}
 	return buildColdSeedPreambleWithin(priorTurns, budget) + userMsg, nil
+}
+
+// checkArgvMessage refuses a message that cannot be passed as one argv string
+// (warm and cold sessions alike). viaArgv=false (stdin, images) is never refused.
+func checkArgvMessage(userMsg string, viaArgv bool) error {
+	if viaArgv && len(userMsg) > coldArgvMaxBytes {
+		return fmt.Errorf("%w (%d bytes, limit %d)", ErrCLIMessageTooLarge, len(userMsg), coldArgvMaxBytes)
+	}
+	return nil
 }
 
 func turnBytes(turn []string) int {

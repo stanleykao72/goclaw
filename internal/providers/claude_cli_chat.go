@@ -45,6 +45,8 @@ func (p *ClaudeCLIProvider) Chat(ctx context.Context, req ChatRequest) (*ChatRes
 			return nil, err
 		}
 		userMsg = seeded
+	} else if err := checkArgvMessage(userMsg, len(images) == 0); err != nil {
+		return nil, err // warm session: the message still travels through argv
 	}
 	disableTools := extractBoolOpt(req.Options, OptDisableTools)
 	bc := bridgeContextFromOpts(req.Options)
@@ -146,6 +148,8 @@ func (p *ClaudeCLIProvider) ChatStream(ctx context.Context, req ChatRequest, onC
 			return nil, err
 		}
 		userMsg = seeded
+	} else if err := checkArgvMessage(userMsg, len(images) == 0); err != nil {
+		return nil, err // warm session: the message still travels through argv
 	}
 	disableTools := extractBoolOpt(req.Options, OptDisableTools)
 	bc := bridgeContextFromOpts(req.Options)

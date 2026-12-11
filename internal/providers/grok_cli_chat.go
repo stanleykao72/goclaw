@@ -48,6 +48,8 @@ func (p *GrokCLIProvider) Chat(ctx context.Context, req ChatRequest) (*ChatRespo
 			return nil, err
 		}
 		userMsg = seeded
+	} else if err := checkArgvMessage(userMsg, true); err != nil {
+		return nil, err // warm session: the message still travels through argv
 	}
 
 	args := buildGrokArgs(model, userMsg, systemPrompt, p.permMode, "json", workDir, cliSessionID, exists)
@@ -97,6 +99,8 @@ func (p *GrokCLIProvider) ChatStream(ctx context.Context, req ChatRequest, onChu
 			return nil, err
 		}
 		userMsg = seeded
+	} else if err := checkArgvMessage(userMsg, true); err != nil {
+		return nil, err // warm session: the message still travels through argv
 	}
 
 	args := buildGrokArgs(model, userMsg, systemPrompt, p.permMode, "streaming-json", workDir, cliSessionID, exists)
