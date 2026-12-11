@@ -43,6 +43,20 @@ func (e *FailoverSummaryError) Error() string {
 	return b.String()
 }
 
+// Unwrap exposes only the budget-refusal attempts' errors, so
+// errors.Is(err, <usage-cap sentinel>) holds when the cap refused a candidate
+// while other attempt errors (a timeout, say) do not start matching through
+// the summary.
+func (e *FailoverSummaryError) Unwrap() []error {
+	var out []error
+	for _, a := range e.Attempts {
+		if a.Classification.Kind == "budget_refusal" && a.Err != nil {
+			out = append(out, a.Err)
+		}
+	}
+	return out
+}
+
 // isProfileRotatable returns true for transient errors where rotating API key/profile may help.
 func isProfileRotatable(reason FailoverReason) bool {
 	switch reason {
