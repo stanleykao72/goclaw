@@ -44,6 +44,12 @@ func makeSeedExternalTools(st store.MCPServerStore, pool *Pool, gc GrantChecker,
 		if agentID == uuid.Nil || tenantID == uuid.Nil {
 			return ctx
 		}
+		// Spec "Unverified sender gets no personal tools": per-user credential
+		// tools are keyed by the acting user (sender, or userID in a DM), which
+		// is only trustworthy when the signature verified the sender (direct
+		// chats as well as groups). ResolveExternalBridgeToolsVerified drops those
+		// servers for an unverified sender but keeps shared-credential ones.
+		senderVerified := tools.BridgeSenderVerifiedFromCtx(ctx)
 		// NOTE: this ctx UserID is the middleware-set (pre-actor) header value —
 		// it feeds ResolveActorUserID ONLY. Any cred/pool lookup must use the
 		// resolved actorID returned below, never this ctx UserID directly.
@@ -52,8 +58,8 @@ func makeSeedExternalTools(st store.MCPServerStore, pool *Pool, gc GrantChecker,
 		channelType := tools.ToolChannelTypeFromCtx(ctx)
 		peerKind := tools.ToolPeerKindFromCtx(ctx)
 
-		extTools, actorID, err := ResolveExternalBridgeTools(ctx, st, pool, gc,
-			tenantID, agentID, userID, senderID, peerKind, channelType)
+		extTools, actorID, err := ResolveExternalBridgeToolsVerified(ctx, st, pool, gc,
+			tenantID, agentID, userID, senderID, peerKind, channelType, senderVerified)
 		if err != nil || len(extTools) == 0 {
 			return ctx
 		}

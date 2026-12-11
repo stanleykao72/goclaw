@@ -2,8 +2,22 @@ package config
 
 import (
 	"encoding/json"
+	"net/url"
 	"strconv"
 )
+
+const BrowserRemoteURLSystemConfigKey = "tools.browser.remote_url"
+
+// BrowserRemoteURLIsPrivate reports whether an endpoint may contain credentials.
+// Only a bare discovery origin can be written to plain-text system settings.
+func BrowserRemoteURLIsPrivate(address string) bool {
+	if address == "" {
+		return false
+	}
+	parsed, err := url.Parse(address)
+	return err != nil || parsed.Host == "" || parsed.User != nil || parsed.ForceQuery ||
+		parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/")
+}
 
 // ApplySystemConfigs overlays system_configs DB values onto the in-memory config.
 // Called after startup seed and after config.apply/patch to keep cfg.* in sync with DB.
@@ -51,7 +65,11 @@ func (c *Config) ApplySystemConfigs(configs map[string]string) {
 	integer("gateway.inbound_debounce_ms", &c.Gateway.InboundDebounceMs)
 	boolean("gateway.block_reply", &c.Gateway.BlockReply)
 	boolean("gateway.tool_status", &c.Gateway.ToolStatus)
+	boolean("gateway.team_work_classify", &c.Gateway.TeamWorkClassify)
 	integer("gateway.task_recovery_interval_sec", &c.Gateway.TaskRecoveryIntervalSec)
+	integer("gateway.webhook_async_timeout_sec", &c.Gateway.WebhookAsyncTimeoutSec)
+	integer("gateway.webhook_sync_timeout_sec", &c.Gateway.WebhookSyncTimeoutSec)
+	boolean("gateway.webhook_stream", &c.Gateway.WebhookStream)
 
 	// Background workers (vault enrichment, consolidation)
 	str("background.provider", &c.Gateway.BackgroundProvider)
@@ -68,7 +86,11 @@ func (c *Config) ApplySystemConfigs(configs map[string]string) {
 	}
 	boolValue("tools.browser.enabled", &c.Tools.Browser.Enabled)
 	boolValue("tools.browser.headless", &c.Tools.Browser.Headless)
-	str("tools.browser.remote_url", &c.Tools.Browser.RemoteURL)
+	// Settings for legacy discovery origins can still come from the database.
+	// A complete endpoint from file or environment must survive every readback.
+	if !BrowserRemoteURLIsPrivate(c.Tools.Browser.RemoteURL) {
+		str(BrowserRemoteURLSystemConfigKey, &c.Tools.Browser.RemoteURL)
+	}
 	integer("tools.browser.action_timeout_ms", &c.Tools.Browser.ActionTimeoutMs)
 	integer("tools.browser.idle_timeout_ms", &c.Tools.Browser.IdleTimeoutMs)
 	integer("tools.browser.max_pages", &c.Tools.Browser.MaxPages)
@@ -82,6 +104,9 @@ func (c *Config) ApplySystemConfigs(configs map[string]string) {
 	boolValue(SkillSlashPartialMatchingSystemConfigKey, &c.Skills.SlashCommands.PartialMatching)
 	str(SkillSlashCommandPrefixSystemConfigKey, &c.Skills.SlashCommands.Prefix)
 
+	// Providers
+	integer("providers.request_timeout_sec", &c.Providers.RequestTimeoutSec)
+
 	// TTS
 	str("tts.provider", &c.Tts.Provider)
 	str("tts.auto", &c.Tts.Auto)
@@ -92,6 +117,7 @@ func (c *Config) ApplySystemConfigs(configs map[string]string) {
 	// Cron
 	integer("cron.max_retries", &c.Cron.MaxRetries)
 	str("cron.default_timezone", &c.Cron.DefaultTimezone)
+	boolValue("cron.command_enabled", &c.Cron.CommandEnabled)
 
 	// Pending message compaction
 	if _, ok := configs["compaction.threshold"]; ok {

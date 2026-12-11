@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -18,6 +19,10 @@ const maxSubagentsInList = 30
 // subagentStatusIcon returns an icon for each subagent task status.
 func subagentStatusIcon(status string) string {
 	switch status {
+	case "queued":
+		return "⏳"
+	case "waiting_child":
+		return "↪️"
 	case "completed":
 		return "✅"
 	case "failed":
@@ -38,8 +43,9 @@ func formatTokenCount(n int64) string {
 }
 
 // handleSubagentsList handles /subagents — lists subagent tasks from DB.
-func (c *Channel) handleSubagentsList(ctx context.Context, chatID int64, isGroup bool, setThread func(*telego.SendMessageParams)) {
+func (c *Channel) handleSubagentsList(ctx context.Context, chatID int64, messageThreadID int, isGroup bool, setThread func(*telego.SendMessageParams)) {
 	chatIDObj := tu.ID(chatID)
+	chatIDStr := strconv.FormatInt(chatID, 10)
 
 	send := func(text string) {
 		msg := tu.Message(chatIDObj, text)
@@ -52,18 +58,20 @@ func (c *Channel) handleSubagentsList(ctx context.Context, chatID int64, isGroup
 		return
 	}
 
-	agentKey := c.AgentID()
-	if agentKey == "" {
-		send("Subagent tasks are not available (no agent configured).")
+	rootAgentID, err := c.effectiveAgentUUID(ctx, chatIDStr, messageThreadID, isGroup)
+	if err != nil {
+		slog.Warn("subagents command: resolve agent UUID failed", "error", err)
+		send("Subagent tasks are not available (agent could not be resolved).")
 		return
 	}
 
-	tasks, err := c.subagentTaskStore.ListByParent(ctx, agentKey, "")
+	tasks, err := c.subagentTaskStore.ListByParent(ctx, rootAgentID, "")
 	if err != nil {
 		slog.Warn("subagents command: ListByParent failed", "error", err)
 		send("Failed to list subagent tasks. Please try again.")
 		return
 	}
+	tasks = filterSelfCloneTasks(tasks)
 
 	if len(tasks) == 0 {
 		send("No subagent tasks found.")
@@ -113,8 +121,9 @@ func (c *Channel) handleSubagentsList(ctx context.Context, chatID int64, isGroup
 }
 
 // handleSubagentDetail handles /subagent <id> — shows detail for a subagent task.
-func (c *Channel) handleSubagentDetail(ctx context.Context, chatID int64, text string, isGroup bool, setThread func(*telego.SendMessageParams)) {
+func (c *Channel) handleSubagentDetail(ctx context.Context, chatID int64, messageThreadID int, text string, isGroup bool, setThread func(*telego.SendMessageParams)) {
 	chatIDObj := tu.ID(chatID)
+	chatIDStr := strconv.FormatInt(chatID, 10)
 
 	send := func(t string) {
 		for _, chunk := range chunkPlainText(t, telegramMaxMessageLen) {
@@ -142,7 +151,13 @@ func (c *Channel) handleSubagentDetail(ctx context.Context, chatID int64, text s
 		return
 	}
 
-	task, err := c.subagentTaskStore.Get(ctx, taskID)
+	rootAgentID, err := c.effectiveAgentUUID(ctx, chatIDStr, messageThreadID, isGroup)
+	if err != nil {
+		slog.Warn("subagent command: resolve agent UUID failed", "error", err)
+		send("Subagent tasks are not available (agent could not be resolved).")
+		return
+	}
+	task, err := c.subagentTaskStore.Get(ctx, rootAgentID, taskID)
 	if err != nil {
 		slog.Warn("subagent command: Get failed", "id", idArg, "error", err)
 		send("Failed to load subagent task. Please try again.")
@@ -150,6 +165,10 @@ func (c *Channel) handleSubagentDetail(ctx context.Context, chatID int64, text s
 	}
 	if task == nil {
 		send(fmt.Sprintf("Task %q not found. Use /subagents to see available tasks.", idArg[:8]))
+		return
+	}
+	if isDelegationCompletion(task) {
+		send(fmt.Sprintf("Task %q is a delegation result; retrieve it with the delegate tool.", idArg[:8]))
 		return
 	}
 
@@ -162,6 +181,12 @@ func (c *Channel) handleSubagentCallback(ctx context.Context, query *telego.Call
 
 	chat := query.Message.GetChat()
 	chatIDObj := tu.ID(chat.ID)
+	chatIDStr := strconv.FormatInt(chat.ID, 10)
+	isGroup := chat.Type == "group" || chat.Type == "supergroup"
+	var messageThreadID int
+	if msg, ok := query.Message.(*telego.Message); ok && msg != nil {
+		messageThreadID = msg.MessageThreadID
+	}
 
 	send := func(text string) {
 		for _, chunk := range chunkPlainText(text, telegramMaxMessageLen) {
@@ -181,7 +206,13 @@ func (c *Channel) handleSubagentCallback(ctx context.Context, query *telego.Call
 		return
 	}
 
-	task, err := c.subagentTaskStore.Get(ctx, taskID)
+	rootAgentID, err := c.effectiveAgentUUID(ctx, chatIDStr, messageThreadID, isGroup)
+	if err != nil {
+		slog.Warn("subagent callback: resolve agent UUID failed", "error", err)
+		send("Subagent tasks are not available (agent could not be resolved).")
+		return
+	}
+	task, err := c.subagentTaskStore.Get(ctx, rootAgentID, taskID)
 	if err != nil {
 		slog.Warn("subagent callback: Get failed", "id", taskIDStr, "error", err)
 		send("Failed to load subagent task.")
@@ -189,6 +220,10 @@ func (c *Channel) handleSubagentCallback(ctx context.Context, query *telego.Call
 	}
 	if task == nil {
 		send(fmt.Sprintf("Task %s not found.", taskIDStr[:8]))
+		return
+	}
+	if isDelegationCompletion(task) {
+		send("This task is a delegation result and is not part of /subagents.")
 		return
 	}
 
@@ -217,4 +252,22 @@ func formatSubagentDetail(t *store.SubagentTaskData) string {
 		sb.WriteString(fmt.Sprintf("\nResult:\n%s\n", truncateStr(*t.Result, 1000)))
 	}
 	return sb.String()
+}
+
+func filterSelfCloneTasks(tasks []store.SubagentTaskData) []store.SubagentTaskData {
+	filtered := tasks[:0]
+	for i := range tasks {
+		if !isDelegationCompletion(&tasks[i]) {
+			filtered = append(filtered, tasks[i])
+		}
+	}
+	return filtered
+}
+
+func isDelegationCompletion(task *store.SubagentTaskData) bool {
+	if task == nil || task.Metadata == nil {
+		return false
+	}
+	kind, _ := task.Metadata["completion_kind"].(string)
+	return kind == "delegate"
 }

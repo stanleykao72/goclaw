@@ -71,6 +71,9 @@ func (f *captureFakePending) DeleteStale(ctx context.Context, olderThan time.Dur
 func (f *captureFakePending) ListGroups(ctx context.Context) ([]store.PendingMessageGroup, error) {
 	return nil, nil
 }
+func (f *captureFakePending) ListArchivedByKey(context.Context, string, string, time.Time, int) ([]store.ArchivedMessage, error) {
+	return nil, nil
+}
 func (f *captureFakePending) CountAll(ctx context.Context) (int64, error) { return 0, nil }
 func (f *captureFakePending) CountByKey(ctx context.Context, channelName, historyKey string) (int, error) {
 	return 0, nil

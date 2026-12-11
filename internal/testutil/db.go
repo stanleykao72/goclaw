@@ -13,13 +13,13 @@ package testutil
 import (
 	"database/sql"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
-	"github.com/golang-migrate/migrate/v4"
-	_ "github.com/golang-migrate/migrate/v4/database/postgres"
-	_ "github.com/golang-migrate/migrate/v4/source/file"
 	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/nextlevelbuilder/goclaw/internal/upgrade"
 )
 
 // defaultTestDSN matches the pgvector test container in the README.
@@ -51,16 +51,12 @@ func TestDB(t *testing.T, migrationsDir string) *sql.DB {
 			sharedDBErr = err
 			return
 		}
-		m, err := migrate.New("file://"+migrationsDir, dsn)
-		if err != nil {
+		// Fork: two lines; migrations_custom/ sits next to migrations/.
+		customDir := filepath.Join(filepath.Dir(migrationsDir), "migrations_custom")
+		if err := upgrade.UpFromDirs(dsn, migrationsDir, customDir); err != nil {
 			sharedDBErr = err
 			return
 		}
-		if err := m.Up(); err != nil && err != migrate.ErrNoChange {
-			sharedDBErr = err
-			return
-		}
-		m.Close()
 		sharedDB = db
 	})
 	if sharedDBErr != nil {

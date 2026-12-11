@@ -1,6 +1,9 @@
 package providers
 
 import (
+	"context"
+	"encoding/json"
+	"os"
 	"testing"
 )
 
@@ -180,43 +183,95 @@ func TestVerifyBridgeContext_ExtraParamOrderMatters(t *testing.T) {
 	}
 }
 
-// --- senderVerified (channelType+senderID) tier tests (fu-j J-substrate) ---
+// --- senderVerified (channelType+senderID) tier tests (fu-j J-substrate; D5 new format) ---
 
-func TestVerifyBridgeContext_SenderVerified(t *testing.T) {
+func TestVerifyBridgeFields_SenderVerified(t *testing.T) {
 	key := "gateway-token"
-	localKey, sessionKey, channelType, senderID := "lk", "sk", "lineworks", "lineworks:42"
+	f := BridgeSigFields{AgentID: "a", UserID: "u", Channel: "ch", ChatID: "cid", PeerKind: "direct", Workspace: "/ws", TenantID: "ten",
+		LocalKey: "lk", SessionKey: "sk", ChannelType: "lineworks", SenderID: "lineworks:42"}
 
 	// (a) Sign WITH channelType+senderID differs from WITHOUT.
-	full := SignBridgeContext(key, "a", "u", "ch", "cid", "direct", "/ws", "ten", localKey, sessionKey, channelType, senderID)
-	base := SignBridgeContext(key, "a", "u", "ch", "cid", "direct", "/ws", "ten", localKey, sessionKey)
-	if full == base {
+	full := SignBridgeFields(key, f)
+	noSender := f
+	noSender.ChannelType, noSender.SenderID = "", ""
+	if full == SignBridgeFields(key, noSender) {
 		t.Error("signature with channelType+senderID must differ from without")
 	}
 
-	// (b) Full tier (4 extras) → senderVerified=true.
-	ok, tenantV, senderV := VerifyBridgeContext(key, "a", "u", "ch", "cid", "direct", "/ws", "ten", full, localKey, sessionKey, channelType, senderID)
-	if !ok || !tenantV || !senderV {
-		t.Errorf("full tier: ok=%v tenantVerified=%v senderVerified=%v, want all true", ok, tenantV, senderV)
+	// (b) New-format full signature -> everything verified.
+	if v := VerifyBridgeFields(key, f, full); !v.OK || !v.TenantVerified || !v.SenderVerified {
+		t.Errorf("new format: %+v, want all true", v)
 	}
 
-	// (c) Pre-channelType session (signed [localKey,sessionKey]) verified by new
-	// code passing 4 extras → matches L2 fallback → senderVerified=false.
-	ok, tenantV, senderV = VerifyBridgeContext(key, "a", "u", "ch", "cid", "direct", "/ws", "ten", base, localKey, sessionKey, channelType, senderID)
-	if !ok || !tenantV {
-		t.Errorf("L2 fallback: ok=%v tenantVerified=%v, want true,true", ok, tenantV)
-	}
-	if senderV {
-		t.Error("L2 fallback must return senderVerified=false (sender extras not in original sig)")
+	// (c) Pre-channelType session (signed [localKey,sessionKey] in the old format)
+	// verified with sender headers present -> accepted, sender NOT verified.
+	base := SignBridgeContext(key, "a", "u", "ch", "cid", "direct", "/ws", "ten", "lk", "sk")
+	if v := VerifyBridgeFields(key, f, base); !v.OK || !v.TenantVerified || v.SenderVerified {
+		t.Errorf("old format: %+v, want ok+tenant verified, sender unverified", v)
 	}
 
-	// (d) Forge resistance: attacker holds a valid OLD-format (base) sig and
-	// injects a DIFFERENT senderID. Must verify ok via fallback but
-	// senderVerified=false, so the bridge resolves zero creds under the forged sender.
-	ok, _, senderV = VerifyBridgeContext(key, "a", "u", "ch", "cid", "direct", "/ws", "ten", base, localKey, sessionKey, "lineworks", "attacker:99")
-	if !ok {
-		t.Error("forge case: base sig should still verify via fallback")
+	// (d) Forge resistance: attacker holds a valid OLD-format sig and injects a
+	// DIFFERENT senderID. Accepted via the fallback tier but sender unverified, so
+	// the bridge resolves zero creds under the forged sender.
+	forged := f
+	forged.ChannelType, forged.SenderID = "lineworks", "attacker:99"
+	if v := VerifyBridgeFields(key, forged, base); !v.OK || v.SenderVerified {
+		t.Errorf("forge case: %+v, want ok and sender unverified", v)
 	}
-	if senderV {
-		t.Error("forge case: injected senderID must NOT be senderVerified")
+}
+
+func TestBridgeContextFromOptsCarriesDelegationArtifactContext(t *testing.T) {
+	got := bridgeContextFromOpts(map[string]any{
+		OptAgentID:          "agent-id",
+		OptWorkspace:        "/runtime/outputs",
+		OptDelegationID:     "delegation-id",
+		OptDelegationInputs: "/runtime/inputs",
+	})
+
+	if got.DelegationID != "delegation-id" || got.DelegationInputs != "/runtime/inputs" {
+		t.Fatalf("delegation bridge context = %#v", got)
+	}
+}
+
+func TestWriteMCPConfigSignsDelegationArtifactHeaders(t *testing.T) {
+	t.Setenv("GOCLAW_DATA_DIR", t.TempDir())
+	const (
+		token      = "gateway-token"
+		sessionKey = "session-key"
+	)
+	data := &MCPConfigData{GatewayAddr: "127.0.0.1:18790", GatewayToken: token}
+	bc := BridgeContext{
+		AgentID:          "agent-id",
+		Workspace:        "/runtime/outputs",
+		DelegationID:     "delegation-id",
+		DelegationInputs: "/runtime/inputs",
+	}
+	path := data.WriteMCPConfig(context.Background(), sessionKey, bc)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		MCPServers map[string]struct {
+			Headers map[string]string `json:"headers"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	headers := cfg.MCPServers["goclaw-bridge"].Headers
+	if headers["X-Delegation-ID"] != bc.DelegationID ||
+		headers["X-Delegation-Inputs"] != bc.DelegationInputs {
+		t.Fatalf("delegation headers = %#v", headers)
+	}
+	wantSig := SignBridgeFields(token, BridgeSigFields{
+		AgentID:          bc.AgentID,
+		Workspace:        bc.Workspace,
+		SessionKey:       sessionKey,
+		DelegationID:     bc.DelegationID,
+		DelegationInputs: bc.DelegationInputs,
+	})
+	if headers["X-Bridge-Sig"] != wantSig {
+		t.Fatal("delegation headers were not covered by the exact bridge signature")
 	}
 }

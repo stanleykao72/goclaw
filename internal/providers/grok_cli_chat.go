@@ -49,10 +49,11 @@ func (p *GrokCLIProvider) Chat(ctx context.Context, req ChatRequest) (*ChatRespo
 	}
 
 	args := buildGrokArgs(model, userMsg, systemPrompt, p.permMode, "json", workDir, cliSessionID, exists)
+	args = append(args, p.extraArgs()...)
 
 	cmd := exec.CommandContext(ctx, p.cliPath, args...)
 	cmd.Dir = workDir
-	cmd.Env = filterGrokEnv(os.Environ())
+	cmd.Env = filterGrokEnv(os.Environ(), p.envAllow)
 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -95,11 +96,12 @@ func (p *GrokCLIProvider) ChatStream(ctx context.Context, req ChatRequest, onChu
 	}
 
 	args := buildGrokArgs(model, userMsg, systemPrompt, p.permMode, "streaming-json", workDir, cliSessionID, exists)
+	args = append(args, p.extraArgs()...)
 
 	cmd := exec.CommandContext(ctx, p.cliPath, args...)
 	cmd.WaitDelay = 5 * time.Second // force-close pipes if process lingers after kill
 	cmd.Dir = workDir
-	cmd.Env = filterGrokEnv(os.Environ())
+	cmd.Env = filterGrokEnv(os.Environ(), p.envAllow)
 
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
@@ -280,11 +282,35 @@ func grokEncodeCWD(path string) string {
 	return b.String()
 }
 
-// filterGrokEnv removes GROK* env vars to prevent nested-session conflicts when
-// GoClaw itself runs under a grok CLI, mirroring filterCLIEnv's CLAUDE* strip.
-// grok authenticates via files under ~/.grok (subscription login), not env, so
-// stripping the GROK* prefix does not disturb auth.
-func filterGrokEnv(environ []string) []string {
+// grokEnvAllow is the environment the grok subprocess always receives: process
+// basics and the locations grok needs to find its login under ~/.grok (HOME;
+// USERPROFILE on Windows; XDG_* in case the CLI honours them). Everything else
+// in the gateway's environment (database DSN, gateway token, encryption key,
+// provider keys, ...) is withheld. A trailing * matches a prefix.
+var grokEnvAllow = []string{
+	"PATH", "HOME", "USERPROFILE", "LANG", "LC_*", "TERM", "TMPDIR", "TZ", "USER", "SHELL",
+	"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+}
+
+func grokEnvKeyAllowed(key string, patterns []string) bool {
+	for _, p := range patterns {
+		if prefix, ok := strings.CutSuffix(p, "*"); ok {
+			if strings.HasPrefix(key, prefix) {
+				return true
+			}
+		} else if key == p {
+			return true
+		}
+	}
+	return false
+}
+
+// filterGrokEnv builds the grok subprocess environment from an allow-list
+// (grokEnvAllow plus the operator's extra keys). GROK* variables are never
+// passed, even if listed: they would conflict with a nested grok session when
+// GoClaw itself runs under a grok CLI. grok authenticates via files under
+// ~/.grok (subscription login), not env, so this does not disturb auth.
+func filterGrokEnv(environ []string, extra []string) []string {
 	var filtered []string
 	for _, e := range environ {
 		key := e
@@ -294,7 +320,9 @@ func filterGrokEnv(environ []string) []string {
 		if strings.HasPrefix(key, "GROK") {
 			continue
 		}
-		filtered = append(filtered, e)
+		if grokEnvKeyAllowed(key, grokEnvAllow) || grokEnvKeyAllowed(key, extra) {
+			filtered = append(filtered, e)
+		}
 	}
 	return filtered
 }

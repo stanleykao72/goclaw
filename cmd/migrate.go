@@ -9,11 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
-	_ "github.com/golang-migrate/migrate/v4/source/file"
+	"github.com/golang-migrate/migrate/v4/source"
+	"github.com/golang-migrate/migrate/v4/source/iofs"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/spf13/cobra"
 
@@ -22,6 +22,12 @@ import (
 )
 
 var migrationsDir string
+
+// Fork-only: second (custom) migration line. See cmd/migrate_lines.go.
+var (
+	customMigrationsDir string
+	migrateLine         string
+)
 
 func resolveMigrationsDir() string {
 	if migrationsDir != "" {
@@ -39,36 +45,26 @@ func resolveMigrationsDir() string {
 	return filepath.Join(filepath.Dir(exe), "migrations")
 }
 
-// absoluteToFileURI formats an already-absolute path into an RFC 8089-compliant
-// file:// URL. golang-migrate's file source driver rejects Windows paths like
-// "file://F:\\project\\migrations" because "F" is parsed as the host and
-// ":\\..." as the port. The fix is shape-driven (presence of a drive-letter
-// colon at index 1), so no runtime.GOOS branch is needed — the same code is
-// correct for POSIX inputs ("/app/x" → "file:///app/x") and for Windows inputs
-// on any OS ("F:\\x" → "file:///F:/x"). strings.ReplaceAll covers the case
-// where a Windows path is seen on a non-Windows runner (filepath.ToSlash is a
-// no-op outside Windows).
-func absoluteToFileURI(abs string) string {
-	abs = strings.ReplaceAll(filepath.ToSlash(abs), `\`, `/`)
-	if len(abs) >= 2 && abs[1] == ':' {
-		abs = "/" + abs
-	}
-	return "file://" + abs
-}
-
-// migrationsSourceURL resolves dir to an absolute path and formats it for
-// golang-migrate's file source driver.
-func migrationsSourceURL(dir string) string {
-	abs, err := filepath.Abs(dir)
+// newMigrationSource opens the migrations directory as a golang-migrate source.
+// It uses an iofs source over os.DirFS rather than a file:// URL: golang-migrate's
+// file source driver mis-parses Windows absolute paths — the drive-letter URL
+// "file:///D:/..." fails with "open ." errors — whereas os.DirFS uses native OS
+// path handling and behaves identically on every platform.
+func newMigrationSource() (source.Driver, error) {
+	dir := resolveMigrationsDir()
+	src, err := iofs.New(os.DirFS(dir), ".")
 	if err != nil {
-		abs = dir
+		return nil, fmt.Errorf("open migrations dir %q: %w", dir, err)
 	}
-	return absoluteToFileURI(abs)
+	return src, nil
 }
 
 func newMigrator(dsn string) (*migrate.Migrate, error) {
-	dir := resolveMigrationsDir()
-	m, err := migrate.New(migrationsSourceURL(dir), dsn)
+	src, err := newMigrationSource()
+	if err != nil {
+		return nil, err
+	}
+	m, err := migrate.NewWithSourceInstance("iofs", src, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("create migrator: %w", err)
 	}
@@ -96,6 +92,8 @@ func migrateCmd() *cobra.Command {
 	}
 
 	cmd.PersistentFlags().StringVar(&migrationsDir, "migrations-dir", "", "path to migrations directory (default: ./migrations)")
+	cmd.PersistentFlags().StringVar(&customMigrationsDir, "custom-migrations-dir", "", "path to the custom migrations directory (default: ./migrations_custom; env GOCLAW_CUSTOM_MIGRATIONS_DIR)")
+	cmd.PersistentFlags().StringVar(&migrateLine, "line", "", "migration line to act on: main (default, upstream) or custom; 'version' shows both unless set")
 
 	cmd.AddCommand(migrateUpCmd())
 	cmd.AddCommand(migrateDownCmd())
@@ -116,7 +114,17 @@ func migrateUpCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := newMigrator(dsn)
+			line, err := selectedLine()
+			if err != nil {
+				return err
+			}
+			// Refuse an incomplete two-line cutover before touching the database,
+			// on either line: running the custom line first would record it and
+			// the upstream migrations 081-083 would then be skipped for good.
+			if err := guardMainUp(dsn); err != nil {
+				return err
+			}
+			m, err := newLineMigrator(line, dsn)
 			if err != nil {
 				return err
 			}
@@ -127,7 +135,10 @@ func migrateUpCmd() *cobra.Command {
 			}
 
 			v, dirty, _ := m.Version()
-			slog.Info("migration complete", "version", v, "dirty", dirty)
+			slog.Info("migration complete", "line", string(line), "version", v, "dirty", dirty)
+			if line != upgrade.LineMain {
+				return nil // data hooks belong to the upstream line
+			}
 
 			// Run pending data hooks after SQL migrations.
 			db, dbErr := sql.Open("pgx", dsn)
@@ -159,7 +170,11 @@ func migrateDownCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := newMigrator(dsn)
+			line, err := selectedLine()
+			if err != nil {
+				return err
+			}
+			m, err := newLineMigrator(line, dsn)
 			if err != nil {
 				return err
 			}
@@ -190,18 +205,7 @@ func migrateVersionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := newMigrator(dsn)
-			if err != nil {
-				return err
-			}
-			defer m.Close()
-
-			v, dirty, err := m.Version()
-			if err != nil {
-				return fmt.Errorf("get version: %w", err)
-			}
-			fmt.Printf("version: %d, dirty: %v\n", v, dirty)
-			return nil
+			return printLineVersions(os.Stdout, dsn)
 		},
 	}
 }
@@ -220,7 +224,11 @@ func migrateForceCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := newMigrator(dsn)
+			line, err := selectedLine()
+			if err != nil {
+				return err
+			}
+			m, err := newLineMigrator(line, dsn)
 			if err != nil {
 				return err
 			}
@@ -229,7 +237,7 @@ func migrateForceCmd() *cobra.Command {
 			if err := m.Force(version); err != nil {
 				return fmt.Errorf("force version: %w", err)
 			}
-			slog.Info("forced version", "version", version)
+			slog.Info("forced version", "line", string(line), "version", version)
 			return nil
 		},
 	}
@@ -249,7 +257,16 @@ func migrateGotoCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := newMigrator(dsn)
+			line, err := selectedLine()
+			if err != nil {
+				return err
+			}
+			// goto can move either line forward, so it gets the same cutover guard
+			// as up. force is deliberately not guarded: it is the recovery step.
+			if err := guardMainUp(dsn); err != nil {
+				return err
+			}
+			m, err := newLineMigrator(line, dsn)
 			if err != nil {
 				return err
 			}
@@ -272,6 +289,14 @@ func migrateDropCmd() *cobra.Command {
 			dsn, err := resolveDSN()
 			if err != nil {
 				return err
+			}
+			line, err := selectedLine()
+			if err != nil {
+				return err
+			}
+			if line != upgrade.LineMain {
+				// Drop is not line-scoped (it drops every table in the schema); keep it unambiguous.
+				return fmt.Errorf("drop is not available per line; it drops all tables (run it without --line)")
 			}
 			m, err := newMigrator(dsn)
 			if err != nil {

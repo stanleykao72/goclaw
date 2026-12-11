@@ -106,20 +106,25 @@ func (t *EditTool) Execute(ctx context.Context, args map[string]any) *Result {
 	if oldStr == newStr {
 		return ErrorResult("old_string and new_string are identical")
 	}
+	if err := rejectDelegationInputMutation(ctx, path); err != nil {
+		return ErrorResult(err.Error())
+	}
 
 	// Group write permission check.
 	// Exempt vault-mode memory writes: group-shared memory is writable by any
 	// member (the whole point of the vault backend). The exemption is bound to
 	// WouldRouteVault so it only fires when the write will ACTUALLY be intercepted
-	// into the vault — never when it would fall through to a raw host write.
-	if t.permStore != nil && !t.memIntc.WouldRouteVault(ctx, path) {
+	// into the vault — never when it would fall through to a raw host write. A
+	// delegation artifact run skips the memory interceptor entirely (see below),
+	// so there the write is a host write and the permission check must apply.
+	if t.permStore != nil && (IsDelegationArtifactRun(ctx) || !t.memIntc.WouldRouteVault(ctx, path)) {
 		if err := store.CheckFileWriterPermission(ctx, t.permStore); err != nil {
 			return ErrorResult(err.Error())
 		}
 	}
 
 	// Virtual FS: context files
-	if t.contextFileIntc != nil {
+	if !IsDelegationArtifactRun(ctx) && t.contextFileIntc != nil {
 		if content, handled, err := t.contextFileIntc.ReadFile(ctx, path); handled {
 			if err != nil {
 				return ErrorResult(fmt.Sprintf("failed to read context file: %v", err))
@@ -139,7 +144,7 @@ func (t *EditTool) Execute(ctx context.Context, args map[string]any) *Result {
 	}
 
 	// Virtual FS: memory files
-	if t.memIntc != nil {
+	if !IsDelegationArtifactRun(ctx) && t.memIntc != nil {
 		if content, handled, err := t.memIntc.ReadFile(ctx, path); handled {
 			if err != nil {
 				return ErrorResult(fmt.Sprintf("failed to read memory file: %v", err))
@@ -182,7 +187,6 @@ func (t *EditTool) Execute(ctx context.Context, args map[string]any) *Result {
 	if err := checkDeniedPath(resolved, t.workspace, t.deniedPrefixes); err != nil {
 		return ErrorResult(err.Error())
 	}
-
 	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("failed to read file: %v", err))
@@ -215,12 +219,12 @@ func (t *EditTool) executeInSandbox(ctx context.Context, path, oldStr, newStr st
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
-	containerCwd, cwdErr := sandboxCwdForHostPath(mountWorkspace, mountWorkspace, sandbox.DefaultContainerWorkdir)
+	containerCwd, cwdErr := sandboxCwdForHostPath(mountWorkspace, mountWorkspace, sandboxContainerWorkdir(ctx))
 	if cwdErr != nil {
 		return ErrorResult(fmt.Sprintf("sandbox path mapping: %v", cwdErr))
 	}
 
-	sb, err := t.sandboxMgr.Get(ctx, sandboxKey, mountWorkspace, SandboxConfigFromCtx(ctx))
+	sb, err := acquireToolSandbox(ctx, t.sandboxMgr, sandboxKey, mountWorkspace)
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("sandbox error: %v", err))
 	}

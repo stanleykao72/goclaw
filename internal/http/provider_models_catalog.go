@@ -1,6 +1,9 @@
 package http
 
-import "github.com/nextlevelbuilder/goclaw/internal/providers"
+import (
+	"github.com/nextlevelbuilder/goclaw/internal/providers"
+	"github.com/nextlevelbuilder/goclaw/internal/store"
+)
 
 // bailianModels returns a hardcoded list of models available on the
 // Bailian Coding platform (coding-intl.dashscope.aliyuncs.com).
@@ -21,16 +24,16 @@ func bailianModels() []ModelInfo {
 	}
 }
 
-// minimaxModels returns a hardcoded list of MiniMax models.
-// MiniMax does not expose a /v1/models endpoint.
+// minimaxModels returns the local catalog for the native MiniMax provider.
 func minimaxModels() []ModelInfo {
 	return []ModelInfo{
 		// Chat / text
-		{ID: "MiniMax-Text-01", Name: "MiniMax Text 01"},
-		{ID: "MiniMax-M1", Name: "MiniMax M1"},
-		{ID: "MiniMax-M2.7", Name: "MiniMax M2.7"},
-		{ID: "MiniMax-M2.5", Name: "MiniMax M2.5"},
+		{ID: store.MiniMaxDefaultModel, Name: "MiniMax M3.1 Flash", Reasoning: providers.LookupReasoningCapability(store.MiniMaxDefaultModel)},
+		{ID: "MiniMax-M4", Name: "MiniMax M4", Reasoning: providers.LookupReasoningCapability("MiniMax-M4")},
+		{ID: "MiniMax-M3", Name: "MiniMax M3"},
 		// Image generation
+		{ID: "MiniMax-H3-Image", Name: "MiniMax H3 Image"},
+		{ID: "MiniMax-H3-Image-Highspeed", Name: "MiniMax H3 Image Highspeed"},
 		{ID: "image-01", Name: "Image 01"},
 		// Video generation
 		{ID: "MiniMax-Hailuo-2.3", Name: "Hailuo Video 2.3"},
@@ -42,6 +45,28 @@ func minimaxModels() []ModelInfo {
 		// TTS
 		{ID: "speech-02-hd", Name: "Speech 02 HD"},
 		{ID: "speech-02-turbo", Name: "Speech 02 Turbo"},
+	}
+}
+
+// zaiModels returns a hardcoded list of Z.AI GLM models.
+// Z.AI supports OpenAI-compatible chat completions, but /models availability is
+// not required for GoClaw's model picker.
+func zaiModels() []ModelInfo {
+	return []ModelInfo{
+		{ID: store.ZaiDefaultModel, Name: "GLM 5.2"},
+		{ID: "glm-5.1", Name: "GLM 5.1"},
+		{ID: "glm-5-turbo", Name: "GLM 5 Turbo"},
+		{ID: "glm-5", Name: "GLM 5"},
+		{ID: "glm-4.7", Name: "GLM 4.7"},
+		{ID: "glm-4.7-flash", Name: "GLM 4.7 Flash"},
+		{ID: "glm-4.7-flashx", Name: "GLM 4.7 FlashX"},
+		{ID: "glm-4.6", Name: "GLM 4.6"},
+		{ID: "glm-4.5", Name: "GLM 4.5"},
+		{ID: "glm-4.5-air", Name: "GLM 4.5 Air"},
+		{ID: "glm-4.5-x", Name: "GLM 4.5 X"},
+		{ID: "glm-4.5-airx", Name: "GLM 4.5 AirX"},
+		{ID: "glm-4.5-flash", Name: "GLM 4.5 Flash"},
+		{ID: "glm-4-32b-0414-128k", Name: "GLM 4 32B 0414 128K"},
 	}
 }
 
@@ -93,18 +118,19 @@ func acpModels() []ModelInfo {
 }
 
 // chatGPTOAuthModels returns models available via ChatGPT OAuth integration.
+// Order and names follow the listed entries in the openai/codex model catalog
+// (codex-rs/models-manager/models.json), with the default moved to the front.
+// gpt-5.5 stays listed there, but OpenAI retired it for ChatGPT sign-in on
+// 2026-10-14, so it is only reachable with an API key.
 func chatGPTOAuthModels() []ModelInfo {
 	return withReasoningCapabilities([]ModelInfo{
-		{ID: providers.DefaultCodexModel, Name: "GPT-5.5"},
-		{ID: "gpt-5.4", Name: "GPT-5.4"},
-		{ID: "gpt-5.4-mini", Name: "GPT-5.4 Mini"},
-		{ID: "gpt-5.3-codex", Name: "GPT-5.3 Codex"},
-		{ID: "gpt-5.3-codex-spark", Name: "GPT-5.3 Codex Spark"},
-		{ID: "gpt-5.2-codex", Name: "GPT-5.2 Codex"},
-		{ID: "gpt-5.2", Name: "GPT-5.2"},
-		{ID: "gpt-5.1-codex", Name: "GPT-5.1 Codex"},
-		{ID: "gpt-5.1-codex-max", Name: "GPT-5.1 Codex Max"},
-		{ID: "gpt-5.1-codex-mini", Name: "GPT-5.1 Codex Mini"},
-		{ID: "gpt-5.1", Name: "GPT-5.1"},
+		{ID: providers.DefaultCodexModel, Name: "GPT-6.1-Sol"},
+		{ID: "gpt-6-astra", Name: "GPT-6-Astra"},
+		{ID: "gpt-6.1-terra", Name: "GPT-6.1 Terra"},
+		{ID: "gpt-6-sol", Name: "GPT-6-Sol"},
+		{ID: "gpt-6-luna", Name: "GPT-6-Luna"},
+		{ID: "gpt-5.6-sol", Name: "GPT-5.6-Sol"},
+		{ID: "gpt-5.6-terra", Name: "GPT-5.6-Terra"},
+		{ID: "gpt-5.6-luna", Name: "GPT-5.6-Luna"},
 	})
 }

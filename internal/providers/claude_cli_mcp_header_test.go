@@ -95,12 +95,14 @@ func TestWriteMCPConfig_CJKHeadersLatin1SafeAndVerifiable(t *testing.T) {
 	}
 	// And the HMAC must verify after decoding the transport-encoded headers.
 	dec := func(h string) string { return DecodeBridgeHeaderValue(br.Headers[h]) }
-	ok2, tenantVerified, senderVerified := VerifyBridgeContext(
-		"tok-secret",
-		dec("X-Agent-ID"), dec("X-User-ID"), dec("X-Channel"), dec("X-Chat-ID"),
-		dec("X-Peer-Kind"), dec("X-Workspace"), dec("X-Tenant-ID"), br.Headers["X-Bridge-Sig"],
-		dec("X-Local-Key"), dec("X-Session-Key"), dec("X-Channel-Type"), dec("X-Sender-ID"),
-	)
+	verdict := VerifyBridgeFields("tok-secret", BridgeSigFields{
+		AgentID: dec("X-Agent-ID"), UserID: dec("X-User-ID"), Channel: dec("X-Channel"), ChatID: dec("X-Chat-ID"),
+		PeerKind: dec("X-Peer-Kind"), Workspace: dec("X-Workspace"), TenantID: dec("X-Tenant-ID"),
+		LocalKey: dec("X-Local-Key"), SessionKey: dec("X-Session-Key"),
+		ChannelType: dec("X-Channel-Type"), SenderID: dec("X-Sender-ID"),
+		DelegationID: dec("X-Delegation-ID"), DelegationInputs: dec("X-Delegation-Inputs"),
+	}, br.Headers["X-Bridge-Sig"])
+	ok2, tenantVerified, senderVerified := verdict.OK, verdict.TenantVerified, verdict.SenderVerified
 	if !ok2 {
 		t.Fatal("HMAC must verify after encode→decode round-trip")
 	}

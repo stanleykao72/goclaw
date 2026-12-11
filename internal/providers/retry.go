@@ -61,7 +61,7 @@ func (e *HTTPError) Error() string {
 }
 
 // IsRetryableError checks if an error is retryable.
-// Retryable: 429 (rate limit), 500, 502, 503, 504, connection errors, timeouts.
+// Retryable: 429 (rate limit), 500, 502, 503, 504, 529 (overloaded), connection errors, timeouts.
 func IsRetryableError(err error) bool {
 	if err == nil {
 		return false
@@ -71,7 +71,7 @@ func IsRetryableError(err error) bool {
 	var httpErr *HTTPError
 	if errors.As(err, &httpErr) {
 		switch httpErr.Status {
-		case 429, 500, 502, 503, 504:
+		case 429, 500, 502, 503, 504, 529:
 			return true
 		}
 		return false
@@ -83,12 +83,24 @@ func IsRetryableError(err error) bool {
 		return true // includes timeouts
 	}
 
-	// Check for connection reset / broken pipe / EOF in error string
+	// Check for connection reset / broken pipe / EOF in error string.
+	// Some streaming providers (notably Codex/Responses) surface transient
+	// backend failures as SSE `response.failed` events instead of HTTP 429/5xx.
+	// Treat explicit retry guidance/rate-limit wording as retryable too.
 	errStr := err.Error()
+	lowerErr := strings.ToLower(errStr)
 	if strings.Contains(errStr, "connection reset") ||
 		strings.Contains(errStr, "broken pipe") ||
 		strings.Contains(errStr, "EOF") ||
-		strings.Contains(errStr, "timeout") {
+		strings.Contains(lowerErr, "timeout") ||
+		strings.Contains(lowerErr, "rate limit") ||
+		// Anthropic SSE `error` events carry the error type, not an HTTP status.
+		strings.Contains(lowerErr, "rate_limit_error") ||
+		// Codex/Responses report overload as "server_is_overloaded" or "servers are currently overloaded".
+		strings.Contains(lowerErr, "overloaded") ||
+		strings.Contains(lowerErr, "429") ||
+		(strings.Contains(lowerErr, "response failed") && strings.Contains(lowerErr, "retry")) ||
+		strings.Contains(lowerErr, "while processing your request") {
 		return true
 	}
 

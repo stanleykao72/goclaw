@@ -20,6 +20,11 @@ type GrokCLIProvider struct {
 	baseWorkDir  string     // base dir for agent workspaces (used as --cwd)
 	permMode     string     // permission mode (default: "bypassPermissions")
 	systemPrompt string     // optional system prompt injected via --rules when a request carries none
+	envAllow     []string   // extra environment keys passed to the subprocess on top of grokEnvAllow (default: none)
+	disallowed   string     // --disallowed-tools value (comma-separated; default: not passed)
+	toolsAllow   string     // --tools value (comma-separated allow-list; default: not passed)
+	sandbox      string     // --sandbox profile (default: not passed)
+	allowSub     bool       // true = do not pass --no-subagents (default false: subagents disabled)
 	mu           sync.Mutex // protects workdir creation
 	sessionMu    sync.Map   // key: string, value: *sync.Mutex — per-session lock
 }
@@ -71,6 +76,57 @@ func WithGrokCLISystemPrompt(prompt string) GrokCLIOption {
 	return func(p *GrokCLIProvider) {
 		p.systemPrompt = prompt
 	}
+}
+
+// WithGrokCLIEnvAllow adds environment keys (exact names, or a prefix with a
+// trailing *) to the allow-list of variables passed to the grok subprocess.
+// Default: none beyond grokEnvAllow. GROK* is never passed.
+func WithGrokCLIEnvAllow(keys []string) GrokCLIOption {
+	return func(p *GrokCLIProvider) { p.envAllow = append([]string(nil), keys...) }
+}
+
+// WithGrokCLIDisallowedTools sets the --disallowed-tools value (comma-separated
+// built-in tool names). Empty (default) passes no such flag.
+func WithGrokCLIDisallowedTools(tools string) GrokCLIOption {
+	return func(p *GrokCLIProvider) { p.disallowed = tools }
+}
+
+// WithGrokCLIToolsAllow sets the --tools value (comma-separated allow-list of
+// built-in tools). Empty (default) passes no such flag.
+func WithGrokCLIToolsAllow(tools string) GrokCLIOption {
+	return func(p *GrokCLIProvider) { p.toolsAllow = tools }
+}
+
+// WithGrokCLISandbox sets the --sandbox profile. Empty (default) passes no flag.
+func WithGrokCLISandbox(profile string) GrokCLIOption {
+	return func(p *GrokCLIProvider) { p.sandbox = profile }
+}
+
+// WithGrokCLIAllowSubagents lets grok spawn subagents. By default
+// --no-subagents is passed: subagents inherit the permission mode, so they widen
+// what a single prompt can do.
+func WithGrokCLIAllowSubagents(allow bool) GrokCLIOption {
+	return func(p *GrokCLIProvider) { p.allowSub = allow }
+}
+
+// extraArgs returns the isolation flags configured on the provider:
+// --no-subagents unless allowed, plus the optional tool and sandbox flags, which
+// are empty by default.
+func (p *GrokCLIProvider) extraArgs() []string {
+	var args []string
+	if !p.allowSub {
+		args = append(args, "--no-subagents")
+	}
+	if p.disallowed != "" {
+		args = append(args, "--disallowed-tools", p.disallowed)
+	}
+	if p.toolsAllow != "" {
+		args = append(args, "--tools", p.toolsAllow)
+	}
+	if p.sandbox != "" {
+		args = append(args, "--sandbox", p.sandbox)
+	}
+	return args
 }
 
 // NewGrokCLIProvider creates a provider that invokes the grok CLI.

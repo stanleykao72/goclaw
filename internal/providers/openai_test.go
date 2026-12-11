@@ -59,6 +59,9 @@ func TestBuildRequestBody_TemperatureSkippedForReasoningModels(t *testing.T) {
 	// These model families don't support custom temperature (locked to default).
 	// This is a model-level constraint, not provider-specific.
 	models := []string{
+		"gpt-5",
+		"gpt-5-chat",
+		"gpt-5-chat-latest",
 		"gpt-5-mini",
 		"gpt-5-mini-2025-01",
 		"gpt-5-nano",
@@ -68,6 +71,8 @@ func TestBuildRequestBody_TemperatureSkippedForReasoningModels(t *testing.T) {
 		"o3",
 		"o3-mini",
 		"o4-mini",
+		"openai/gpt-5",
+		"openai/gpt-5-chat-latest",
 		"openai/gpt-5-mini",
 		"openai/o3-mini",
 	}
@@ -96,7 +101,6 @@ func TestBuildRequestBody_TemperatureKeptForNonReasoningModels(t *testing.T) {
 		"gpt-4",
 		"gpt-4o",
 		"gpt-4-turbo",
-		"gpt-5",
 		"gpt-5.1",
 		"gpt-5.4",
 		"openai/gpt-5.4",
@@ -174,6 +178,47 @@ func TestBuildRequestBody_ReasoningEffortOpenAIOnly(t *testing.T) {
 			t.Fatalf("o3-mini should send reasoning_effort medium, got body=%v", body)
 		}
 	})
+}
+
+// gpt-5.6-sol rejects reasoning_effort together with function tools on
+// /v1/chat/completions (HTTP 400), so the field is dropped only for that pair.
+func TestBuildRequestBody_ReasoningEffortWithTools(t *testing.T) {
+	p := NewOpenAIProvider("openai", "key", "https://api.openai.com/v1", "gpt-5.6-sol")
+	tools := []ToolDefinition{
+		{Type: "function", Function: &ToolFunctionSchema{Name: "read_file", Description: "read a file", Parameters: map[string]any{"type": "object"}}},
+	}
+
+	tests := []struct {
+		name   string
+		model  string
+		level  string
+		tools  []ToolDefinition
+		want   string
+		wantOK bool
+	}{
+		{name: "flagged model with tools omits it", model: "gpt-5.6-sol", level: "medium", tools: tools},
+		{name: "flagged model behind a prefix with tools omits it", model: "openai/gpt-5.6-sol", level: "medium", tools: tools},
+		{name: "flagged model without tools keeps it", model: "gpt-5.6-sol", level: "medium", want: "medium", wantOK: true},
+		{name: "gpt-5.5 with tools keeps it", model: "gpt-5.5", level: "medium", tools: tools, want: "medium", wantOK: true},
+		{name: "level off sends nothing", model: "gpt-5.6-sol", level: "off"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := ChatRequest{
+				Messages: []Message{{Role: "user", Content: "hi"}},
+				Tools:    tt.tools,
+				Options:  map[string]any{OptThinkingLevel: tt.level},
+			}
+			body := p.buildRequestBody(tt.model, req, false)
+			got, ok := body[OptReasoningEffort].(string)
+			if ok != tt.wantOK || got != tt.want {
+				t.Fatalf("reasoning_effort = %q (present=%v), want %q (present=%v)", got, ok, tt.want, tt.wantOK)
+			}
+			if len(tt.tools) > 0 && body["tools"] == nil {
+				t.Fatal("tools must still be sent")
+			}
+		})
+	}
 }
 
 func TestBuildRequestBody_TogetherOmitsStreamOptions(t *testing.T) {
@@ -292,7 +337,6 @@ func TestBuildRequestBody_MultimodalWithVideoURL(t *testing.T) {
 		t.Errorf("expected URL to be https://example.com/video.mp4, got %q", urlVal)
 	}
 }
-
 
 func TestBuildRequestBody_TogetherDetectedByProviderType(t *testing.T) {
 	// Together behind reverse proxy — detected by providerType, not URL.
@@ -636,5 +680,120 @@ func TestBuildRequestBody_MistralDBProviderTypeDetected(t *testing.T) {
 	got := p.wireToolCallID(id)
 	if !mistralWireIDRe.MatchString(got) {
 		t.Fatalf("DB provider with providerType=mistral: got %q, want 9 hex chars", got)
+	}
+}
+
+func TestBuildRequestBody_OllamaDisablesThinkByDefault(t *testing.T) {
+	// Ollama thinking models (qwq, deepseek-r1) have thinking on by default.
+	// goclaw must send think=false unless the user explicitly enables thinking.
+	cases := []struct {
+		name     string
+		provider *OpenAIProvider
+	}{
+		{
+			name:     "ollama by name",
+			provider: NewOpenAIProvider("ollama", "", "http://localhost:11434/v1", ""),
+		},
+		{
+			name:     "ollama by providerType",
+			provider: NewOpenAIProvider("local", "", "http://myhost:11434/v1", "").WithProviderType("ollama"),
+		},
+		{
+			name:     "ollama_cloud by providerType",
+			provider: NewOpenAIProvider("local", "", "https://cloud.ollama.ai/v1", "").WithProviderType("ollama_cloud"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := ChatRequest{Messages: []Message{{Role: "user", Content: "hi"}}}
+			body := tc.provider.buildRequestBody("qwq:32b", req, false)
+			think, ok := body["think"]
+			if !ok {
+				t.Fatalf("%s: expected think field in request body", tc.name)
+			}
+			if think != false {
+				t.Fatalf("%s: expected think=false, got %v", tc.name, think)
+			}
+		})
+	}
+}
+
+func TestBuildRequestBody_OllamaThinkNotDisabledWhenLevelSet(t *testing.T) {
+	// When OptThinkingLevel is explicitly set to a non-off value, think=false must NOT be sent
+	// so that thinking is allowed for users who opted in.
+	p := NewOpenAIProvider("ollama", "", "http://localhost:11434/v1", "")
+	req := ChatRequest{
+		Messages: []Message{{Role: "user", Content: "reason about this"}},
+		Options:  map[string]any{OptThinkingLevel: "high"},
+	}
+	body := p.buildRequestBody("qwq:32b", req, false)
+	if think, ok := body["think"]; ok && think == false {
+		t.Fatalf("ollama with OptThinkingLevel=high must not send think=false, got think=%v", think)
+	}
+}
+
+func TestOllamaSupportsThinkingFalse(t *testing.T) {
+	p := NewOpenAIProvider("ollama", "", "http://localhost:11434/v1", "").WithProviderType("ollama")
+	if p.SupportsThinking() {
+		t.Fatal("SupportsThinking() must return false for Ollama endpoints")
+	}
+	if p.Capabilities().Thinking {
+		t.Fatal("Capabilities().Thinking must be false for Ollama endpoints")
+	}
+}
+
+func TestNonOllamaSupportsThinkingTrue(t *testing.T) {
+	p := NewOpenAIProvider("openai", "key", "https://api.openai.com/v1", "")
+	if !p.SupportsThinking() {
+		t.Fatal("SupportsThinking() must return true for non-Ollama OpenAI-compat providers")
+	}
+}
+
+func TestBuildRequestBody_OllamaThinkingEnabledOverride(t *testing.T) {
+	// Provider-level settings.thinking_enabled overrides the default off
+	// behavior for Ollama endpoints, regardless of OptThinkingLevel.
+	trueVal := true
+	falseVal := false
+
+	cases := []struct {
+		name     string
+		override *bool
+		want     bool
+	}{
+		{name: "override true enables thinking", override: &trueVal, want: true},
+		{name: "override false disables thinking", override: &falseVal, want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewOpenAIProvider("ollama", "", "http://localhost:11434/v1", "").
+				WithThinkingEnabled(tc.override)
+			req := ChatRequest{Messages: []Message{{Role: "user", Content: "hi"}}}
+			body := p.buildRequestBody("qwq:32b", req, false)
+			think, ok := body["think"]
+			if !ok {
+				t.Fatalf("expected think field in request body")
+			}
+			if think != tc.want {
+				t.Fatalf("think = %v, want %v", think, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildRequestBody_OllamaThinkingEnabledOverrideTakesPrecedenceOverLevel(t *testing.T) {
+	// Even when OptThinkingLevel requests non-off reasoning, an explicit
+	// provider-level thinking_enabled=false must still win.
+	falseVal := false
+	p := NewOpenAIProvider("ollama", "", "http://localhost:11434/v1", "").
+		WithThinkingEnabled(&falseVal)
+	req := ChatRequest{
+		Messages: []Message{{Role: "user", Content: "reason about this"}},
+		Options:  map[string]any{OptThinkingLevel: "high"},
+	}
+	body := p.buildRequestBody("qwq:32b", req, false)
+	if think, ok := body["think"]; !ok || think != false {
+		t.Fatalf("expected think=false when provider override is false, got %v (present=%v)", think, ok)
 	}
 }

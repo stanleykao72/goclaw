@@ -12,8 +12,9 @@ flowchart LR
         TG["Telegram"]
         DC["Discord"]
         SL["Slack"]
+        MM["Mattermost"]
         FS["Feishu/Lark"]
-        ZL["Zalo OA"]
+        ZL["Zalo Bot"]
         ZLP["Zalo Personal"]
         WA["WhatsApp"]
     end
@@ -36,6 +37,7 @@ flowchart LR
     TG --> CH
     DC --> CH
     SL --> CH
+    MM --> CH
     FS --> CH
     ZL --> CH
     ZLP --> CH
@@ -49,6 +51,7 @@ flowchart LR
     SEND --> TG
     SEND --> DC
     SEND --> SL
+    SEND --> MM
     SEND --> FS
     SEND --> ZL
     SEND --> ZLP
@@ -165,14 +168,37 @@ Every channel must implement the base interface:
 
 | Interface | Purpose | Implemented By |
 |-----------|---------|----------------|
-| `StreamingChannel` | Real-time streaming updates | Telegram, Slack |
+| `StreamingChannel` | Real-time streaming updates | Mattermost, Telegram, Slack |
 | `WebhookChannel` | Webhook HTTP handler mounting | Facebook, Feishu/Lark, Pancake |
-| `ReactionChannel` | Status reactions on messages | Telegram, Slack, Feishu |
-| `BlockReplyChannel` | Override gateway block_reply setting | Discord, Feishu/Lark, Pancake, Slack, Zalo OA, Zalo Personal |
-| `ChatBehaviorChannel` | Override gateway chat_behavior setting | Bitrix24, Discord, Feishu/Lark, Pancake, Slack, Telegram, WhatsApp, Zalo OA, Zalo Personal |
+| `ReactionChannel` | Status reactions on messages | Mattermost, Telegram, Slack, Feishu |
+| `ActivityIndicatorChannel` | Ephemeral "agent is working" indicator | Bitrix24 |
+| `BlockReplyChannel` | Override gateway block_reply setting | Discord, Feishu/Lark, Mattermost, Pancake, Slack, Zalo Bot, Zalo Personal |
+| `ChatBehaviorChannel` | Override gateway chat_behavior setting | Bitrix24, Discord, Feishu/Lark, Mattermost, Pancake, Slack, Telegram, WhatsApp, Zalo Bot, Zalo Personal |
 | `ReasoningDeliveryChannel` | Override channel-visible reasoning delivery | Telegram |
 
 `BaseChannel` provides a shared implementation that all channels embed: allowlist matching, `HandleMessage()`, `CheckPolicy()`, and user ID extraction.
+
+### Activity Indicator (`ActivityIndicatorChannel`)
+
+Shows a native, ephemeral "agent is working" indicator while the agent thinks or runs tools,
+so users on non-streaming channels aren't left staring at silence until the final reply. It is
+**not** a chat message — nothing is persisted, no extra LLM call is made.
+
+Driven by the existing agent event stream in `Manager.HandleAgentEvent`:
+
+- `run.started` → `THINKING`, and a conditional heartbeat ticker starts.
+- `tool.call` → status mapped from the tool name (`SEARCHING`, `READING_DOCS`, `GENERATING`,
+  `CONNECTING`, `PROCESSING`) via `resolveToolActivityStatus`.
+- `tool.result` → `ANALYZING`.
+- terminal events → ticker stops.
+
+Because non-streaming turns emit no events during LLM inference, a **conditional heartbeat
+ticker** re-sends the current status only when the run has been idle beyond a threshold — filling
+the gap without spamming. Calls are **best-effort and dropped on rate limit** (they never retry
+into the portal's leaky bucket, so real message sends are never starved).
+
+**Bitrix24** implements it via `imbot.v2.Chat.InputAction.notify` (status codes
+`IMBOT_AGENT_ACTION_*`). Toggle per channel with `activity_indicator` (default on).
 
 ### Webhook Mount
 
@@ -234,22 +260,22 @@ flowchart TD
 
 ## 4. Channel Comparison
 
-| Feature | Telegram | Feishu/Lark | Discord | Slack | WhatsApp | Zalo OA | Zalo Personal |
-|---------|----------|-------------|---------|-------|----------|---------|---------------|
-| Connection | Long polling | WS (default) / Webhook | Gateway events | Socket Mode | Direct protocol (in-process) | Long polling | Internal protocol |
-| DM support | Yes | Yes | Yes | Yes | Yes | Yes (DM only) | Yes |
-| Group support | Yes (mention gating) | Yes | Yes | Yes (mention gating + thread cache) | Yes | No | Yes |
-| Forum/Topics | Yes (per-topic config) | Yes (topic session mode) | -- | -- | -- | -- | -- |
-| Message limit | 4,096 chars | Configurable (default 4,000) | 2,000 chars | 4,000 chars | WhatsApp native limit | 2,000 chars | 2,000 chars |
-| Streaming | Typing indicator | Streaming message cards | Edit "Thinking..." | Edit "Thinking..." (throttled 1s) | No | No | No |
-| Media | Photos, voice, files | Images, files (30 MB) | Files, embeds | Files (download w/ SSRF protection) | Images, audio, video, documents | Images (5 MB) | -- |
-| Speech-to-text | Yes (STT proxy) | -- | -- | -- | -- | -- | -- |
-| Voice routing | Yes (VoiceAgentID) | -- | -- | -- | -- | -- | -- |
-| Rich formatting | Markdown → HTML | Card messages | Markdown | Markdown → mrkdwn | Plain text | Plain text | Plain text |
-| Bot commands | 10+ commands | -- | -- | -- | -- | -- | -- |
-| Tool allow list | Per-topic | -- | -- | -- | -- | -- | -- |
-| Pairing support | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| Status reactions | Yes | Yes | -- | Yes | -- | -- | -- |
+| Feature | Telegram | Feishu/Lark | Discord | Slack | WhatsApp | Zalo Bot | Zalo Personal | Bitrix24 |
+|---------|----------|-------------|---------|-------|----------|---------|---------------|----------|
+| Connection | Long polling | WS (default) / Webhook | Gateway events | Socket Mode | Direct protocol (in-process) | Long polling | Internal protocol | Long polling (REST) |
+| DM support | Yes | Yes | Yes | Yes | Yes | Yes (DM only) | Yes | Yes |
+| Group support | Yes (mention gating) | Yes | Yes | Yes (mention gating + thread cache) | Yes | No | Yes | Yes |
+| Forum/Topics | Yes (per-topic config) | Yes (topic session mode) | -- | -- | -- | -- | -- | -- |
+| Message limit | 4,096 chars | Configurable (default 4,000) | 2,000 chars | 4,000 chars | WhatsApp native limit | 2,000 chars | 2,000 chars | 4,096 chars |
+| Streaming | Typing indicator | Streaming message cards | Edit "Thinking..." | Edit "Thinking..." (throttled 1s) | No | No | No | No |
+| Media | Photos, voice, files | Images, files (30 MB) | Files, embeds | Files (download w/ SSRF protection) | Images, audio, video, documents | Images (5 MB) | -- | Files (20 MB default) |
+| Speech-to-text | Yes (STT proxy) | -- | -- | -- | -- | -- | -- | -- |
+| Voice routing | Yes (VoiceAgentID) | -- | -- | -- | -- | -- | -- | -- |
+| Rich formatting | Markdown → HTML | Card messages | Markdown | Markdown → mrkdwn | Plain text | Plain text | Plain text | Plain text |
+| Bot commands | 10+ commands | -- | -- | -- | -- | -- | -- | -- |
+| Tool allow list | Per-topic | -- | -- | -- | -- | -- | -- | -- |
+| Pairing support | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| Status reactions | Yes | Yes | -- | Yes | -- | -- | -- | -- |
 
 ---
 
@@ -574,6 +600,8 @@ The Discord channel uses the `discordgo` library to connect via the Discord Gate
 - **Typing indicator**: 9-second keepalive while agent processes
 - **Group history**: Pending message buffer for context when mentioned
 - **Thread backfill**: When the bot is mentioned inside a Discord thread, the channel fetches up to 25 prior thread messages before the triggering message through Discord REST, prepends their text as context, and downloads up to 15 prior attachments for the same inbound media pipeline. This is thread-only, bounded to 5 MB per backfilled file with a 30-second timeout, and gracefully falls back to the current message when Discord lacks `READ_MESSAGE_HISTORY` or the REST request fails.
+- **Thread presentation titles**: Where a Discord thread is presented as the current chat, a session, a contact, or a delivery target, its label may be qualified as `thread / parent channel`. This is display-only; routing and selection continue to use stable IDs.
+- **Metadata refresh**: Refreshing the contact cache unions the Discord group IDs stored in contacts with group and parent IDs retained by pending-message history. It directly looks up targets not already resolved from the live guild/channel state, so titles and parent metadata can be backfilled for inactive or archived threads when Discord returns them. The API response includes per-source coverage and individual failures; the gateway emits an INFO summary for every refresh and WARN entries for individual lookup failures. If any target cannot be fetched (for example, it was deleted or the bot lacks permission), the refresh reports failure rather than false success.
 
 ---
 
@@ -637,9 +665,9 @@ The WhatsApp channel connects directly to the WhatsApp network via the multi-dev
 
 ---
 
-## 10. Zalo OA
+## 10. Zalo Bot
 
-The Zalo OA (Official Account) channel connects to the Zalo OA Bot API.
+The Zalo Bot channel uses the official Zalo Bot API via long polling. It connects to a Zalo bot created with Zalo Bot Manager/Creator and does not require a Zalo Official Account.
 
 ### Key Behaviors
 
@@ -656,16 +684,16 @@ The Zalo OA (Official Account) channel connects to the Zalo OA Bot API.
 
 The Zalo Personal channel provides access to personal Zalo accounts using a reverse-engineered protocol. This is an unofficial integration.
 
-### Key Differences from Zalo OA
+### Key Differences from Zalo Bot
 
-| Aspect | Zalo OA | Zalo Personal |
+| Aspect | Zalo Bot | Zalo Personal |
 |--------|---------|---------------|
 | Protocol | Official Bot API | Reverse-engineered (zcago, MIT) |
 | DM support | Yes | Yes |
 | Group support | No | Yes |
 | Default DM policy | `pairing` | `allowlist` (restrictive) |
 | Default group policy | N/A | `allowlist` (restrictive) |
-| Authentication | API credentials | Pre-loaded credentials or QR scan |
+| Authentication | Bot credentials | Pre-loaded credentials or QR scan |
 | Risk | None | Account may be locked/banned |
 
 ### Security Warning
@@ -716,12 +744,31 @@ Default behavior is privacy-first:
 - Runs by manual trigger, message cap, or interval.
 - New extraction tables store metadata, summaries, topics/entities, confidence,
   status, and redaction counts, but not raw message bodies.
+- Tenant admins may append non-secret extraction instructions globally from
+  `/config` with `system_configs["channel_memory.extraction.custom_prompt"]`,
+  per channel with `channel_instances.config.passive_memory.custom_prompt`, and
+  per Discord group/history key with
+  `channel_instances.config.passive_memory.group_custom_prompts`. These prompts
+  append after the built-in extraction instructions in global, channel, then
+  group order; they do not replace redaction or strict JSON requirements.
+- Discord extraction input includes best-effort channel context when available:
+  channel/thread ID, channel name, parent channel, category, and history key.
+  Lookup failures fall back to IDs and do not fail extraction.
+- Discord passive-memory metadata retains raw `group_title` and
+  `parent_group_title` as separate fields. A qualified thread label such as
+  `thread / parent channel` is presentation-only and is not written back into
+  either raw field.
+- New Discord pending history rows include display name, handle when available,
+  and stable Discord user ID in sender/reply labels to make extracted facts less
+  ambiguous when display names change.
 
 Approved items write an `episodic_summaries` row with `source_type='channel'`
 and a deterministic `source_id`; existing consolidation workers then handle KG
-promotion. Reject/delete prevents later writes. Delete also removes the linked
-episodic row when one exists; already-promoted KG nodes are not synchronously
-deleted in v1.
+promotion. Candidate `topics` and `entities` are forwarded to KG extraction as
+disambiguation hints only; they do not create graph nodes or relations unless
+the approved summary supports the fact. Reject/delete prevents later writes.
+Delete also removes the linked episodic row when one exists; already-promoted KG
+nodes are not synchronously deleted in v1.
 
 ---
 
@@ -781,12 +828,114 @@ flowchart TD
 
 ---
 
+## 16. Bitrix24
+
+The Bitrix24 channel connects to a Bitrix24 portal via the `imbot.v2.*` REST API. Authentication uses an app token with `imbot` scope.
+
+### Key Behaviors
+
+- **Text limit**: 4,096 characters per message with automatic splitting at newlines
+- **Media support**: Both inbound and outbound file transfers with MIME preservation
+- **Default DM policy**: `"pairing"` (requires pairing code)
+- **Pairing debounce**: 60-second debounce on pairing instructions
+- **Media max size**: Configurable `media_max_mb` (default 20 MB) applies symmetrically to inbound downloads and outbound uploads
+
+### Inbound Media
+
+When a user sends a file to the bot:
+1. Resolve file metadata via `imbot.v2.File.download` → obtain one-time authenticated download URL
+2. Stream file to temp directory, preserving MIME type
+3. Forward to agent via `bus.MediaFile` with original filename
+4. Agent pipeline routes to appropriate reader (`read_image`, `read_document`, `read_audio`, `read_video`)
+
+**Configuration**: Size cap via `media_max_mb` (per `channel_instance` or config default). Oversized files are silently skipped (best-effort).
+
+### Outbound Media
+
+Agent-produced media files are uploaded to the chat via `imbot.v2.File.upload`:
+1. Read file from workspace
+2. Encode as base64
+3. POST to `imbot.v2.File.upload` with bot ID and chat ID
+4. Upload succeeds atomically: file is stored in portal Drive, attached to chat, and posted in a single REST call
+
+**Configuration**: Size cap via same `media_max_mb` knob (symmetric with inbound).
+
+### OAuth Scope
+
+The bot app must have the `imbot` scope granted. The `disk` scope is **not** required — all file operations are scoped to the message thread context.
+
+**Implementation**: `internal/channels/bitrix24/download.go` (inbound), `send_media.go` (outbound). New `BaseChannel.HandleMessageMedia()` method (in `internal/channels/channel.go`) centralizes media-aware message handling across all channels.
+
+---
+
+## 17. Mattermost
+
+The Mattermost channel connects through a bot account: inbound posts arrive over the API v4 websocket, replies go out through the REST API. It uses a small built-in client (`internal/channels/mattermost/client.go`) on top of `gorilla/websocket` instead of the Mattermost server module. Configured as a DB channel instance (Web UI, `goclaw channels add`, HTTP/WS API) or, like Slack, through `channels.mattermost` in `config.json` / env vars (used only when no DB instance loader is active).
+
+### Setup
+
+1. In Mattermost: **System Console → Integrations → Bot Accounts** → enable bot accounts, then **Integrations → Bot Accounts → Add Bot Account** and copy the access token. A personal access token of a regular user also works.
+2. Add the bot to the team and to every channel it should read (the websocket only delivers events for channels the bot is a member of).
+3. Create a channel instance of type `mattermost`:
+   - credentials: `bot_token`
+   - config: `server_url` (e.g. `https://chat.example.com`; `http` is allowed for internal servers)
+
+   A server on a private network (10.x, 172.16–31.x, 192.168.x, localhost) also needs `GOCLAW_ALLOW_PRIVATE_MATTERMOST_URLS=true` on the gateway (see Egress policy below).
+
+   The gateway must reach the server directly: `HTTP_PROXY` / `HTTPS_PROXY` are ignored for Mattermost, so a server reachable only through a proxy is not supported yet.
+
+   Or set `channels.mattermost` in `config.json` (same keys as the instance config, plus `enabled` and `bot_token`).
+
+### Environment Variables
+
+```
+GOCLAW_MATTERMOST_SERVER_URL          → channels.mattermost.server_url
+GOCLAW_MATTERMOST_BOT_TOKEN           → channels.mattermost.bot_token
+GOCLAW_ALLOW_PRIVATE_MATTERMOST_URLS  → allow private/loopback server addresses (true/1/yes)
+```
+
+Auto-enables when both are set. `bot_token` is masked in `config.get` and never written to `config.json`. In config mode `group_policy` defaults to `open` (as for Slack); DB instances default to `pairing`.
+
+### Egress Policy
+
+`server_url` is operator-configured, but the gateway still treats it as an outbound target that must not open a path into the internal network (same policy as LLM provider URLs):
+
+- Every REST and websocket connection is checked at dial time against `security.IsBlocked` (`internal/channels/mattermost/egress.go`), on the IP actually dialed — so redirects (e.g. file downloads redirected to object storage) and DNS rebinding are covered too
+- Private and loopback addresses are refused unless `GOCLAW_ALLOW_PRIVATE_MATTERMOST_URLS=true`; ranges opened with `GOCLAW_SSRF_ALLOWED_CIDRS` are honoured
+- Link-local (cloud metadata `169.254.169.254`), multicast, unspecified and reserved ranges are always refused
+- No HTTP proxy is used for Mattermost traffic (`HTTP_PROXY` / `HTTPS_PROXY` are ignored), so the check sees the real server address. Deployments that can reach Mattermost only through a proxy are not supported yet
+- A refused address fails `Start` with a non-retryable `config` health state and a hint about the env var; blocks are logged as `security.mattermost.ssrf_block`
+
+### Key Behaviors
+
+- **Websocket**: `/api/v4/websocket` with `authentication_challenge`; client pings every 30s, reconnects with exponential backoff (1s → 60s). A rejected token (HTTP 401) stops the channel with an `auth` failure instead of reconnecting forever; a 403 (missing permission) is retried like a network error; when a session drops before authenticating, `/users/me` is checked first, because a bad challenge may just close the socket
+- **Peer kinds**: channel type `D` → direct; `O`, `P` (public, private) → group. Group DMs (`G`, 3–8 people) are group by default; `group_dm_as_direct: true` answers every post there flat, like a DM (no mention gating, no reply threads), but they stay group peers: group policy, one shared group session and group-scoped user context, so participants never share DM-level access
+- **Mention gating**: `require_mention` default true. A post counts as a mention only when the text contains `@botusername` as a whole word; the mention is stripped from content. The server's `mentions` list is ignored because it also includes everyone notified by `@channel`, `@all`, `@here` and group mentions
+- **Threads**: in channels the bot always answers in a thread (rooted at the triggering post), and the whole thread is one session (`local_key = channelID:thread:rootID`). DMs stay flat unless the user replies in a thread. Thread replies include the root post as `[Replying to …]` context (fetched only for posts that reach the agent)
+- **Thread participation cache**: after the bot replies in a thread, later posts there trigger it without @mention for `thread_ttl` hours (default 24, `0` = always require @mention)
+- **Group history**: un-mentioned posts are kept per channel (top-level) or per thread (`parent_history_key` = channel) and prepended on the next mention
+- **Ignored posts**: the bot's own posts, system posts (`type` set) and posts from other bots/integrations (`props.from_bot`)
+- **Edited posts**: a `post_edited` event that adds an @mention to a channel post the bot has not answered yet triggers it once, as if the post had just been sent (within 24h of the post; the channel type and title are looked up via `/api/v4/channels/{id}` and cached for 1h). Edits of answered posts, DM posts and the bot's own posts are ignored
+- **Dedup**: post ID cache (5 min) against replays after reconnect. No channel-level debounce — bursts are merged by the gateway inbound debouncer
+- **Typing indicator**: after the placeholder, `POST /api/v4/users/{bot}/typing` (with `parent_id` in threads) is re-sent every 4s until the final reply (the outbound carrying `placeholder_key`) is delivered, with a 60s safety TTL (`internal/channels/typing`). Retry notices, block replies, quick-acks and progress messages keep it running
+- **Placeholder editing**: posts "Thinking..." and edits it with the first chunk of the reply; message limit 16,000 bytes per post (server limit 16,383 runes). One placeholder per local key: further posts to the same DM or thread while one is pending reuse it, and the first message to arrive (interim or final) takes it. If the edit fails, the reply is posted as a new post and the placeholder is deleted. Placeholders, reaction state and typing entries of a run that never delivered its final reply are swept after 1h (the leftover placeholder post is deleted)
+- **Run-scoped messages**: block replies, quick-acks and progress arrive with the local key as `ChatID`; `Send` splits it back into the channel ID and thread root
+- **Streaming**: optional (`dm_stream`, `group_stream`), edits the placeholder with 1000ms throttle
+- **Media**: inbound attachments downloaded from `/api/v4/files/{id}` with the bot token (20 MB per file), documents extracted to text; outbound files streamed to `/api/v4/files` (multipart through a pipe, never buffered in memory) and posted as one attachment post (up to 10 files per post)
+- **Reactions**: `reaction_level` off/minimal/full with system emoji (thinking_face, hammer_and_wrench, white_check_mark, x, hourglass_flowing_sand)
+- **Formatting**: Mattermost renders Markdown natively, so replies are sent as-is
+- **Attachment cards**: the agent may write a fenced block with language `attachment` holding a JSON object or array of Mattermost message attachments (`color`, `pretext`, `title`, `title_link`, `text`, `fields`, `image_url`, `thumb_url`, `author_*`, `footer*`). Valid blocks are removed from the text and sent as `props.attachments` on the last text post (or a card-only post); invalid JSON stays in the text. Interactive `actions` are not supported. The system prompt for Mattermost explains the syntax (`buildChannelFormattingHint`); streaming hides finished blocks
+- **Pairing / policies**: same `dm_policy` / `group_policy` semantics as Slack; `allowlist` accepts either user IDs or channel IDs in `allow_from`. An unpaired channel gets the pairing prompt only for posts that mention the bot (or for every post when mention gating is off), so ordinary chatter does not trigger it
+
+---
+
 ## File Reference
 
 | Module | Path | Purpose |
 |---|---|---|
-| Channel core | `internal/channels/` | `Channel` interface, `BaseChannel`, `Manager` (StartAll/StopAll), outbound dispatcher, DB instance loader |
-| Platform adapters | `internal/channels/{telegram,feishu,discord,slack,whatsapp,zalo}/` | Per-platform: message handling, formatting, streaming, reactions, media, pairing |
+| Channel core | `internal/channels/` | `Channel` interface, `BaseChannel` (incl. `HandleMessageMedia()` method), `Manager` (StartAll/StopAll), outbound dispatcher, DB instance loader |
+| Platform adapters | `internal/channels/{telegram,feishu,discord,slack,mattermost,whatsapp,zalo,bitrix24}/` | Per-platform: message handling, formatting, streaming, reactions, media, pairing |
+| Bitrix24 media | `internal/channels/bitrix24/download.go`, `send_media.go` | Inbound file download via `imbot.v2.File.download`, outbound upload via `imbot.v2.File.upload` |
 | Audio / STT | `internal/audio/` | Audio manager, STT chain resolution, legacy STT bridge |
 | Pairing & routing | `internal/store/pg/pairing.go`, `cmd/gateway_consumer.go` | Pairing code persistence, inbound message routing and cancel interception |
 

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/nextlevelbuilder/goclaw/internal/providers"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
 )
 
@@ -52,6 +54,22 @@ func ollamaModelsRequest(t *testing.T, mux *http.ServeMux, providerID uuid.UUID,
 	return result, w.Code
 }
 
+func providerModelsRequest(t *testing.T, mux *http.ServeMux, providerID uuid.UUID, token string) ProviderModelsResponse {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/v1/providers/"+providerID.String()+"/models", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status code = %d, want %d, body=%s", w.Code, http.StatusOK, w.Body.String())
+	}
+	var result ProviderModelsResponse
+	if err := json.NewDecoder(w.Body).Decode(&result); err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	return result
+}
+
 func TestProvidersHandlerListProviderModelsChatGPTOAuthIncludesReasoningMetadata(t *testing.T) {
 	token := setupProvidersAdminToken(t)
 	providerStore := newMockProviderStore()
@@ -95,24 +113,39 @@ func TestProvidersHandlerListProviderModelsChatGPTOAuthIncludesReasoningMetadata
 		t.Fatalf("reasoning_defaults.effort = %q, want high", result.ReasoningDefaults.Effort)
 	}
 
+	wantIDs := []string{
+		providers.DefaultCodexModel,
+		"gpt-6-astra",
+		"gpt-6.1-terra",
+		"gpt-6-sol",
+		"gpt-6-luna",
+		"gpt-5.6-sol",
+		"gpt-5.6-terra",
+		"gpt-5.6-luna",
+	}
+	if len(result.Models) != len(wantIDs) {
+		t.Fatalf("len(models) = %d, want %d: %#v", len(result.Models), len(wantIDs), result.Models)
+	}
+	assertModelIDsInOrder(t, result.Models, wantIDs)
+
 	var found bool
 	for _, model := range result.Models {
-		if model.ID != "gpt-5.5" {
+		if model.Reasoning == nil {
+			t.Fatalf("%s reasoning = nil, want capability metadata", model.ID)
+		}
+		if model.ID != "gpt-6.1-sol" {
 			continue
 		}
 		found = true
-		if model.Reasoning == nil {
-			t.Fatal("gpt-5.5 reasoning = nil, want capability metadata")
+		if model.Reasoning.DefaultEffort != "low" {
+			t.Fatalf("gpt-6.1-sol default_effort = %q, want low", model.Reasoning.DefaultEffort)
 		}
-		if model.Reasoning.DefaultEffort != "medium" {
-			t.Fatalf("gpt-5.5 default_effort = %q, want medium", model.Reasoning.DefaultEffort)
-		}
-		if got := model.Reasoning.Levels; len(got) != 5 || got[4] != "xhigh" {
-			t.Fatalf("gpt-5.5 levels = %#v, want none..xhigh", got)
+		if got := model.Reasoning.Levels; len(got) != 4 || got[0] != "low" || got[3] != "xhigh" {
+			t.Fatalf("gpt-6.1-sol levels = %#v, want low..xhigh", got)
 		}
 	}
 	if !found {
-		t.Fatal("gpt-5.5 not found in ChatGPT OAuth model list")
+		t.Fatal("gpt-6.1-sol not found in ChatGPT OAuth model list")
 	}
 }
 
@@ -148,20 +181,111 @@ func TestProvidersHandlerListProviderModelsBailianIncludesQwen37Plus(t *testing.
 		t.Fatalf("Decode() error = %v", err)
 	}
 
+	found := make(map[string]ModelInfo, len(result.Models))
 	for _, model := range result.Models {
-		if model.ID != "qwen3.7-plus" {
-			continue
-		}
-		if model.Name != "Qwen 3.7 Plus" {
-			t.Fatalf("model name = %q, want Qwen 3.7 Plus", model.Name)
-		}
-		if model.Reasoning != nil {
-			t.Fatalf("model reasoning = %#v, want nil for Bailian OpenAI-compatible catalog entry", model.Reasoning)
-		}
-		return
+		found[model.ID] = model
+	}
+	qwen, ok := found["qwen3.7-plus"]
+	if !ok || qwen.Name != "Qwen 3.7 Plus" || qwen.Reasoning != nil {
+		t.Fatalf("qwen3.7-plus entry = %#v, want unchanged Bailian catalog entry", qwen)
+	}
+	if minimax, ok := found["MiniMax-M2.5"]; !ok || minimax.Name != "MiniMax M2.5" {
+		t.Fatalf("MiniMax-M2.5 entry = %#v, want provider-owned Bailian model preserved", minimax)
+	}
+}
+
+func TestProvidersHandlerListProviderModelsMiniMaxPrefersFlash(t *testing.T) {
+	token := setupProvidersAdminToken(t)
+	providerStore := newMockProviderStore()
+	provider := &store.LLMProviderData{
+		BaseModel:    store.BaseModel{ID: uuid.New()},
+		Name:         "minimax",
+		ProviderType: store.ProviderMiniMax,
+		APIKey:       "token",
+		Enabled:      true,
+	}
+	if err := providerStore.CreateProvider(t.Context(), provider); err != nil {
+		t.Fatalf("CreateProvider() error = %v", err)
 	}
 
-	t.Fatalf("qwen3.7-plus not found in Bailian model list: %#v", result.Models)
+	handler := NewProvidersHandler(providerStore, newMockSecretsStore(), nil, "")
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+
+	result := providerModelsRequest(t, mux, provider.ID, token)
+	wantIDs := []string{
+		"MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3",
+		"MiniMax-H3-Image", "MiniMax-H3-Image-Highspeed",
+		"image-01", "MiniMax-Hailuo-2.3", "MiniMax-Hailuo-2", "T2V-01-Director",
+		"music-2.5+", "music-2.5", "speech-02-hd", "speech-02-turbo",
+	}
+	if len(result.Models) != len(wantIDs) {
+		t.Fatalf("models = %#v, want current text and media models", result.Models)
+	}
+	for i, want := range wantIDs {
+		if result.Models[i].ID != want {
+			t.Fatalf("models[%d] = %q, want %q", i, result.Models[i].ID, want)
+		}
+	}
+	capability := result.Models[0].Reasoning
+	if capability == nil || capability.DefaultEffort != "max" || !capability.Supports("max") || capability.Supports("none") {
+		t.Fatalf("Flash reasoning capability = %#v", capability)
+	}
+	m4 := result.Models[1].Reasoning
+	if m4 == nil || !slices.Equal(m4.Levels, []string{"low", "medium", "high", "xhigh", "max"}) || m4.DefaultEffort != "max" {
+		t.Fatalf("M4 reasoning capability = %#v", m4)
+	}
+
+}
+
+func TestProvidersHandlerListProviderModelsZaiUsesLocalCatalog(t *testing.T) {
+	token := setupProvidersAdminToken(t)
+
+	for _, providerType := range []string{store.ProviderZai, store.ProviderZaiCoding} {
+		t.Run(providerType, func(t *testing.T) {
+			providerStore := newMockProviderStore()
+			provider := &store.LLMProviderData{
+				BaseModel:    store.BaseModel{ID: uuid.New()},
+				Name:         providerType,
+				ProviderType: providerType,
+				APIKey:       "token",
+				Enabled:      true,
+			}
+			if err := providerStore.CreateProvider(t.Context(), provider); err != nil {
+				t.Fatalf("CreateProvider() error = %v", err)
+			}
+
+			handler := NewProvidersHandler(providerStore, newMockSecretsStore(), nil, "")
+			mux := http.NewServeMux()
+			handler.RegisterRoutes(mux)
+
+			result := providerModelsRequest(t, mux, provider.ID, token)
+			assertModelIDsInOrder(t, result.Models, []string{
+				"glm-5.2",
+				"glm-5.1",
+				"glm-5",
+				"glm-4.7",
+				"glm-4.5",
+			})
+		})
+	}
+}
+
+func assertModelIDsInOrder(t *testing.T, models []ModelInfo, want []string) {
+	t.Helper()
+	position := 0
+	for _, model := range models {
+		if position < len(want) && model.ID == want[position] {
+			position++
+		}
+	}
+	if position != len(want) {
+		got := make([]string, 0, len(models))
+		for _, model := range models {
+			got = append(got, model.ID)
+		}
+		t.Fatalf("model IDs = %#v, want sequence %#v", got, want)
+	}
 }
 
 func TestProvidersHandlerListProviderModelsOpenAICompatAnnotatesKnownModels(t *testing.T) {
@@ -291,6 +415,108 @@ func TestOpenAIModelsAPIBaseDefaultsKimiCoding(t *testing.T) {
 	}
 	if got := openAIModelsAPIBase(store.ProviderOpenAICompat, ""); got != "https://api.openai.com/v1" {
 		t.Fatalf("OpenAI compat default api base = %q", got)
+	}
+}
+
+func TestProvidersHandlerListProviderModelsRequestyMergesManagedAndCatalog(t *testing.T) {
+	token := setupProvidersAdminToken(t)
+	var capturedAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedAuth = r.Header.Get("Authorization")
+		var ids []string
+		switch r.URL.Path {
+		case "/models/managed":
+			ids = []string{"claude-sonnet-4-5", "gpt-5-mini@eu"}
+		case "/models":
+			ids = []string{"openai/gpt-4o-mini", "claude-sonnet-4-5"}
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		data := make([]map[string]string, 0, len(ids))
+		for _, id := range ids {
+			data = append(data, map[string]string{"id": id})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	}))
+	t.Cleanup(upstream.Close)
+
+	providerStore := newMockProviderStore()
+	provider := &store.LLMProviderData{
+		BaseModel:    store.BaseModel{ID: uuid.New()},
+		Name:         "requesty",
+		ProviderType: store.ProviderRequesty,
+		APIBase:      upstream.URL,
+		APIKey:       "requesty-key",
+		Enabled:      true,
+	}
+	if err := providerStore.CreateProvider(t.Context(), provider); err != nil {
+		t.Fatalf("CreateProvider() error = %v", err)
+	}
+
+	handler := NewProvidersHandler(providerStore, newMockSecretsStore(), nil, "")
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+
+	result := providerModelsRequest(t, mux, provider.ID, token)
+	if capturedAuth != "Bearer requesty-key" {
+		t.Fatalf("Authorization = %q, want Bearer requesty-key", capturedAuth)
+	}
+	want := []string{"claude-sonnet-4-5", "gpt-5-mini@eu", "openai/gpt-4o-mini"}
+	if len(result.Models) != len(want) {
+		t.Fatalf("models = %#v, want %v", result.Models, want)
+	}
+	for index, model := range result.Models {
+		if model.ID != want[index] {
+			t.Errorf("models[%d].ID = %q, want %q", index, model.ID, want[index])
+		}
+	}
+}
+
+func TestOpenAIModelsAPIBaseDefaultsRequesty(t *testing.T) {
+	if got := openAIModelsAPIBase(store.ProviderRequesty, ""); got != store.RequestyDefaultAPIBase {
+		t.Fatalf("Requesty default api base = %q, want %q", got, store.RequestyDefaultAPIBase)
+	}
+}
+
+func TestProvidersHandlerListProviderModelsAIMLAPIUsesCuratedCatalog(t *testing.T) {
+	token := setupProvidersAdminToken(t)
+	providerStore := newMockProviderStore()
+	provider := &store.LLMProviderData{
+		BaseModel:    store.BaseModel{ID: uuid.New()},
+		Name:         "aimlapi",
+		ProviderType: store.ProviderAIMLAPI,
+		APIBase:      "http://127.0.0.1:1",
+		APIKey:       "aimlapi-key",
+		Enabled:      true,
+	}
+	if err := providerStore.CreateProvider(t.Context(), provider); err != nil {
+		t.Fatalf("CreateProvider() error = %v", err)
+	}
+
+	handler := NewProvidersHandler(providerStore, newMockSecretsStore(), nil, "")
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+	req := httptest.NewRequest(http.MethodGet, "/v1/providers/"+provider.ID.String()+"/models", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status code = %d, want %d, body=%s", w.Code, http.StatusOK, w.Body.String())
+	}
+	var result ProviderModelsResponse
+	if err := json.NewDecoder(w.Body).Decode(&result); err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	want := providers.AIMLAPIChatModels()
+	if len(result.Models) != len(want) {
+		t.Fatalf("models = %#v, want %d curated models", result.Models, len(want))
+	}
+	for index, model := range result.Models {
+		if model.ID != want[index] {
+			t.Errorf("models[%d].ID = %q, want %q", index, model.ID, want[index])
+		}
 	}
 }
 

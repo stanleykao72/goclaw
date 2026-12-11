@@ -1,5 +1,7 @@
 package providers
 
+import "encoding/json"
+
 // OpenAI API response types (internal)
 
 type openAIResponse struct {
@@ -56,8 +58,9 @@ type openAIUsage struct {
 }
 
 type openAIPromptDetails struct {
-	CachedTokens     int `json:"cached_tokens"`
-	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+	CachedTokens             int `json:"cached_tokens"`
+	CacheWriteTokens         int `json:"cache_write_tokens,omitempty"`          // some OpenAI-compat providers
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"` // DashScope/Qwen
 }
 
 type openAICompletionDetails struct {
@@ -73,6 +76,7 @@ type openAIServerToolUse struct {
 type openAIStreamChunk struct {
 	Choices []openAIStreamChoice `json:"choices"`
 	Usage   *openAIUsage         `json:"usage,omitempty"`
+	Error   json.RawMessage      `json:"error,omitempty"` // mid-stream failure; object or string
 }
 
 type openAIStreamChoice struct {

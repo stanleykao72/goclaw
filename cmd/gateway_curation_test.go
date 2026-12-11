@@ -107,6 +107,9 @@ func (f *fakePendingStore) ListGroups(ctx context.Context) ([]store.PendingMessa
 	return f.groups, nil
 }
 
+func (f *fakePendingStore) ListArchivedByKey(context.Context, string, string, time.Time, int) ([]store.ArchivedMessage, error) {
+	return nil, nil
+}
 func (f *fakePendingStore) CountAll(ctx context.Context) (int64, error) { return 0, nil }
 
 func (f *fakePendingStore) CountByKey(ctx context.Context, channel, historyKey string) (int, error) {

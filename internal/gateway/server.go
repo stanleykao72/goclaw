@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"crypto/subtle"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,8 +18,11 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/nextlevelbuilder/goclaw/internal/agent"
+	"github.com/nextlevelbuilder/goclaw/internal/audio"
 	"github.com/nextlevelbuilder/goclaw/internal/bus"
+	"github.com/nextlevelbuilder/goclaw/internal/channels"
 	"github.com/nextlevelbuilder/goclaw/internal/config"
+	"github.com/nextlevelbuilder/goclaw/internal/hooks"
 	httpapi "github.com/nextlevelbuilder/goclaw/internal/http"
 	mcpbridge "github.com/nextlevelbuilder/goclaw/internal/mcp"
 	"github.com/nextlevelbuilder/goclaw/internal/permissions"
@@ -65,9 +69,43 @@ type Server struct {
 	// Non-handler dependencies (don't implement RegisterRoutes)
 	policyEngine   *permissions.PolicyEngine
 	pairingService store.PairingStore
-	apiKeyStore    store.APIKeyStore // for API key auth lookup
-	agentStore     store.AgentStore  // for context injection in tools_invoke
-	msgBus         *bus.MessageBus   // for MCP bridge media delivery
+	apiKeyStore    store.APIKeyStore   // for API key auth lookup
+	agentStore     store.AgentStore    // for context injection in tools_invoke
+	skillStore     store.SkillStore    // for the CRUD MCP server (/api/mcp/) skill tools
+	cronStore      store.CronStore     // for the CRUD MCP server (/api/mcp/) cron tools
+	msgBus         *bus.MessageBus     // for MCP bridge media delivery
+	toolPolicy     *tools.PolicyEngine // for per-agent tool policy enforcement in MCP bridge
+
+	// Additional CRUD MCP server (/api/mcp/) dependencies — all optional, same
+	// degrade-gracefully contract as skillStore/cronStore above.
+	agentLinkStore   store.AgentLinkStore
+	configPermStore  store.ConfigPermissionStore
+	bitrixStore      store.BitrixPortalStore
+	runTimelineStore store.RunTimelineStore
+	teamStore        store.TeamStore
+	channelInstStore store.ChannelInstanceStore
+	channelMgr       *channels.Manager
+	hookStore        hooks.HookStore
+	heartbeatStore   store.HeartbeatStore
+	providerStore    store.ProviderStore
+	execApprovalMgr  *tools.ExecApprovalManager
+	quotaChecker     *channels.QuotaChecker
+	sqlDB            *sql.DB           // for the CRUD MCP server's quota usage tool (today's trace summary)
+	tenantStore      store.TenantStore // for the CRUD MCP server's "X-GoClaw-Tenant-Id" header resolution
+	memoryStore      store.MemoryStore
+	kgStore          store.KnowledgeGraphStore
+	tracingStore     store.TracingStore
+	contactStore     store.ContactStore
+	pendingMsgStore  store.PendingMessageStore
+	activityStore    store.ActivityStore
+	systemCfgStore   store.SystemConfigStore
+	secureCLIStore   store.SecureCLIStore
+
+	// Phase 3 CRUD MCP server (/api/mcp/) dependencies: chat/LLM/logs/send/voices.
+	llmProviders      *providers.Registry
+	llmDefaults       mcpbridge.LLMDefaults
+	voiceCache        *audio.VoiceCache
+	voiceSecretsStore store.ConfigSecretsStore
 
 	// MCP bridge force-route deps (docs/26 §11 i-3a). When all non-nil, the
 	// bridge resolves + force-routes per-agent external MCP tools per request
@@ -109,6 +147,12 @@ type Server struct {
 // SetPostTurnProcessor sets the post-turn processor for team task dispatch in HTTP API handlers.
 func (s *Server) SetPostTurnProcessor(pt tools.PostTurnProcessor) {
 	s.postTurn = pt
+}
+
+// SetToolPolicy sets the tool policy engine used to enforce per-agent tool
+// access on the MCP bridge server (see internal/mcp/bridge_server.go).
+func (s *Server) SetToolPolicy(pe *tools.PolicyEngine) {
+	s.toolPolicy = pe
 }
 
 // NewServer creates a new gateway server.
@@ -230,7 +274,7 @@ func (s *Server) BuildMux() *http.ServeMux {
 	// prevent unauthenticated tool invocations if port is exposed.
 	if s.tools != nil {
 		if s.cfg.Gateway.Token != "" {
-			bridgeHandler := mcpbridge.NewBridgeServer(s.tools, "1.0.0", s.msgBus, s.mcpStore, s.mcpPool, s.mcpGrantChecker)
+			bridgeHandler := mcpbridge.NewBridgeServer(s.tools, "1.0.0", s.msgBus, s.toolPolicy, s.mcpStore, s.mcpPool, s.mcpGrantChecker)
 			handler := tokenAuthMiddleware(s.cfg.Gateway.Token,
 				bridgeContextMiddleware(s.cfg.Gateway.Token, s.agentStore, bridgeHandler))
 			mux.Handle("/mcp/bridge", handler)
@@ -252,6 +296,86 @@ func (s *Server) BuildMux() *http.ServeMux {
 		}
 	}
 
+	// CRUD MCP server: exposes goclaw's agents/sessions/skills/cron/config
+	// resource management as MCP tools, backed directly by the real stores.
+	// Distinct from /mcp/bridge (agent tool bridge for Claude CLI) above —
+	// this one is meant for external automation/admin clients. Gated by its
+	// own bearer token (gateway.mcp_server_token / GOCLAW_MCP_SERVER_TOKEN),
+	// independent from the general gateway token, so it can be rotated or
+	// disabled separately. When unset, the server is not constructed and the
+	// route is not mounted at all (no 403 handler either) — the endpoint
+	// simply does not exist, so it can never leak the fact that a CRUD MCP
+	// surface is present on this deployment.
+	//
+	// Mounted under /api/mcp/ (NOT /mcp/) -- the web UI owns the client-side
+	// route "/mcp" (see ui/web/src/lib/routes.ts) for its "manage external
+	// MCP servers" page. http.ServeMux resolves the longest matching pattern
+	// first, so a subtree registration at "/mcp/" would shadow the SPA
+	// catch-all on every full page load/refresh of that route (the browser
+	// requests "/mcp" directly from the backend, bypassing React Router
+	// entirely). /api/mcp/ lives in a namespace no frontend route will ever
+	// occupy, so it can never collide with future client-side routes either.
+	if s.cfg.Gateway.MCPServerToken != "" {
+		var agentRuntime mcpbridge.AgentRuntimeLookup
+		var chatRunner mcpbridge.ChatRunner
+		if s.agents != nil {
+			agentRuntime = func(ctx context.Context, agentID string) (string, bool, error) {
+				loop, err := s.agents.Get(ctx, agentID)
+				if err != nil {
+					return "", false, fmt.Errorf("get agent %q: %w", agentID, err)
+				}
+				return loop.ID(), loop.IsRunning(), nil
+			}
+			chatRunner = &agentChatRunner{agents: s.agents}
+		}
+		var runtimeLogs mcpbridge.RuntimeLogSnapshotter
+		if s.logTee != nil {
+			runtimeLogs = s.logTee
+		}
+		crudHandler := mcpbridge.NewCRUDServer(mcpbridge.CRUDDeps{
+			Agents:            s.agentStore,
+			AgentRuntime:      agentRuntime,
+			Sessions:          s.sessions,
+			Skills:            s.skillStore,
+			Cron:              s.cronStore,
+			Config:            s.cfg,
+			AgentLinks:        s.agentLinkStore,
+			APIKeys:           s.apiKeyStore,
+			ConfigPermissions: s.configPermStore,
+			Bitrix:            s.bitrixStore,
+			RunTimeline:       s.runTimelineStore,
+			Teams:             s.teamStore,
+			ChannelInstances:  s.channelInstStore,
+			ChannelManager:    s.channelMgr,
+			Hooks:             s.hookStore,
+			Heartbeats:        s.heartbeatStore,
+			Providers:         s.providerStore,
+			Pairing:           s.pairingService,
+			ExecApproval:      s.execApprovalMgr,
+			Quota:             s.quotaChecker,
+			DB:                s.sqlDB,
+			ChatRunner:        chatRunner,
+			LLMProviders:      s.llmProviders,
+			LLMDefaults:       s.llmDefaults,
+			MessageBus:        s.msgBus,
+			RuntimeLogs:       runtimeLogs,
+			VoiceCache:        s.voiceCache,
+			VoiceSecretsStore: s.voiceSecretsStore,
+			Tenants:           s.tenantStore,
+			Memory:            s.memoryStore,
+			KnowledgeGraph:    s.kgStore,
+			Tracing:           s.tracingStore,
+			Contacts:          s.contactStore,
+			PendingMessages:   s.pendingMsgStore,
+			Activity:          s.activityStore,
+			SystemConfigs:     s.systemCfgStore,
+			SecureCLI:         s.secureCLIStore,
+		}, s.version)
+		mux.Handle("/api/mcp/", mcpServerTokenAuthMiddleware(s.cfg.Gateway.MCPServerToken, crudHandler))
+	} else {
+		slog.Info("mcp.crud_disabled: no gateway.mcp_server_token configured, CRUD MCP server is not mounted at /api/mcp/")
+	}
+
 	// Embedded web UI (built with -tags embedui). Catch-all after all API routes.
 	// When the build does NOT include the embedui tag, webui.Handler() returns nil
 	// and there's no handler for "/" — http.ServeMux would then return an opaque
@@ -259,7 +383,7 @@ func (s *Server) BuildMux() *http.ServeMux {
 	// browser to check the service. Install a minimal JSON index handler in that
 	// case so the root responds with something useful (and any unmatched path
 	// still returns 404, just with a JSON body).
-	if h := webui.Handler(); h != nil {
+	if h := webui.Handler(s.cfg); h != nil {
 		mux.Handle("/", h)
 		slog.Info("serving embedded web UI")
 	} else {
@@ -293,6 +417,8 @@ func bridgeContextMiddleware(gatewayToken string, agentStore store.AgentStore, n
 		sessionKey := providers.DecodeBridgeHeaderValue(r.Header.Get("X-Session-Key"))
 		channelType := providers.DecodeBridgeHeaderValue(r.Header.Get("X-Channel-Type"))
 		senderID := providers.DecodeBridgeHeaderValue(r.Header.Get("X-Sender-ID"))
+		delegationID := providers.DecodeBridgeHeaderValue(r.Header.Get("X-Delegation-ID"))
+		delegationInputs := providers.DecodeBridgeHeaderValue(r.Header.Get("X-Delegation-Inputs"))
 
 		// Build a ResolvedIdentity from the (verified) headers and inject it via
 		// the shared helper so the claude path and the agy per-session-port path
@@ -324,7 +450,33 @@ func bridgeContextMiddleware(gatewayToken string, agentStore store.AgentStore, n
 			// itself is hex (ASCII) and is never encoded.
 			tenantIDStr := providers.DecodeBridgeHeaderValue(r.Header.Get("X-Tenant-ID"))
 			sig := r.Header.Get("X-Bridge-Sig")
-			ok, tenantVerified, senderVerified := providers.VerifyBridgeContext(gatewayToken, agentIDStr, userID, channel, chatID, peerKind, workspace, tenantIDStr, sig, localKey, sessionKey, channelType, senderID)
+			// A decoded value with a control character (reachable via the base64
+			// form) could re-split a new-format signed payload into a legacy one.
+			for _, v := range []string{agentIDStr, userID, channel, chatID, peerKind, workspace,
+				localKey, sessionKey, channelType, senderID, delegationID, delegationInputs, tenantIDStr} {
+				if providers.HasControlChars(v) {
+					http.Error(w, `{"error":"bridge context header contains a control character"}`, http.StatusForbidden)
+					return
+				}
+			}
+			// Delegation headers must come as a pair (upstream). A lone one is not a
+			// downgrade path: reject before any signature tier is tried.
+			if (delegationID == "") != (delegationInputs == "") {
+				http.Error(w, `{"error":"incomplete delegation bridge context"}`, http.StatusForbidden)
+				return
+			}
+			// ONE verification over ONE field order (design D5): the new format
+			// verifies tenant + sender; older formats are accepted for in-flight
+			// sessions but never verify the sender; with delegation headers only
+			// the new format is accepted.
+			verdict := providers.VerifyBridgeFields(gatewayToken, providers.BridgeSigFields{
+				AgentID: agentIDStr, UserID: userID, Channel: channel, ChatID: chatID,
+				PeerKind: peerKind, Workspace: workspace, TenantID: tenantIDStr,
+				LocalKey: localKey, SessionKey: sessionKey,
+				ChannelType: channelType, SenderID: senderID,
+				DelegationID: delegationID, DelegationInputs: delegationInputs,
+			}, sig)
+			ok, tenantVerified, senderVerified := verdict.OK, verdict.TenantVerified, verdict.SenderVerified
 			if !ok {
 				slog.Warn("security.mcp_bridge: invalid bridge context signature",
 					"agent_id", agentIDStr, "user_id", userID)
@@ -332,9 +484,18 @@ func bridgeContextMiddleware(gatewayToken string, agentStore store.AgentStore, n
 				return
 			}
 
+			// Default request budget for every verified request, including one whose
+			// agent id is unparsable: media tools (read_image/read_audio/read_video)
+			// refuse to run without it. injectBridgeIdentity overrides it from the
+			// agent row when one resolves.
+			ctx = store.WithAgentContextWindow(ctx, config.DefaultContextWindow)
+			ctx = store.WithAgentMaxTokens(ctx, config.DefaultMaxTokens)
+
 			// AgentID is parsed here (claude path); a parse failure leaves it
 			// uuid.Nil so injectBridgeIdentity skips agent injection — same as
-			// the original guard.
+			// the original guard. Everything the agent row contributes (key, memory
+			// backend/mode, tool policy, shell deny groups, request budget) is
+			// injected by injectBridgeIdentity so the claude and agy paths agree.
 			if agentIDStr != "" {
 				if aid, err := uuid.Parse(agentIDStr); err == nil {
 					id.AgentID = aid
@@ -345,6 +506,10 @@ func bridgeContextMiddleware(gatewayToken string, agentStore store.AgentStore, n
 			id.SenderVerified = senderVerified
 			id.SenderID = senderID
 			id.ChannelType = channelType
+			// Delegation context: reaches here only when the new-format signature
+			// covering it verified (VerifyBridgeFields accepts no other tier).
+			id.DelegationID = delegationID
+			id.DelegationInputs = delegationInputs
 		}
 
 		ctx = injectBridgeIdentity(ctx, id, agentStore)
@@ -359,6 +524,24 @@ func tokenAuthMiddleware(token string, next http.Handler) http.Handler {
 		auth := r.Header.Get("Authorization")
 		provided := strings.TrimPrefix(auth, "Bearer ")
 		if !strings.HasPrefix(auth, "Bearer ") || subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// mcpServerTokenAuthMiddleware gates the CRUD MCP server (/api/mcp/) with its own
+// bearer token, distinct from the general gateway token used elsewhere.
+// Auth failures are logged as security events (missing/invalid token), never
+// silently dropped, so operators can spot brute-force or misconfiguration.
+func mcpServerTokenAuthMiddleware(token string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		provided := strings.TrimPrefix(auth, "Bearer ")
+		if !strings.HasPrefix(auth, "Bearer ") || subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
+			slog.Warn("security.mcp_auth_failed", "path", r.URL.Path, "remote", r.RemoteAddr)
+			w.Header().Set("Content-Type", "application/json")
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
@@ -383,10 +566,13 @@ func (s *Server) Start(ctx context.Context) error {
 	// token authentication succeeds (see internal/gateway/router.go), and
 	// from /bitrix24/install (already gated by valid OAuth state).
 
-	addr := fmt.Sprintf("%s:%d", s.cfg.Gateway.Host, s.cfg.Gateway.Port)
+	addr := config.JoinHostPort(s.cfg.Gateway.Host, s.cfg.Gateway.Port)
 	s.httpServer = &http.Server{
-		Addr:    addr,
-		Handler: handler,
+		Addr:         addr,
+		Handler:      handler,
+		ReadTimeout:  3600 * time.Second, // 1h: allow large uploads, long-running reads
+		WriteTimeout: 3600 * time.Second, // 1h: allow streaming responses, slow clients
+		IdleTimeout:  30 * time.Second,   // 30s: close idle connections
 	}
 
 	slog.Info("gateway starting", "addr", addr)
@@ -497,7 +683,8 @@ func (s *Server) SetTracesHandler(h *httpapi.TracesHandler) { s.handlers = appen
 func (s *Server) SetWakeHandler(h *httpapi.WakeHandler) { s.handlers = append(s.handlers, h) }
 
 // SetMCPHandler sets the MCP server management handler.
-func (s *Server) SetMCPHandler(h *httpapi.MCPHandler) { s.handlers = append(s.handlers, h) }
+func (s *Server) SetMCPHandler(h *httpapi.MCPHandler)           { s.handlers = append(s.handlers, h) }
+func (s *Server) SetMCPOAuthHandler(h *httpapi.MCPOAuthHandler) { s.handlers = append(s.handlers, h) }
 func (s *Server) SetMCPUserCredentialsHandler(h *httpapi.MCPUserCredentialsHandler) {
 	s.handlers = append(s.handlers, h)
 }
@@ -668,6 +855,11 @@ func (s *Server) SetSystemConfigsHandler(h *httpapi.SystemConfigsHandler) {
 	s.handlers = append(s.handlers, h)
 }
 
+// SetBrandingAssetsHandler sets the public branding asset upload/serve handler.
+func (s *Server) SetBrandingAssetsHandler(h *httpapi.BrandingAssetsHandler) {
+	s.handlers = append(s.handlers, h)
+}
+
 // SetUsageHandler sets the usage analytics handler.
 func (s *Server) SetUsageHandler(h *httpapi.UsageHandler) { s.handlers = append(s.handlers, h) }
 
@@ -716,6 +908,125 @@ func (s *Server) SetMCPBridgeDeps(st store.MCPServerStore, pool *mcpbridge.Pool,
 // It is constructed in BuildMux and is nil until BuildMux runs with a tools
 // registry and a configured gateway token (s.tools != nil && Gateway.Token != "").
 func (s *Server) BridgeSessionListeners() *BridgeSessionListeners { return s.bridgeListeners }
+
+// SetSkillStore sets the skill store, used by the CRUD MCP server (see
+// internal/mcp/crud_server.go) to expose skill listing/lookup tools.
+func (s *Server) SetSkillStore(ss store.SkillStore) { s.skillStore = ss }
+
+// SetCronStore sets the cron store, used by the CRUD MCP server (see
+// internal/mcp/crud_server.go) to expose cron job CRUD tools.
+func (s *Server) SetCronStore(cs store.CronStore) { s.cronStore = cs }
+
+// SetAgentLinkStore sets the agent link store, used by the CRUD MCP server
+// (see internal/mcp/crud_server.go) to expose agent-link CRUD tools.
+func (s *Server) SetAgentLinkStore(als store.AgentLinkStore) { s.agentLinkStore = als }
+
+// SetConfigPermissionStore sets the config permission store, used by the
+// CRUD MCP server (see internal/mcp/crud_server.go) to expose config
+// permission CRUD tools.
+func (s *Server) SetConfigPermissionStore(cps store.ConfigPermissionStore) { s.configPermStore = cps }
+
+// SetBitrixPortalStore sets the Bitrix24 portal store, used by the CRUD MCP
+// server (see internal/mcp/crud_server.go) to expose Bitrix24 portal CRUD tools.
+func (s *Server) SetBitrixPortalStore(bs store.BitrixPortalStore) { s.bitrixStore = bs }
+
+// SetRunTimelineStore sets the run timeline store, used by the CRUD MCP
+// server (see internal/mcp/crud_server.go) to expose the run timeline read tool.
+func (s *Server) SetRunTimelineStore(rts store.RunTimelineStore) { s.runTimelineStore = rts }
+
+// SetTeamStore sets the team store, used by the CRUD MCP server (see
+// internal/mcp/crud_server.go) to expose teams/tasks/workspace CRUD tools.
+func (s *Server) SetTeamStore(ts store.TeamStore) { s.teamStore = ts }
+
+// SetChannelInstanceStore sets the channel instance store, used by the CRUD
+// MCP server (see internal/mcp/crud_server.go) to expose channel instance
+// CRUD tools.
+func (s *Server) SetChannelInstanceStore(cis store.ChannelInstanceStore) { s.channelInstStore = cis }
+
+// SetChannelManager sets the channel runtime manager, used by the CRUD MCP
+// server (see internal/mcp/crud_server.go) to expose channels.list/status tools.
+func (s *Server) SetChannelManager(cm *channels.Manager) { s.channelMgr = cm }
+
+// SetHookStore sets the hook store, used by the CRUD MCP server (see
+// internal/mcp/crud_server.go) to expose hooks CRUD tools.
+func (s *Server) SetHookStore(hs hooks.HookStore) { s.hookStore = hs }
+
+// SetHeartbeatStore sets the heartbeat store, used by the CRUD MCP server
+// (see internal/mcp/crud_server.go) to expose heartbeat CRUD tools.
+func (s *Server) SetHeartbeatStore(hb store.HeartbeatStore) { s.heartbeatStore = hb }
+
+// SetProviderStore sets the provider store, used by the CRUD MCP server
+// (see internal/mcp/crud_server.go) to resolve provider names in heartbeat.set.
+func (s *Server) SetProviderStore(ps store.ProviderStore) { s.providerStore = ps }
+
+// SetTenantStore sets the tenant store, used by the CRUD MCP server (see
+// internal/mcp/crud_server.go) to resolve the optional "X-GoClaw-Tenant-Id"
+// request header (UUID or slug) to a concrete tenant for every CRUD MCP call.
+func (s *Server) SetTenantStore(ts store.TenantStore) { s.tenantStore = ts }
+
+// SetMemoryStore sets the memory store, used by the CRUD MCP server (see
+// internal/mcp/crud_server.go) to expose goclaw_memory_* tools.
+func (s *Server) SetMemoryStore(ms store.MemoryStore) { s.memoryStore = ms }
+
+// SetKnowledgeGraphStore sets the knowledge graph store, used by the CRUD
+// MCP server (see internal/mcp/crud_server.go) to expose goclaw_kg_* tools.
+func (s *Server) SetKnowledgeGraphStore(kg store.KnowledgeGraphStore) { s.kgStore = kg }
+
+// SetTracingStore sets the LLM call tracing store, used by the CRUD MCP
+// server (see internal/mcp/crud_server.go) to expose goclaw_traces_* tools.
+func (s *Server) SetTracingStore(ts store.TracingStore) { s.tracingStore = ts }
+
+// SetContactStore sets the channel contact store, used by the CRUD MCP
+// server (see internal/mcp/crud_server.go) to expose goclaw_contacts_* tools.
+func (s *Server) SetContactStore(cs store.ContactStore) { s.contactStore = cs }
+
+// SetPendingMessageStore sets the pending-message store, used by the CRUD
+// MCP server (see internal/mcp/crud_server.go) to expose
+// goclaw_pending_messages_* tools.
+func (s *Server) SetPendingMessageStore(pm store.PendingMessageStore) { s.pendingMsgStore = pm }
+
+// SetActivityStore sets the audit-log store, used by the CRUD MCP server
+// (see internal/mcp/crud_server.go) to expose goclaw_activity_list.
+func (s *Server) SetActivityStore(as store.ActivityStore) { s.activityStore = as }
+
+// SetSystemConfigStore sets the system config store, used by the CRUD MCP
+// server (see internal/mcp/crud_server.go) to expose goclaw_system_config_*
+// tools.
+func (s *Server) SetSystemConfigStore(sc store.SystemConfigStore) { s.systemCfgStore = sc }
+
+// SetSecureCLIStore sets the secure-CLI binary registry store, used by the
+// CRUD MCP server (see internal/mcp/crud_server.go) to expose
+// goclaw_secure_cli_binaries_* tools.
+func (s *Server) SetSecureCLIStore(sc store.SecureCLIStore) { s.secureCLIStore = sc }
+
+// SetExecApprovalManager sets the exec approval manager, used by the CRUD MCP
+// server (see internal/mcp/crud_server.go) to expose exec approval tools.
+func (s *Server) SetExecApprovalManager(m *tools.ExecApprovalManager) { s.execApprovalMgr = m }
+
+// SetQuotaChecker sets the channel quota checker, used by the CRUD MCP server
+// (see internal/mcp/crud_server.go) to expose the quota usage tool.
+func (s *Server) SetQuotaChecker(qc *channels.QuotaChecker) { s.quotaChecker = qc }
+
+// SetSQLDB sets the raw *sql.DB handle, used by the CRUD MCP server (see
+// internal/mcp/crud_server.go) to query today's quota trace summary. Distinct
+// from SetDB's narrow PingContext-only interface used for health checks.
+func (s *Server) SetSQLDB(db *sql.DB) { s.sqlDB = db }
+
+// SetLLMProviders sets the provider registry and background provider/model
+// fallback used by the CRUD MCP server (see internal/mcp/crud_server.go) to
+// expose goclaw_llm_complete, mirroring internal/gateway/methods/llm.go.
+func (s *Server) SetLLMProviders(reg *providers.Registry, defaultProvider, defaultModel string) {
+	s.llmProviders = reg
+	s.llmDefaults = mcpbridge.LLMDefaults{Provider: defaultProvider, Model: defaultModel}
+}
+
+// SetVoiceCache sets the shared TTS voice cache and per-tenant secrets store,
+// used by the CRUD MCP server (see internal/mcp/crud_server.go) to expose
+// goclaw_voices_{list,refresh}, mirroring internal/http/voices.go.
+func (s *Server) SetVoiceCache(cache *audio.VoiceCache, secretStore store.ConfigSecretsStore) {
+	s.voiceCache = cache
+	s.voiceSecretsStore = secretStore
+}
 
 // SetWorkstationsHandler sets the workstations CRUD handler (Standard edition only).
 func (s *Server) SetWorkstationsHandler(h *httpapi.WorkstationsHandler) {

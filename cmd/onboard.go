@@ -87,21 +87,7 @@ func runOnboard() {
 	os.Setenv("GOCLAW_ENCRYPTION_KEY", encryptionKey)
 
 	// ── Step 4: Migrations ──
-	fmt.Print("  Running migrations... ")
-	m, err := newMigrator(postgresDSN)
-	if err != nil {
-		fmt.Printf("FAILED: %v\n", err)
-		fmt.Println("  You can run it manually later: ./goclaw migrate up")
-	} else {
-		if err := m.Up(); err != nil && err.Error() != "no change" {
-			fmt.Printf("FAILED: %v\n", err)
-			fmt.Println("  You can run it manually later: ./goclaw migrate up")
-		} else {
-			v, _, _ := m.Version()
-			fmt.Printf("OK (version: %d)\n", v)
-		}
-		m.Close()
-	}
+	onboardRunMigrations(postgresDSN)
 
 	// ── Step 5: Seed placeholder providers for UI ──
 	fmt.Print("  Seeding placeholder providers... ")

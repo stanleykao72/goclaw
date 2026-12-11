@@ -16,6 +16,7 @@ import (
 type stubCronStore struct {
 	jobs      map[string]*store.CronJob
 	addErr    error
+	addNilJob bool // simulate insert-ok-but-readback-failed: AddJob returns (nil, nil)
 	removeErr error
 	updateErr error
 	enableErr error
@@ -23,6 +24,7 @@ type stubCronStore struct {
 	updateCnt int
 	enableCnt int
 	runCnt    int
+	ran       chan struct{} // optional: signalled on every RunJob call (handleRun runs it in a goroutine)
 }
 
 func newStubCronStore() *stubCronStore {
@@ -37,6 +39,9 @@ func (s *stubCronStore) AddJob(_ context.Context, name string, schedule store.Cr
 	deliver bool, channel, to, agentID, userID string) (*store.CronJob, error) {
 	if s.addErr != nil {
 		return nil, s.addErr
+	}
+	if s.addNilJob {
+		return nil, nil
 	}
 	job := &store.CronJob{
 		ID:       "new-job-id",
@@ -109,6 +114,9 @@ func (s *stubCronStore) SetOnJob(_ func(*store.CronJob) (*store.CronJobResult, e
 func (s *stubCronStore) SetOnEvent(_ func(store.CronEvent))                            {}
 func (s *stubCronStore) RunJob(_ context.Context, _ string, _ bool) (bool, string, error) {
 	s.runCnt++
+	if s.ran != nil {
+		s.ran <- struct{}{}
+	}
 	return true, "", nil
 }
 func (s *stubCronStore) SetDefaultTimezone(_ string)            {}
@@ -216,6 +224,27 @@ func TestCronCreate_ValidParams_CreatesJob(t *testing.T) {
 	}
 	if svc.addedJob != nil && svc.addedJob.Name != "my-daily-job" {
 		t.Errorf("job name = %q, want %q", svc.addedJob.Name, "my-daily-job")
+	}
+}
+
+// Regression (B24:2794): when the store's AddJob returns (nil, nil) — the
+// insert succeeded but the tenant-scoped readback failed — handleCreate must
+// NOT dereference the nil job (previously panicked at job.ID). It must return
+// an error response and never call UpdateJob with a nil job.
+func TestCronCreate_NilJobFromStore_NoPanic_ReturnsError(t *testing.T) {
+	svc := newStubCronStore()
+	svc.addNilJob = true
+	m := buildCronMethods(t, svc)
+	client := nullClient()
+	req := cronReqFrame(t, protocol.MethodCronCreate, map[string]any{
+		"name":     "nil-job",
+		"message":  "do the thing",
+		"schedule": map[string]any{"kind": "every", "everyMs": 60000},
+	})
+	m.handleCreate(context.Background(), client, req)
+	// No panic = nil-guard hit before job.ID dereference.
+	if svc.updateCnt != 0 {
+		t.Fatalf("UpdateJob called %d times after nil job, want 0", svc.updateCnt)
 	}
 }
 
@@ -350,5 +379,112 @@ func TestCronRun_BlocksCredentialBoundJobByDifferentUser(t *testing.T) {
 
 	if svc.runCnt != 0 {
 		t.Fatalf("RunJob called %d times, want 0", svc.runCnt)
+	}
+}
+
+// handleRun answers before the job runs in the background, so a "due" run of a
+// job that is not due must be skipped up front instead of reporting ran:true.
+func TestCronRun_DueModeSkipsJobThatIsNotDue(t *testing.T) {
+	future := time.Now().Add(time.Hour).UnixMilli()
+	past := time.Now().Add(-time.Minute).UnixMilli()
+
+	tests := []struct {
+		name    string
+		nextRun *int64
+		params  map[string]any
+		wantRun bool
+	}{
+		{"due mode, next run in the future", &future, map[string]any{"jobId": "job-1"}, false},
+		{"explicit due mode, next run in the future", &future, map[string]any{"jobId": "job-1", "mode": "due"}, false},
+		{"due mode, no next run", nil, map[string]any{"jobId": "job-1"}, false},
+		{"due mode, next run reached", &past, map[string]any{"jobId": "job-1"}, true},
+		{"force mode, next run in the future", &future, map[string]any{"jobId": "job-1", "mode": "force"}, true},
+		{"force mode, no next run", nil, map[string]any{"jobId": "job-1", "mode": "force"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := newStubCronStore()
+			svc.ran = make(chan struct{}, 1)
+			svc.jobs["job-1"] = &store.CronJob{ID: "job-1", State: store.CronJobState{NextRunAtMS: tt.nextRun}}
+			m := buildCronMethods(t, svc)
+
+			m.handleRun(context.Background(), nullClient(), cronReqFrame(t, protocol.MethodCronRun, tt.params))
+
+			if tt.wantRun {
+				select {
+				case <-svc.ran:
+				case <-time.After(2 * time.Second):
+					t.Fatal("RunJob was not called")
+				}
+				return
+			}
+			select {
+			case <-svc.ran:
+				t.Fatal("RunJob called for a job that is not due")
+			case <-time.After(200 * time.Millisecond):
+			}
+		})
+	}
+}
+
+// ---- Tests: handleUpdate command gate ----
+
+// A normal job must not be mutable into a command job when the gateway has
+// command cron disabled.
+func TestCronUpdate_BlocksCommandWhenDisabled(t *testing.T) {
+	svc := newStubCronStore()
+	svc.jobs["job-1"] = &store.CronJob{ID: "job-1", UserID: ""}
+	m := buildCronMethods(t, svc) // cfg.Cron.CommandEnabled defaults to false
+	client := nullClient()
+
+	req := cronReqFrame(t, protocol.MethodCronUpdate, map[string]any{
+		"jobId": "job-1",
+		"patch": map[string]any{"command": map[string]any{"argv": []any{"echo", "hi"}}},
+	})
+	m.handleUpdate(context.Background(), client, req)
+
+	if svc.updateCnt != 0 {
+		t.Fatalf("UpdateJob called %d times, want 0", svc.updateCnt)
+	}
+}
+
+// Update must validate the command spec; an empty argv must be rejected even
+// when command cron is enabled.
+func TestCronUpdate_RejectsInvalidCommandSpec(t *testing.T) {
+	svc := newStubCronStore()
+	svc.jobs["job-1"] = &store.CronJob{ID: "job-1", UserID: ""}
+	cfg := &config.Config{}
+	cfg.Cron.CommandEnabled = true
+	m := NewCronMethods(svc, &stubEventPub{}, cfg)
+	client := nullClient()
+
+	req := cronReqFrame(t, protocol.MethodCronUpdate, map[string]any{
+		"jobId": "job-1",
+		"patch": map[string]any{"command": map[string]any{"argv": []any{}}}, // empty argv → invalid
+	})
+	m.handleUpdate(context.Background(), client, req)
+
+	if svc.updateCnt != 0 {
+		t.Fatalf("UpdateJob called %d times, want 0", svc.updateCnt)
+	}
+}
+
+// A valid command payload on update is accepted when command cron is enabled.
+func TestCronUpdate_EnabledValidCommand_Updates(t *testing.T) {
+	svc := newStubCronStore()
+	svc.jobs["job-1"] = &store.CronJob{ID: "job-1", UserID: ""}
+	cfg := &config.Config{}
+	cfg.Cron.CommandEnabled = true
+	m := NewCronMethods(svc, &stubEventPub{}, cfg)
+	client := nullClient()
+
+	req := cronReqFrame(t, protocol.MethodCronUpdate, map[string]any{
+		"jobId": "job-1",
+		"patch": map[string]any{"command": map[string]any{"argv": []any{"df", "-h"}}},
+	})
+	m.handleUpdate(context.Background(), client, req)
+
+	if svc.updateCnt != 1 {
+		t.Fatalf("UpdateJob called %d times, want 1", svc.updateCnt)
 	}
 }

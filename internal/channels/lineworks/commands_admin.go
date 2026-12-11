@@ -397,7 +397,16 @@ func (c *Channel) handleSubagentsList(ctx context.Context, ev callbackEvent, lan
 		return
 	}
 
-	tasks, err := c.subagentTaskStore.ListByParent(ctx, agentKey, "")
+	// Upstream scopes the task store by the immutable root-agent UUID (tenant +
+	// agent), not the agent key.
+	rootAgentID, err := c.resolveAgentUUID(ctx)
+	if err != nil {
+		slog.Warn("lineworks.subagents_cmd.resolve_agent_failed", "error", err)
+		c.replyCommand(ctx, ev, localize(lang, keySubUnavailableAgent))
+		return
+	}
+
+	tasks, err := c.subagentTaskStore.ListByParent(ctx, rootAgentID, "")
 	if err != nil {
 		slog.Warn("lineworks.subagents_cmd.list_failed", "error", err)
 		c.replyCommand(ctx, ev, localize(lang, keySubListFailed))
@@ -455,7 +464,14 @@ func (c *Channel) handleSubagentDetail(ctx context.Context, ev callbackEvent, te
 		return
 	}
 
-	task, err := c.subagentTaskStore.Get(ctx, taskID)
+	rootAgentID, err := c.resolveAgentUUID(ctx)
+	if err != nil {
+		slog.Warn("lineworks.subagent_cmd.resolve_agent_failed", "id", idArg, "error", err)
+		c.replyCommand(ctx, ev, localize(lang, keySubUnavailableAgent))
+		return
+	}
+
+	task, err := c.subagentTaskStore.Get(ctx, rootAgentID, taskID)
 	if err != nil {
 		slog.Warn("lineworks.subagent_cmd.get_failed", "id", idArg, "error", err)
 		c.replyCommand(ctx, ev, localize(lang, keySubLoadFailed))

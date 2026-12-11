@@ -11,6 +11,7 @@ export const channelTypeLabels: Record<string, string> = {
   telegram: "Telegram",
   discord: "Discord",
   slack: "Slack",
+  mattermost: "Mattermost",
   feishu: "Feishu / Lark",
   zalo_oa: "Zalo OA",
   zalo_personal: "Zalo Personal",
@@ -159,6 +160,18 @@ export function getChannelCheckedLabel(
     defaultValue: "Checked {{value}}",
     value: relative,
   });
+}
+
+export function shouldShowChannelDiagnosticsCard(
+  status: ChannelRuntimeStatus | null | undefined,
+) {
+  return (
+    status?.state === "failed" ||
+    status?.state === "degraded" ||
+    !!status?.remediation ||
+    !!status?.consecutive_failures ||
+    !!formatRelativeTime(status?.first_failed_at)
+  );
 }
 
 export function getChannelFailureKindLabel(

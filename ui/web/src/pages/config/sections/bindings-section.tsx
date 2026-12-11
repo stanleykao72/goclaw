@@ -111,6 +111,7 @@ export function BindingsSection({ data, onSave, saving }: Props) {
                       <SelectItem value="telegram">Telegram</SelectItem>
                       <SelectItem value="discord">Discord</SelectItem>
                       <SelectItem value="slack">Slack</SelectItem>
+                      <SelectItem value="mattermost">Mattermost</SelectItem>
                       <SelectItem value="whatsapp">WhatsApp</SelectItem>
                       <SelectItem value="zalo">Zalo</SelectItem>
                       <SelectItem value="feishu">Feishu</SelectItem>
@@ -147,7 +148,7 @@ export function BindingsSection({ data, onSave, saving }: Props) {
 
         {dirty && (
           <div className="flex justify-end pt-2">
-            <Button size="sm" onClick={() => onSave(draft)} disabled={saving} className="gap-1.5">
+            <Button size="sm" onClick={() => { onSave(draft).catch(() => {}); }} disabled={saving} className="gap-1.5">
               <Save className="h-3.5 w-3.5" /> {saving ? t("saving") : t("save")}
             </Button>
           </div>

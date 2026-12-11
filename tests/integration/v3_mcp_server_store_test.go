@@ -164,3 +164,52 @@ func TestStoreMCP_TenantIsolation(t *testing.T) {
 		t.Errorf("expected sql.ErrNoRows for tenant B, got err=%v doc=%v", err, got)
 	}
 }
+
+// Fix round item 2: upstream promoted require_user_credentials to a column
+// (migration 092). ListAccessible feeds the native loop and the bridge, so it
+// must read the column even when the settings JSONB has no such key.
+func TestStoreMCP_ListAccessible_ReadsRequireUserCredentialsColumn(t *testing.T) {
+	db := testDB(t)
+	pg.InitSqlx(db)
+	tenantID, agentID := seedTenantAgent(t, db)
+	ctx := tenantCtx(tenantID)
+	s := pg.NewPGMCPServerStore(db, testEncryptionKey)
+
+	srv := &store.MCPServerData{
+		Name:                   "col-flag-" + uuid.New().String()[:8],
+		Transport:              "stdio",
+		Command:                "true",
+		Enabled:                true,
+		RequireUserCredentials: true, // column only: Settings carries no key
+		CreatedBy:              "test-user",
+	}
+	if err := s.CreateServer(ctx, srv); err != nil {
+		t.Fatalf("CreateServer: %v", err)
+	}
+	t.Cleanup(func() {
+		db.Exec("DELETE FROM mcp_agent_grants WHERE server_id = $1", srv.ID)
+		db.Exec("DELETE FROM mcp_servers WHERE id = $1", srv.ID)
+	})
+	if err := s.GrantToAgent(ctx, &store.MCPAgentGrant{ServerID: srv.ID, AgentID: agentID, Enabled: true, GrantedBy: "test-user"}); err != nil {
+		t.Fatalf("GrantToAgent: %v", err)
+	}
+
+	for _, user := range []string{"real-user", "", "system"} { // user-join query and the two synthetic-identity queries
+		accessible, err := s.ListAccessible(ctx, agentID, user)
+		if err != nil {
+			t.Fatalf("ListAccessible(%q): %v", user, err)
+		}
+		var got *store.MCPAccessInfo
+		for i := range accessible {
+			if accessible[i].Server.ID == srv.ID {
+				got = &accessible[i]
+			}
+		}
+		if got == nil {
+			t.Fatalf("ListAccessible(%q) did not return the granted server", user)
+		}
+		if !got.Server.RequireUserCredentials {
+			t.Fatalf("ListAccessible(%q): RequireUserCredentials read back false, column value is true (settings=%s)", user, got.Server.Settings)
+		}
+	}
+}
