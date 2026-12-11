@@ -99,7 +99,7 @@ type pipelineCallbackSet struct {
 	updateMetadata     func(ctx context.Context, sessionKey string, usage, lastUsage providers.Usage, msgCount int) error
 	afterBudgetStop    func(ctx context.Context, state *pipeline.RunState)
 	bootstrapCleanup   func(ctx context.Context, state *pipeline.RunState) error
-	maybeSummarize    func(ctx context.Context, sessionKey string, midLoopCompacted bool)
+	maybeSummarize     func(ctx context.Context, sessionKey string, midLoopCompacted bool)
 }
 
 func (l *Loop) makeResolveWorkspace(req *RunRequest) func(ctx context.Context, input *pipeline.RunInput) (*workspace.WorkspaceContext, error) {
@@ -812,7 +812,7 @@ func (l *Loop) makeAfterBudgetStop() func(ctx context.Context, state *pipeline.R
 	}
 }
 
-func (l *Loop) makeSkillPostscript()func(ctx context.Context, content string, totalToolCalls int) string {
+func (l *Loop) makeSkillPostscript() func(ctx context.Context, content string, totalToolCalls int) string {
 	if !l.skillEvolve || l.skillNudgeInterval <= 0 {
 		return nil // disabled — FinalizeStage skips
 	}
