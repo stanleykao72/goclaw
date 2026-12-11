@@ -213,3 +213,28 @@ func TestBudgetRefusalWritesNoCooldown(t *testing.T) {
 		t.Fatal("primary is cooling down after a budget refusal; it must stay available")
 	}
 }
+
+// G8: AgentKey is unique only inside a tenant, so the sticky key must include
+// the tenant: tenant A's refusal must not push tenant B's same-named agent
+// onto claude-cli.
+func TestStickyIsPerTenantForSameAgentKey(t *testing.T) {
+	agent := testAgentKey()
+	mk := func(tenant string, primary *scriptedProvider) *ModelFallbackProvider {
+		p := NewModelFallbackProvider(
+			FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary},
+			[]FallbackCandidate{{ProviderName: "claude-cli", Model: "sonnet", Provider: scriptedExempt{&scriptedProvider{name: "cli", errs: []error{nil}}}}}, 0, false)
+		p.SetBudgetRefusal(tenant, agent, func(err error) bool { return errors.Is(err, errTestCap) })
+		p.now = dec(5)
+		return p
+	}
+	a := mk("tenant-A", &scriptedProvider{name: "api-a", errs: []error{errTestCap}})
+	primaryB := &scriptedProvider{name: "api-b", errs: []error{nil}}
+	b := mk("tenant-B", primaryB)
+	if _, err := a.Chat(context.Background(), smallReq()); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := b.Chat(context.Background(), smallReq())
+	if err != nil || resp.Content != "api-b" || primaryB.calls != 1 {
+		t.Fatalf("tenant B: resp=%v err=%v primary calls=%d, want its own primary to answer", resp, err, primaryB.calls)
+	}
+}
