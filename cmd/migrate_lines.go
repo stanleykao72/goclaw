@@ -6,6 +6,7 @@ package cmd
 import (
 	"database/sql"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -67,7 +68,7 @@ func guardMainUp(dsn string) error {
 
 // printLineVersions prints the state and the loaded source of each line
 // (read-only: no version table is created). With --line set, only that line.
-func printLineVersions(dsn string) error {
+func printLineVersions(w io.Writer, dsn string) error {
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
@@ -88,16 +89,48 @@ func printLineVersions(dsn string) error {
 			return fmt.Errorf("%s line: read version: %w", l, err)
 		}
 		if st.Recorded {
-			fmt.Printf("%s: version: %d, dirty: %v\n", l, st.Version, st.Dirty)
+			fmt.Fprintf(w, "%s: version: %d, dirty: %v\n", l, st.Version, st.Dirty)
 		} else {
-			fmt.Printf("%s: version: none (no version recorded), dirty: false\n", l)
+			fmt.Fprintf(w, "%s: version: none (no version recorded), dirty: false\n", l)
 		}
 		src, err := upgrade.ScanSource(lineDir(l))
 		if err != nil {
-			fmt.Printf("%s: source: %s (unreadable: %v)\n", l, src.Dir, err)
+			fmt.Fprintf(w, "%s: source: %s (unreadable: %v)\n", l, src.Dir, err)
 			continue
 		}
-		fmt.Printf("%s: source: %s (highest %d)\n", l, src.Dir, src.Max)
+		fmt.Fprintf(w, "%s: source: %s (highest %d)\n", l, src.Dir, src.Max)
 	}
 	return nil
+}
+
+// onboardRunMigrations is onboard step 4: the upstream line as before, then
+// (fork-only) the custom line. Failures are reported, not fatal, like upstream.
+func onboardRunMigrations(dsn string) {
+	fmt.Print("  Running migrations... ")
+	m, err := newMigrator(dsn)
+	if err != nil {
+		fmt.Printf("FAILED: %v\n", err)
+		fmt.Println("  You can run it manually later: ./goclaw migrate up")
+		return
+	}
+	if err := m.Up(); err != nil && err.Error() != "no change" {
+		fmt.Printf("FAILED: %v\n", err)
+		fmt.Println("  You can run it manually later: ./goclaw migrate up")
+	} else {
+		v, _, _ := m.Version()
+		fmt.Printf("OK (version: %d)\n", v)
+	}
+	m.Close()
+
+	cm, cErr := upgrade.NewPGMigrator(upgrade.LineCustom, dsn, resolveCustomMigrationsDir())
+	if cErr != nil {
+		fmt.Printf("  Custom migrations FAILED: %v\n", cErr)
+		fmt.Println("  You can run it manually later: ./goclaw migrate --line custom up")
+		return
+	}
+	defer cm.Close()
+	if uErr := cm.Up(); uErr != nil {
+		fmt.Printf("  Custom migrations FAILED: %v\n", uErr)
+		fmt.Println("  You can run it manually later: ./goclaw migrate --line custom up")
+	}
 }

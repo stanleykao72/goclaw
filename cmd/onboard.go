@@ -9,7 +9,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nextlevelbuilder/goclaw/internal/config"
-	"github.com/nextlevelbuilder/goclaw/internal/upgrade"
 )
 
 func onboardCmd() *cobra.Command {
@@ -88,32 +87,7 @@ func runOnboard() {
 	os.Setenv("GOCLAW_ENCRYPTION_KEY", encryptionKey)
 
 	// ── Step 4: Migrations ──
-	fmt.Print("  Running migrations... ")
-	m, err := newMigrator(postgresDSN)
-	if err != nil {
-		fmt.Printf("FAILED: %v\n", err)
-		fmt.Println("  You can run it manually later: ./goclaw migrate up")
-	} else {
-		if err := m.Up(); err != nil && err.Error() != "no change" {
-			fmt.Printf("FAILED: %v\n", err)
-			fmt.Println("  You can run it manually later: ./goclaw migrate up")
-		} else {
-			v, _, _ := m.Version()
-			fmt.Printf("OK (version: %d)\n", v)
-		}
-		m.Close()
-		// Fork-only: the custom line follows the upstream line.
-		if cm, cErr := upgrade.NewPGMigrator(upgrade.LineCustom, postgresDSN, resolveCustomMigrationsDir()); cErr != nil {
-			fmt.Printf("  Custom migrations FAILED: %v\n", cErr)
-			fmt.Println("  You can run it manually later: ./goclaw migrate --line custom up")
-		} else {
-			if uErr := cm.Up(); uErr != nil {
-				fmt.Printf("  Custom migrations FAILED: %v\n", uErr)
-				fmt.Println("  You can run it manually later: ./goclaw migrate --line custom up")
-			}
-			cm.Close()
-		}
-	}
+	onboardRunMigrations(postgresDSN)
 
 	// ── Step 5: Seed placeholder providers for UI ──
 	fmt.Print("  Seeding placeholder providers... ")

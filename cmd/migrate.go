@@ -215,7 +215,7 @@ func migrateVersionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printLineVersions(dsn)
+			return printLineVersions(os.Stdout, dsn)
 		},
 	}
 }
