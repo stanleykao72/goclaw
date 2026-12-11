@@ -94,7 +94,7 @@ func ResolveAgentProvider(registry *providers.Registry, agent *store.AgentData) 
 		Model:        agent.Model,
 		Provider:     baseProvider,
 	}, candidates, fallbackCfg.MaxAttempts, cooldownEnabled)
-	fallback.SetBudgetRefusal(agent.AgentKey, isUsageCapRefusal)
+	fallback.SetBudgetRefusal(agent.TenantID.String(), agent.AgentKey, isUsageCapRefusal)
 	return fallback, nil
 }
 

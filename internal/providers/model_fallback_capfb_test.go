@@ -45,7 +45,7 @@ func capfbProvider(primaryErr error, fallbackName string, now time.Time) (*Model
 	p := NewModelFallbackProvider(
 		FallbackCandidate{ProviderName: "anthropic-api", Model: "claude-sonnet-5-5", Provider: primary},
 		[]FallbackCandidate{{ProviderName: fallbackName, Model: "sonnet", Provider: uncappedRecorder{fb}}}, 0, false)
-	p.SetBudgetRefusal(testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
+	p.SetBudgetRefusal("t", testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
 	p.now = func() time.Time { return now }
 	return p, primary, fb
 }
@@ -106,7 +106,7 @@ func TestBudgetFallbackToOtherUncappedCandidateKeepsSessionKey(t *testing.T) {
 	p := NewModelFallbackProvider(
 		FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary},
 		[]FallbackCandidate{{ProviderName: "other-provider", Model: "sonnet", Provider: other}}, 0, false)
-	p.SetBudgetRefusal(testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
+	p.SetBudgetRefusal("t", testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
 	chatKey(t, p, "k")
 	if len(other.keys) != 1 || other.keys[0] != "k" || other.suffixes[0] != "" {
 		t.Fatalf("keys = %v, want unchanged key for a non claude-cli candidate", other.keys)

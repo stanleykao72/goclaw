@@ -57,7 +57,7 @@ func stickyProvider(agent string, primary *scriptedProvider, cli Provider, now f
 		fallbacks = append(fallbacks, FallbackCandidate{ProviderName: "claude-cli", Model: "sonnet", Provider: cli})
 	}
 	p := NewModelFallbackProvider(FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary}, fallbacks, 0, false)
-	p.SetBudgetRefusal(agent, func(err error) bool { return errors.Is(err, errTestCap) })
+	p.SetBudgetRefusal("t", agent, func(err error) bool { return errors.Is(err, errTestCap) })
 	p.now = now
 	return p
 }
@@ -201,7 +201,7 @@ func TestBudgetRefusalWritesNoCooldown(t *testing.T) {
 	p := NewModelFallbackProvider(
 		FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary},
 		[]FallbackCandidate{{ProviderName: "claude-cli", Model: "sonnet", Provider: scriptedExempt{cli}}}, 0, true)
-	p.SetBudgetRefusal(testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
+	p.SetBudgetRefusal("t", testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
 	p.now = dec(5)
 	if _, err := p.Chat(context.Background(), smallReq()); err != nil {
 		t.Fatal(err)

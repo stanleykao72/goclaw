@@ -24,7 +24,7 @@ func paidAndCLI(primaryErr error) (*ModelFallbackProvider, *optsRecorder, *optsR
 			{ProviderName: "paid-other", Model: "m2", Provider: paid},
 			{ProviderName: "claude-cli", Model: "sonnet", Provider: uncappedRecorder{cli}},
 		}, 0, false)
-	p.SetBudgetRefusal(testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
+	p.SetBudgetRefusal("t", testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
 	return p, primary, paid, cli
 }
 
@@ -59,7 +59,7 @@ func TestBudgetRefusalWithOnlyCappedCandidatesFailsExplicitly(t *testing.T) {
 	p := NewModelFallbackProvider(
 		FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary},
 		[]FallbackCandidate{{ProviderName: "paid-other", Model: "m2", Provider: paid}}, 0, false)
-	p.SetBudgetRefusal(testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
+	p.SetBudgetRefusal("t", testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
 	_, err := p.Chat(context.Background(), ChatRequest{})
 	var sum *FailoverSummaryError
 	if !errors.As(err, &sum) {
@@ -96,7 +96,7 @@ func TestFailoverSummaryUnwrapsBudgetRefusalsOnly(t *testing.T) {
 	p := NewModelFallbackProvider(
 		FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary},
 		[]FallbackCandidate{{ProviderName: "paid-other", Model: "m2", Provider: paid}}, 0, false)
-	p.SetBudgetRefusal(testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
+	p.SetBudgetRefusal("t", testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
 	_, err := p.Chat(context.Background(), ChatRequest{})
 	if !errors.Is(err, errTestCap) {
 		t.Fatalf("errors.Is(summary, cap sentinel) = false; err = %v", err)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,7 +25,7 @@ func (p *ModelFallbackProvider) stickyKey() string {
 	if p.now != nil {
 		now = p.now
 	}
-	return p.agentKey + "|" + now().UTC().Format("2006-01")
+	return p.tenantID + "|" + p.agentKey + "|" + now().UTC().Format("2006-01")
 }
 
 func (p *ModelFallbackProvider) hasCapExemptFallback() bool {
@@ -45,7 +46,7 @@ func (p *ModelFallbackProvider) markSticky() {
 		return
 	}
 	if _, loaded := stickyDegrade.LoadOrStore(k, struct{}{}); !loaded {
-		slog.Info("model_fallback.budget_sticky", "agent", p.agentKey, "month", k[len(p.agentKey)+1:])
+		slog.Info("model_fallback.budget_sticky", "tenant", p.tenantID, "agent", p.agentKey, "month", k[strings.LastIndex(k, "|")+1:])
 	}
 }
 
@@ -73,6 +74,7 @@ type ModelFallbackProvider struct {
 	// one. agentKey only labels the Warn log.
 	isBudgetRefusal func(error) bool
 	agentKey        string
+	tenantID        string
 	now             func() time.Time // test seam; nil = time.Now
 }
 
@@ -131,7 +133,10 @@ func (p *ModelFallbackProvider) capFallbackSuffix() string {
 
 // SetBudgetRefusal lets a cap refusal reach the next fallback candidate.
 // match reports whether err is a usage-cap refusal; agentKey labels the log.
-func (p *ModelFallbackProvider) SetBudgetRefusal(agentKey string, match func(error) bool) {
+// tenantID scopes the monthly sticky degrade (an agent key is unique only
+// inside a tenant).
+func (p *ModelFallbackProvider) SetBudgetRefusal(tenantID, agentKey string, match func(error) bool) {
+	p.tenantID = tenantID
 	p.agentKey = agentKey
 	p.isBudgetRefusal = match
 }
@@ -267,7 +272,7 @@ func (p *ModelFallbackProvider) runOrdered(
 			break
 		}
 		if skipPrimary && i == 0 {
-			slog.Debug("model_fallback.sticky_skip_primary", "agent", p.agentKey,
+			slog.Debug("model_fallback.sticky_skip_primary", "tenant", p.tenantID, "agent", p.agentKey,
 				"provider", entry.ProviderName, "model", entry.Model)
 			continue
 		}
@@ -279,7 +284,7 @@ func (p *ModelFallbackProvider) runOrdered(
 			// The usage cap refused an earlier candidate; another capped source
 			// would only move the spend. Only cap-exempt candidates (claude-cli)
 			// may serve the request.
-			slog.Warn("model_fallback.skip_capped_candidate", "agent", p.agentKey,
+			slog.Warn("model_fallback.skip_capped_candidate", "tenant", p.tenantID, "agent", p.agentKey,
 				"provider", entry.ProviderName, "model", entry.Model,
 				"reason", "usage_cap_refused_earlier_candidate")
 			attempts = append(attempts, FailoverAttempt{
@@ -314,7 +319,7 @@ func (p *ModelFallbackProvider) runOrdered(
 			// Not classified (the shared classifier stays untouched: billing
 			// would raise bgalert and a cooldown) and never recorded as a
 			// failure of the primary, so the next request tries it again.
-			slog.Warn("model_fallback.budget_refusal", "agent", p.agentKey,
+			slog.Warn("model_fallback.budget_refusal", "tenant", p.tenantID, "agent", p.agentKey,
 				"provider", entry.ProviderName, "model", entry.Model,
 				"reason", "usage_cap", "error", err.Error())
 			attempts = append(attempts, FailoverAttempt{
