@@ -4,12 +4,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"strings"
+	"os"
 
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database/postgres"
-	_ "github.com/golang-migrate/migrate/v4/source/file"
+	"github.com/golang-migrate/migrate/v4/source"
+	"github.com/golang-migrate/migrate/v4/source/iofs"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -55,17 +55,15 @@ func CustomObjectsExist(db *sql.DB) (bool, error) {
 	return ok, err
 }
 
-// SourceURL formats an absolute directory as a golang-migrate file source URL.
-func SourceURL(dir string) string {
-	abs, err := filepath.Abs(dir)
+// OpenSource opens a migrations directory as a golang-migrate source through an
+// iofs source over os.DirFS, the same way upstream does (cab639d1). A file://
+// URL mis-parses Windows drive letters and characters such as '#' and '%'.
+func OpenSource(dir string) (source.Driver, error) {
+	src, err := iofs.New(os.DirFS(dir), ".")
 	if err != nil {
-		abs = dir
+		return nil, fmt.Errorf("open migrations dir %q: %w", dir, err)
 	}
-	abs = strings.ReplaceAll(filepath.ToSlash(abs), `\`, `/`)
-	if len(abs) >= 2 && abs[1] == ':' {
-		abs = "/" + abs
-	}
-	return "file://" + abs
+	return src, nil
 }
 
 type pgMigrator struct{ m *migrate.Migrate }
@@ -85,7 +83,11 @@ func (p pgMigrator) Close()            { _, _ = p.m.Close() }
 // any DSN form works). The caller owns Close.
 func NewMigrate(l Line, dsn, dir string) (*migrate.Migrate, error) {
 	if l != LineCustom {
-		m, err := migrate.New(SourceURL(dir), dsn)
+		src, err := OpenSource(dir)
+		if err != nil {
+			return nil, err
+		}
+		m, err := migrate.NewWithSourceInstance("iofs", src, dsn)
 		if err != nil {
 			return nil, fmt.Errorf("create migrator: %w", err)
 		}
@@ -100,7 +102,12 @@ func NewMigrate(l Line, dsn, dir string) (*migrate.Migrate, error) {
 		db.Close()
 		return nil, fmt.Errorf("postgres driver: %w", err)
 	}
-	m, err := migrate.NewWithDatabaseInstance(SourceURL(dir), "postgres", drv)
+	src, err := OpenSource(dir)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	m, err := migrate.NewWithInstance("iofs", src, "postgres", drv)
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create migrator: %w", err)
