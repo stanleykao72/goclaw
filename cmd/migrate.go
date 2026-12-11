@@ -23,6 +23,12 @@ import (
 
 var migrationsDir string
 
+// Fork-only: second (custom) migration line. See cmd/migrate_lines.go.
+var (
+	customMigrationsDir string
+	migrateLine         string
+)
+
 func resolveMigrationsDir() string {
 	if migrationsDir != "" {
 		return migrationsDir
@@ -96,6 +102,8 @@ func migrateCmd() *cobra.Command {
 	}
 
 	cmd.PersistentFlags().StringVar(&migrationsDir, "migrations-dir", "", "path to migrations directory (default: ./migrations)")
+	cmd.PersistentFlags().StringVar(&customMigrationsDir, "custom-migrations-dir", "", "path to the custom migrations directory (default: ./migrations_custom; env GOCLAW_CUSTOM_MIGRATIONS_DIR)")
+	cmd.PersistentFlags().StringVar(&migrateLine, "line", "", "migration line to act on: main (default, upstream) or custom; 'version' shows both unless set")
 
 	cmd.AddCommand(migrateUpCmd())
 	cmd.AddCommand(migrateDownCmd())
@@ -116,7 +124,17 @@ func migrateUpCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := newMigrator(dsn)
+			line, err := selectedLine()
+			if err != nil {
+				return err
+			}
+			if line == upgrade.LineMain {
+				// Refuse an incomplete two-line cutover before touching the database.
+				if err := guardMainUp(dsn); err != nil {
+					return err
+				}
+			}
+			m, err := newLineMigrator(line, dsn)
 			if err != nil {
 				return err
 			}
@@ -127,7 +145,10 @@ func migrateUpCmd() *cobra.Command {
 			}
 
 			v, dirty, _ := m.Version()
-			slog.Info("migration complete", "version", v, "dirty", dirty)
+			slog.Info("migration complete", "line", string(line), "version", v, "dirty", dirty)
+			if line != upgrade.LineMain {
+				return nil // data hooks belong to the upstream line
+			}
 
 			// Run pending data hooks after SQL migrations.
 			db, dbErr := sql.Open("pgx", dsn)
@@ -159,7 +180,11 @@ func migrateDownCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := newMigrator(dsn)
+			line, err := selectedLine()
+			if err != nil {
+				return err
+			}
+			m, err := newLineMigrator(line, dsn)
 			if err != nil {
 				return err
 			}
@@ -190,18 +215,7 @@ func migrateVersionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := newMigrator(dsn)
-			if err != nil {
-				return err
-			}
-			defer m.Close()
-
-			v, dirty, err := m.Version()
-			if err != nil {
-				return fmt.Errorf("get version: %w", err)
-			}
-			fmt.Printf("version: %d, dirty: %v\n", v, dirty)
-			return nil
+			return printLineVersions(dsn)
 		},
 	}
 }
@@ -220,7 +234,11 @@ func migrateForceCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := newMigrator(dsn)
+			line, err := selectedLine()
+			if err != nil {
+				return err
+			}
+			m, err := newLineMigrator(line, dsn)
 			if err != nil {
 				return err
 			}
@@ -229,7 +247,7 @@ func migrateForceCmd() *cobra.Command {
 			if err := m.Force(version); err != nil {
 				return fmt.Errorf("force version: %w", err)
 			}
-			slog.Info("forced version", "version", version)
+			slog.Info("forced version", "line", string(line), "version", version)
 			return nil
 		},
 	}
@@ -249,7 +267,11 @@ func migrateGotoCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := newMigrator(dsn)
+			line, err := selectedLine()
+			if err != nil {
+				return err
+			}
+			m, err := newLineMigrator(line, dsn)
 			if err != nil {
 				return err
 			}
@@ -272,6 +294,14 @@ func migrateDropCmd() *cobra.Command {
 			dsn, err := resolveDSN()
 			if err != nil {
 				return err
+			}
+			line, err := selectedLine()
+			if err != nil {
+				return err
+			}
+			if line != upgrade.LineMain {
+				// Drop is not line-scoped (it drops every table in the schema); keep it unambiguous.
+				return fmt.Errorf("drop is not available per line; it drops all tables (run it without --line)")
 			}
 			m, err := newMigrator(dsn)
 			if err != nil {

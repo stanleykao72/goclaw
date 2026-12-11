@@ -3,12 +3,10 @@ package cmd
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 
-	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/spf13/cobra"
 
@@ -58,27 +56,32 @@ func runUpgradeStatus() error {
 	}
 	defer db.Close()
 
-	s, err := upgrade.CheckSchema(db)
+	d := upgrade.NewPGDeps(db, cfg.Database.PostgresDSN, resolveMigrationsDir(), resolveCustomMigrationsDir())
+	in, v, err := d.Check()
 	if err != nil {
 		return fmt.Errorf("check schema: %w", err)
 	}
 
-	fmt.Printf("  Schema current:  %d\n", s.CurrentVersion)
-	fmt.Printf("  Schema required: %d\n", s.RequiredVersion)
+	printLineVersionsSummary(in)
 
-	if s.Dirty {
-		fmt.Println("  Status:          DIRTY (failed migration)")
+	if v.Refuse {
+		switch v.Reason {
+		case upgrade.ReasonDirty:
+			fmt.Println("  Status:          DIRTY (failed migration)")
+		case upgrade.ReasonIncompleteCutover:
+			fmt.Println("  Status:          INCOMPLETE CUTOVER")
+		default:
+			fmt.Println("  Status:          BINARY TOO OLD")
+		}
 		fmt.Println()
-		fmt.Print(upgrade.FormatError(s))
+		fmt.Print(v.Message)
 		return nil
 	}
 
-	if s.Compatible {
+	if v.Compatible() {
 		fmt.Println("  Status:          UP TO DATE")
-	} else if s.CurrentVersion > s.RequiredVersion {
-		fmt.Println("  Status:          BINARY TOO OLD")
 	} else {
-		fmt.Printf("  Status:          UPGRADE NEEDED (%d -> %d)\n", s.CurrentVersion, s.RequiredVersion)
+		fmt.Printf("  Status:          UPGRADE NEEDED (%s)\n", pendingLinesText(v))
 	}
 
 	// Check pending data hooks.
@@ -92,7 +95,7 @@ func runUpgradeStatus() error {
 		}
 	}
 
-	if s.NeedsMigration {
+	if v.MigrateMain || v.MigrateCustom {
 		fmt.Println()
 		fmt.Println("  Run 'goclaw upgrade' to apply all pending changes.")
 	}
@@ -119,28 +122,25 @@ func runUpgrade(dryRun bool) error {
 	}
 	defer db.Close()
 
-	s, err := upgrade.CheckSchema(db)
+	d := upgrade.NewPGDeps(db, dsn, resolveMigrationsDir(), resolveCustomMigrationsDir())
+	in, v, err := d.Check()
 	if err != nil {
 		return fmt.Errorf("check schema: %w", err)
 	}
 
 	fmt.Printf("  App version:     %s (protocol %d)\n", Version, protocol.ProtocolVersion)
-	fmt.Printf("  Schema current:  %d\n", s.CurrentVersion)
-	fmt.Printf("  Schema required: %d\n", s.RequiredVersion)
+	printLineVersionsSummary(in)
 	fmt.Println()
 
-	if s.Dirty {
-		fmt.Print(upgrade.FormatError(s))
-		return ErrUpgradeFailed
-	}
-	if s.CurrentVersion > s.RequiredVersion {
-		fmt.Print(upgrade.FormatError(s))
+	// Dirty, ahead, or an incomplete two-line cutover: run nothing.
+	if v.Refuse {
+		fmt.Print(v.Message)
 		return ErrUpgradeFailed
 	}
 
 	if dryRun {
-		if s.NeedsMigration {
-			fmt.Printf("  Would apply SQL migrations: v%d -> v%d\n", s.CurrentVersion, s.RequiredVersion)
+		if v.MigrateMain || v.MigrateCustom {
+			fmt.Printf("  Would apply SQL migrations: %s\n", pendingLinesText(v))
 		} else {
 			fmt.Println("  SQL schema is up to date.")
 		}
@@ -159,21 +159,19 @@ func runUpgrade(dryRun bool) error {
 		return nil
 	}
 
-	// Apply SQL migrations.
-	if s.NeedsMigration {
+	// Apply SQL migrations: upstream line first, then the custom line.
+	if v.MigrateMain || v.MigrateCustom {
 		fmt.Print("  Applying SQL migrations... ")
-		m, err := newMigrator(dsn)
-		if err != nil {
-			return fmt.Errorf("create migrator: %w", err)
-		}
-		defer m.Close()
-
-		if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		if err := upgrade.UpLines(d); err != nil {
 			fmt.Println("FAILED")
-			return fmt.Errorf("migrate up: %w", err)
+			return err
 		}
-		v, _, _ := m.Version()
-		fmt.Printf("OK (v%d -> v%d)\n", s.CurrentVersion, v)
+		after, err := d.Input()
+		if err != nil {
+			return fmt.Errorf("re-read versions: %w", err)
+		}
+		fmt.Printf("OK (upstream v%d -> v%d, custom v%d -> v%d)\n",
+			in.Main.Version, after.Main.Version, in.Custom.Version, after.Custom.Version)
 	} else {
 		fmt.Println("  SQL schema is up to date.")
 	}
@@ -212,53 +210,54 @@ func checkSchemaOrAutoUpgrade(dsn string) error {
 		return fmt.Errorf("schema check: ping: %w", err)
 	}
 
-	s, err := upgrade.CheckSchema(db)
+	// Both lines (upstream, then custom) are checked and, with
+	// GOCLAW_AUTO_UPGRADE=true, applied in that order; see upgrade.StartupCheck.
+	d := upgrade.NewPGDeps(db, dsn, resolveMigrationsDir(), resolveCustomMigrationsDir())
+	migrated, err := upgrade.StartupCheck(d, os.Getenv("GOCLAW_AUTO_UPGRADE") == "true")
 	if err != nil {
-		return fmt.Errorf("schema check: %w", err)
+		return err
 	}
-
-	if s.Compatible {
-		slog.Info("schema check passed", "current", s.CurrentVersion, "required", s.RequiredVersion)
+	if !migrated {
+		slog.Info("schema check passed",
+			"upstream_required", upgrade.RequiredSchemaVersion, "custom_required", upgrade.CustomRequiredSchemaVersion)
 		return nil
 	}
+	slog.Info("auto-upgrade: SQL migrations applied (upstream, then custom)")
 
-	if s.Dirty {
-		return errors.New(upgrade.FormatError(s))
+	// Run data hooks.
+	count, hErr := upgrade.RunPendingHooks(context.Background(), db)
+	if hErr != nil {
+		return fmt.Errorf("auto-upgrade: data hooks: %w", hErr)
+	}
+	if count > 0 {
+		slog.Info("auto-upgrade: data hooks applied", "count", count)
 	}
 
-	if s.CurrentVersion > s.RequiredVersion {
-		return errors.New(upgrade.FormatError(s))
+	slog.Info("auto-upgrade complete")
+	return nil
+}
+
+// printLineVersionsSummary prints both lines' current/required versions.
+func printLineVersionsSummary(in upgrade.LinesInput) {
+	cur := func(s upgrade.LineState) string {
+		if !s.Recorded {
+			return "none"
+		}
+		return fmt.Sprintf("%d", s.Version)
 	}
+	fmt.Printf("  Schema current:  upstream %s, custom %s\n", cur(in.Main), cur(in.Custom))
+	fmt.Printf("  Schema required: upstream %d, custom %d\n", in.MainRequired, in.CustomRequired)
+}
 
-	// Schema is outdated — check if auto-upgrade is enabled.
-	if os.Getenv("GOCLAW_AUTO_UPGRADE") == "true" {
-		slog.Info("auto-upgrade: applying migrations", "from", s.CurrentVersion, "to", s.RequiredVersion)
-
-		m, mErr := newMigrator(dsn)
-		if mErr != nil {
-			return fmt.Errorf("auto-upgrade: create migrator: %w", mErr)
-		}
-		defer m.Close()
-
-		if mErr := m.Up(); mErr != nil && !errors.Is(mErr, migrate.ErrNoChange) {
-			return fmt.Errorf("auto-upgrade: migrate up: %w", mErr)
-		}
-
-		v, _, _ := m.Version()
-		slog.Info("auto-upgrade: SQL migrations applied", "version", v)
-
-		// Run data hooks.
-		count, hErr := upgrade.RunPendingHooks(context.Background(), db)
-		if hErr != nil {
-			return fmt.Errorf("auto-upgrade: data hooks: %w", hErr)
-		}
-		if count > 0 {
-			slog.Info("auto-upgrade: data hooks applied", "count", count)
-		}
-
-		slog.Info("auto-upgrade complete")
-		return nil
+// pendingLinesText names the lines a verdict would migrate, in order.
+func pendingLinesText(v upgrade.Verdict) string {
+	switch {
+	case v.MigrateMain && v.MigrateCustom:
+		return "upstream line, then custom line"
+	case v.MigrateMain:
+		return "upstream line"
+	case v.MigrateCustom:
+		return "custom line"
 	}
-
-	return errors.New(upgrade.FormatError(s))
+	return "none"
 }
