@@ -8,14 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-migrate/migrate/v4"
-	_ "github.com/golang-migrate/migrate/v4/database/postgres"
-	_ "github.com/golang-migrate/migrate/v4/source/file"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/nextlevelbuilder/goclaw/internal/hooks"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
+	"github.com/nextlevelbuilder/goclaw/internal/upgrade"
 )
 
 // ─── test DB setup ───────────────────────────────────────────────────────────
@@ -36,16 +34,11 @@ func hooksTestDB(t *testing.T) *sql.DB {
 		t.Skipf("PG not reachable: %v", err)
 	}
 
-	m, err := migrate.New("file://../../../migrations", dsn)
-	if err != nil {
-		db.Close()
-		t.Fatalf("migrate.New: %v", err)
-	}
-	if err := m.Up(); err != nil && err != migrate.ErrNoChange {
+	// Fork: two lines (upstream migrations/, then migrations_custom/).
+	if err := upgrade.UpFromDirs(dsn, "../../../migrations", "../../../migrations_custom"); err != nil {
 		db.Close()
 		t.Fatalf("migrate up: %v", err)
 	}
-	m.Close()
 
 	InitSqlx(db)
 	t.Cleanup(func() { db.Close() })

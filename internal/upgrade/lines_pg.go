@@ -133,3 +133,15 @@ func NewPGDeps(db *sql.DB, dsn, mainDir, customDir string) Deps {
 		},
 	}
 }
+
+// UpFromDirs applies the upstream line then the custom line from the given
+// directories. It is the entry point for shared test helpers, so test
+// databases carry both lines exactly like a real upgrade.
+func UpFromDirs(dsn, mainDir, customDir string) error {
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer db.Close()
+	return UpLines(NewPGDeps(db, dsn, mainDir, customDir))
+}

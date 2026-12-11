@@ -9,15 +9,13 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/golang-migrate/migrate/v4"
-	_ "github.com/golang-migrate/migrate/v4/database/postgres"
-	_ "github.com/golang-migrate/migrate/v4/source/file"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/nextlevelbuilder/goclaw/internal/security"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
 	"github.com/nextlevelbuilder/goclaw/internal/store/pg"
+	"github.com/nextlevelbuilder/goclaw/internal/upgrade"
 )
 
 const defaultTestDSN = "postgres://postgres:test@localhost:5433/goclaw_test?sslmode=disable"
@@ -50,16 +48,11 @@ func testDB(t *testing.T) *sql.DB {
 		}
 
 		// Run migrations once for the entire test run.
-		m, err := migrate.New("file://../../migrations", dsn)
-		if err != nil {
+		// Fork: two lines (upstream migrations/, then migrations_custom/).
+		if err := upgrade.UpFromDirs(dsn, "../../migrations", "../../migrations_custom"); err != nil {
 			sharedDBErr = err
 			return
 		}
-		if err := m.Up(); err != nil && err != migrate.ErrNoChange {
-			sharedDBErr = err
-			return
-		}
-		m.Close()
 
 		// Initialize pg package's sqlx wrapper. Without this, any store
 		// method that uses pkgSqlxDB.SelectContext panics on nil deref if
