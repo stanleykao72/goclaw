@@ -453,7 +453,7 @@ func ResetCLISession(baseWorkDir, sessionKey string) {
 		baseWorkDir = defaultCLIWorkDir()
 	}
 	resetOneCLISession(baseWorkDir, sessionKey)
-	// Cap-fallback sessions (":capfb-YYYY-MM", see capFallbackSessionKey) hold the
+	// Cap-fallback sessions (":capfb-YYYY-MM", see capFallbackSuffix and OptCLISessionSuffix) hold the
 	// same conversation under their own CLI session; clear every month's.
 	prefix := sanitizePathSegment(sessionKey + capFallbackMarker)
 	entries, err := os.ReadDir(baseWorkDir)

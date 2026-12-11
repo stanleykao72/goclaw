@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// stickyDegrade remembers "agent|YYYY-MM" (UTC) pairs whose primary was refused
+// stickyDegrade remembers "tenant|agent|YYYY-MM" (UTC) keys whose primary was refused
 // by the usage cap. For the rest of that month the primary is skipped and turns
 // go straight to the cap-exempt candidate, so API and CLI answers do not
 // interleave. In memory only: a restart clears it, and replicas stick
@@ -279,14 +279,16 @@ func (p *ModelFallbackProvider) runOrdered(
 			skipPrimary, budgetRefused = true, true
 		}
 	}
+	budgetSkips := 0 // candidates skipped for the cap; they do not use up max_attempts
 	for i, entry := range candidates {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if p.maxAttempts > 0 && i >= p.maxAttempts {
+		if p.maxAttempts > 0 && i-budgetSkips >= p.maxAttempts {
 			break
 		}
 		if skipPrimary && i == 0 {
+			budgetSkips++
 			slog.Debug("model_fallback.sticky_skip_primary", "tenant", p.tenantID, "agent", p.agentKey,
 				"provider", entry.ProviderName, "model", entry.Model)
 			continue
@@ -296,6 +298,7 @@ func (p *ModelFallbackProvider) runOrdered(
 			continue
 		}
 		if budgetRefused && !bypassesUsageCaps(entry.Provider) {
+			budgetSkips++
 			// The usage cap refused an earlier candidate; another capped source
 			// would only move the spend. Only cap-exempt candidates (claude-cli)
 			// may serve the request.
@@ -310,7 +313,7 @@ func (p *ModelFallbackProvider) runOrdered(
 			continue
 		}
 		callReq := req
-		if budgetRefused && entry.ProviderName == "claude-cli" {
+		if budgetRefused && bypassesUsageCaps(entry.Provider) {
 			if sk, _ := req.Options[OptSessionKey].(string); sk != "" {
 				opts := make(map[string]any, len(req.Options))
 				for k, v := range req.Options {
