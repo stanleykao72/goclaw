@@ -64,13 +64,26 @@ func TestCapFallbackSessionIsClearedAgainAfterTheInterruptedTurnIsSaved(t *testi
 			Messages: []providers.Message{{Role: "system", Content: "s"}, {Role: "user", Content: req.Message}}, Model: "claude-sonnet-5-5"})
 		return err
 	}}
+	// The order is what makes the second reset effective: it must come after the
+	// save (and the flush), so record the calls.
+	var order []string
+	realUpdate := l.makeUpdateMetadata(req)
+	realAfter := l.makeAfterBudgetStop()
 	deps := pipeline.PipelineDeps{
 		Config: pipeline.PipelineConfig{MaxIterations: 3, CheckpointInterval: 5},
 		FlushMessages: func(c context.Context, key string, msgs []providers.Message) error {
+			order = append(order, "flush")
 			runB() // lands after the provider's reset, before A's save completes
 			return realFlush(c, key, msgs)
 		},
-		AfterBudgetStop: l.makeAfterBudgetStop(),
+		UpdateMetadata: func(c context.Context, key string, u, lu providers.Usage, n int) error {
+			order = append(order, "save")
+			return realUpdate(c, key, u, lu, n)
+		},
+		AfterBudgetStop: func(c context.Context, st *pipeline.RunState) {
+			order = append(order, "reset")
+			realAfter(c, st)
+		},
 	}
 	p := pipeline.NewPipeline(nil, []pipeline.Stage{tool, think}, nil, deps)
 	state := pipeline.NewRunState(&pipeline.RunInput{SessionKey: req.SessionKey, RunID: req.RunID}, nil, "claude-sonnet-5-5", nil)
@@ -82,6 +95,10 @@ func TestCapFallbackSessionIsClearedAgainAfterTheInterruptedTurnIsSaved(t *testi
 	var mid *providers.MidTurnBudgetError
 	if !errors.As(err, &mid) {
 		t.Fatalf("error = %v, want the MidTurnBudgetError", err)
+	}
+
+	if got := strings.Join(order, ","); got != "flush,save,reset" {
+		t.Fatalf("call order = %s, want flush,save,reset (the reset must follow the save)", got)
 	}
 
 	// Next turn: history = what A saved + the new question. It must be cold.
