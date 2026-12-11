@@ -223,6 +223,97 @@ func TestClaudeCLIChatRefusesAnOversizedMessageWithoutRunningTheCLI(t *testing.T
 	}
 }
 
+// G22: a WARM session (--resume) sends only the new message, but it still goes
+// through argv, so the same byte limit applies; and images (stdin) are exempt.
+func TestWarmSessionOversizedMessageIsRefusedBeforeExec(t *testing.T) {
+	big := strings.Repeat("a", wantArgvMax+1)
+	chatReq := func() ChatRequest {
+		return ChatRequest{
+			Model:    "sonnet",
+			Messages: []Message{{Role: "system", Content: "s"}, {Role: "user", Content: big}},
+			Options:  map[string]any{OptSessionKey: "agent:a:lw:group:C1"},
+		}
+	}
+	setup := func(t *testing.T, script string) (cli, marker, home string) {
+		dir := t.TempDir()
+		marker = filepath.Join(dir, "ran")
+		cli = filepath.Join(dir, "cli")
+		body := "#!/bin/sh\ntouch " + marker + "\n" + script + "\n"
+		if err := os.WriteFile(cli, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		home = t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("GOCLAW_DATA_DIR", filepath.Join(dir, "data"))
+		return
+	}
+	ran := func(marker string) bool { _, err := os.Stat(marker); return err == nil }
+
+	t.Run("claude", func(t *testing.T) {
+		cli, marker, home := setup(t, `echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{}}'`)
+		work := t.TempDir()
+		p := NewClaudeCLIProvider(cli, WithClaudeCLIWorkDir(work))
+		wd := p.ensureWorkDir("agent:a:lw:group:C1")
+		resolved, _ := filepath.EvalSymlinks(wd)
+		proj := filepath.Join(home, ".claude", "projects", claudeProjectPathEncoder.ReplaceAllString(resolved, "-"))
+		if err := os.MkdirAll(proj, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(proj, deriveSessionUUID("agent:a:lw:group:C1").String()+".jsonl"), []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !sessionFileExists(wd, deriveSessionUUID("agent:a:lw:group:C1")) {
+			t.Fatal("test setup: the session is not warm")
+		}
+		if _, err := p.Chat(context.Background(), chatReq()); !errors.Is(err, ErrCLIMessageTooLarge) {
+			t.Fatalf("Chat err = %v, want ErrCLIMessageTooLarge", err)
+		}
+		if _, err := p.ChatStream(context.Background(), chatReq(), func(StreamChunk) {}); !errors.Is(err, ErrCLIMessageTooLarge) {
+			t.Fatalf("ChatStream err = %v, want ErrCLIMessageTooLarge", err)
+		}
+		if ran(marker) {
+			t.Fatal("the CLI was started for an oversized warm-session message")
+		}
+	})
+
+	t.Run("claude with images over stdin is not limited", func(t *testing.T) {
+		cli, marker, _ := setup(t, `cat >/dev/null; echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{}}'`)
+		p := NewClaudeCLIProvider(cli, WithClaudeCLIWorkDir(t.TempDir()))
+		req := chatReq()
+		req.Messages[1].Images = []ImageContent{{MimeType: "image/png", Data: "iVBORw0KGgo="}}
+		_, err := p.Chat(context.Background(), req)
+		if errors.Is(err, ErrCLIMessageTooLarge) {
+			t.Fatal("a message sent over stdin (images) must not be refused for its size")
+		}
+		if !ran(marker) {
+			t.Fatalf("the CLI should have run for an image message (err=%v)", err)
+		}
+	})
+
+	t.Run("grok", func(t *testing.T) {
+		cli, marker, home := setup(t, `echo '{}'`)
+		p := NewGrokCLIProvider(cli, WithGrokCLIWorkDir(t.TempDir()))
+		wd := p.ensureWorkDir("agent:a:lw:group:C1")
+		abs, _ := filepath.EvalSymlinks(wd)
+		sess := filepath.Join(home, ".grok", "sessions", grokEncodeCWD(abs), deriveSessionUUID("agent:a:lw:group:C1").String())
+		if err := os.MkdirAll(sess, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if !grokSessionExists(wd, deriveSessionUUID("agent:a:lw:group:C1")) {
+			t.Fatal("test setup: the grok session is not warm")
+		}
+		if _, err := p.Chat(context.Background(), chatReq()); !errors.Is(err, ErrCLIMessageTooLarge) {
+			t.Fatalf("Chat err = %v, want ErrCLIMessageTooLarge", err)
+		}
+		if _, err := p.ChatStream(context.Background(), chatReq(), func(StreamChunk) {}); !errors.Is(err, ErrCLIMessageTooLarge) {
+			t.Fatalf("ChatStream err = %v, want ErrCLIMessageTooLarge", err)
+		}
+		if ran(marker) {
+			t.Fatal("grok was started for an oversized warm-session message")
+		}
+	})
+}
+
 // A candidate's "too large" error must stay recognisable after the failover
 // summary wraps it, or the user would get the generic "try again" text.
 func TestFailoverSummaryKeepsMessageTooLargeRecognisable(t *testing.T) {
