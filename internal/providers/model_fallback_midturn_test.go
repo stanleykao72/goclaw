@@ -67,3 +67,29 @@ func TestToolRoundOfEarlierTurnDoesNotBlockFallback(t *testing.T) {
 }
 
 var fixedNow = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+
+// G7: the trace records one attempt per candidate actually called (through the
+// hook). After a cap refusal the claude-cli attempt must be identifiable by
+// provider name, and the refused primary must show up as an error attempt, so
+// a degraded turn can be told apart from a normal one.
+func TestCapFallbackAttemptsAreIdentifiableThroughHook(t *testing.T) {
+	p, _, _ := capfbProvider(errTestCap, "claude-cli", fixedNow)
+	type rec struct {
+		provider string
+		failed   bool
+	}
+	var got []rec
+	before := func(_ context.Context, entry FallbackCandidate, _ ChatRequest) (FallbackAfterCall, error) {
+		return func(_ *ChatResponse, err error, _ FallbackCallInfo) {
+			got = append(got, rec{entry.ProviderName, err != nil})
+		}, nil
+	}
+	req := ChatRequest{Options: map[string]any{OptSessionKey: "k"}, Messages: []Message{{Role: "user", Content: "q"}}}
+	if _, err := p.ChatWithHook(context.Background(), req, before); err != nil {
+		t.Fatalf("ChatWithHook: %v", err)
+	}
+	want := []rec{{"anthropic-api", true}, {"claude-cli", false}}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("hook attempts = %+v, want %+v", got, want)
+	}
+}
