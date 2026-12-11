@@ -384,3 +384,48 @@ func TestBridgeSecurity_UnverifiedTenant_NoPersonalTools(t *testing.T) {
 		t.Fatalf("no store lookup may happen without a verified tenant, asked=%v", cs.asked)
 	}
 }
+
+// ---- fix round item 4: unverified sender in a DIRECT chat ----
+
+func dmReq() bridgeReq {
+	return bridgeReq{
+		agentID: uuid.NewString(), userID: "user-dm-1", channel: "telegram", chatID: "dm1",
+		peerKind: "direct", workspace: "/ws", tenantID: uuid.NewString(),
+		localKey: "lk", sessionKey: "sk", channelType: "telegram",
+	}
+}
+
+// Control: a verified DM request gets the personal tool keyed by userID.
+func TestBridgeSecurity_DirectChat_VerifiedSender_GetsPersonalTool(t *testing.T) {
+	b := dmReq()
+	cs := newCredStore(t, b.userID)
+	names := listBridgeTools(t, b, providers.SignBridgeFields(secGatewayToken, b.fields()), cs)
+	if !hasToolSuffix(names, "ping") {
+		t.Fatalf("verified DM request should receive its personal tool; listed=%v asked=%v", names, cs.asked)
+	}
+}
+
+// Spec "Unverified sender gets no personal tools" is not limited to groups: an
+// old-format signature in a DM must not unlock the user's personal credentials.
+func TestBridgeSecurity_DirectChat_UnverifiedSender_NoPersonalTools(t *testing.T) {
+	b := dmReq()
+	cs := newCredStore(t, b.userID)
+	names := listBridgeTools(t, b, b.legacyL1Sig(), cs)
+	if hasToolSuffix(names, "ping") {
+		t.Fatalf("unverified DM sender received a per-user credential tool: %v", names)
+	}
+	if cs.askedFor(b.userID) {
+		t.Fatalf("gateway looked up personal credentials for an unverified sender (asked %v)", cs.asked)
+	}
+}
+
+// A delegation request never verifies the sender, DM or not.
+func TestBridgeSecurity_DirectChat_DelegationRequest_NoPersonalTools(t *testing.T) {
+	b := dmReq()
+	b.delegationID, b.delegationInputs = "deleg-1", "/in"
+	cs := newCredStore(t, b.userID)
+	names := listBridgeTools(t, b, providers.SignBridgeFields(secGatewayToken, b.fields()), cs)
+	if hasToolSuffix(names, "ping") {
+		t.Fatalf("delegation request received a per-user credential tool: %v", names)
+	}
+}

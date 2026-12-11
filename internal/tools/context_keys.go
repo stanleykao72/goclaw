@@ -928,6 +928,21 @@ func TenantAllowedPathsFromCtx(ctx context.Context) []string {
 	return nil
 }
 
+const ctxBridgeSenderVerified toolContextKey = "tool_bridge_sender_verified"
+
+// WithBridgeSenderVerified marks a bridge request whose sender identity was
+// verified by the signature (new-format HMAC, or a per-session port). Absent
+// means unverified: the bridge must not hand out per-user credential tools.
+func WithBridgeSenderVerified(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ctxBridgeSenderVerified, true)
+}
+
+// BridgeSenderVerifiedFromCtx reports whether the bridge verified the sender.
+func BridgeSenderVerifiedFromCtx(ctx context.Context) bool {
+	v, _ := ctx.Value(ctxBridgeSenderVerified).(bool)
+	return v
+}
+
 const ctxDelegationArtifactInputs toolContextKey = "tool_delegation_artifact_inputs"
 
 // WithDelegationArtifactInputs installs the runtime-only host root backing the

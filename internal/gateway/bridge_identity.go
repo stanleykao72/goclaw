@@ -145,6 +145,7 @@ func injectBridgeIdentity(ctx context.Context, id ResolvedIdentity, agentStore s
 	// must not trust unsigned X-Sender-ID / X-Channel-Type headers — forge
 	// resistance, mirroring TenantVerified.
 	if id.SenderVerified {
+		ctx = tools.WithBridgeSenderVerified(ctx)
 		if id.SenderID != "" {
 			ctx = store.WithSenderID(ctx, id.SenderID)
 		}
