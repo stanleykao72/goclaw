@@ -118,6 +118,7 @@ WORKDIR /app
 COPY --from=builder /out/goclaw /app/goclaw
 COPY --from=builder /out/pkg-helper /app/pkg-helper
 COPY --from=builder /src/migrations/ /app/migrations/
+COPY --from=builder /src/migrations_custom/ /app/migrations_custom/
 COPY --from=builder /src/skills/ /app/bundled-skills/
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 
@@ -162,6 +163,7 @@ ENV GOCLAW_CONFIG=/app/config.json \
     GOCLAW_DATA_DIR=/app/data \
     GOCLAW_SKILLS_DIR=/app/skills \
     GOCLAW_MIGRATIONS_DIR=/app/migrations \
+    GOCLAW_CUSTOM_MIGRATIONS_DIR=/app/migrations_custom \
     GOCLAW_HOST=0.0.0.0 \
     GOCLAW_PORT=18790
 
