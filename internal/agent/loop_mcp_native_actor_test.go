@@ -239,3 +239,22 @@ func TestNativeLoopMissingCredentialIsObservable(t *testing.T) {
 		}
 	})
 }
+
+// LOW-6: a LINE WORKS event without a user id yields senderID "lineworks:";
+// that is not a bound identity (nothing after the prefix), so a missing
+// credential stays below Info.
+func TestCredentialActorEmptyLineWorksUIDIsNotBound(t *testing.T) {
+	cases := map[string]bool{
+		"lineworks:U1": true,
+		"lineworks:":   false,
+		"lineworks: ":  false,
+		"":             false,
+		"U1":           false,
+	}
+	for sender, wantBound := range cases {
+		a := credentialActor(context.Background(), "group:lw:C1", sender, "group", "lineworks")
+		if a.BoundSender != wantBound {
+			t.Errorf("sender %q: BoundSender = %v, want %v", sender, a.BoundSender, wantBound)
+		}
+	}
+}
