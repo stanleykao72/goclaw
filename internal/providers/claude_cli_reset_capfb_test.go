@@ -3,6 +3,7 @@ package providers
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -61,4 +62,26 @@ func TestResetCLISessionAlsoClearsCapFallbackSessions(t *testing.T) {
 		}
 	}
 	_ = uuid.Nil
+}
+
+// G12: the cold-session preamble names the tools of earlier assistant tool
+// calls (so the CLI knows WHAT ran) and replays their results, but never their
+// arguments (they can be large and carry credential-like fields).
+func TestColdSeedPreambleNamesToolsWithoutArguments(t *testing.T) {
+	got := buildColdSeedPreamble([]Message{
+		{Role: "user", Content: "log 2h on X"},
+		{Role: "assistant", ToolCalls: []ToolCall{
+			{ID: "t1", Name: "mcp_odoo_create_timesheet", Arguments: map[string]any{"api_key": "S3CR3T-ARG"}},
+			{ID: "t2", Name: "mcp_odoo_search"},
+		}},
+		{Role: "tool", ToolCallID: "t1", Content: "TIMESHEET-CREATED-4711"},
+	})
+	for _, want := range []string{"mcp_odoo_create_timesheet", "mcp_odoo_search", "TIMESHEET-CREATED-4711"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("preamble lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "S3CR3T-ARG") || strings.Contains(got, "api_key") {
+		t.Fatalf("preamble leaks tool call arguments:\n%s", got)
+	}
 }

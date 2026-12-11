@@ -506,10 +506,57 @@ func TestCapFallbackColdSessionAfterInterruptedTurnSeesTheToolResult(t *testing.
 	}
 }
 
-// OPEN (waiting for the controller's ruling): a WARM capfb session resumes the
-// CLI's own conversation and receives only the last user message, so it cannot
-// see a turn that was interrupted on the API side. Proposed fix is described in
-// the G12 report; the test is skipped until it is decided.
+// A WARM capfb session resumes the CLI's own conversation and receives only the
+// last user message, so it cannot see a turn that was interrupted on the API
+// side. Ruling (controller, option A): the mid-turn stop also clears the current
+// month's capfb CLI session, so the next degraded turn is cold and carries the
+// replayed history including the interrupted turn's tool call and result.
 func TestCapFallbackWarmSessionAfterInterruptedTurnSeesTheToolResult(t *testing.T) {
-	t.Skip("pending ruling: how a warm --resume capfb session learns about an API-side interrupted turn (G12 item 2)")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cli := newFakeCLI(t)
+	l, fb := fallbackLoop(t, cli, &cappedProvider{})
+	runFallbackTurn(t, l, fb, lwTurn{sender: "lineworks:U1"}, []providers.Message{
+		{Role: "system", Content: "s"}, {Role: "user", Content: "hello"},
+	})
+	sid := cli.argv(t, 0)[slices.Index(cli.argv(t, 0), "--session-id")+1]
+	// The CLI wrote its session file: the capfb session is now warm.
+	_ = filepath.WalkDir(cli.workBase, func(path string, d os.DirEntry, err error) error {
+		if err == nil && d != nil && !d.IsDir() && d.Name() == "CLAUDE.md" {
+			resolved, _ := filepath.EvalSymlinks(filepath.Dir(path))
+			proj := filepath.Join(home, ".claude", "projects", regexp.MustCompile(`[^a-zA-Z0-9]`).ReplaceAllString(resolved, "-"))
+			_ = os.MkdirAll(proj, 0o755)
+			_ = os.WriteFile(filepath.Join(proj, sid+".jsonl"), []byte("{}\n"), 0o644)
+		}
+		return nil
+	})
+
+	// A turn that started on the API runs a write tool, then the cap stops it.
+	midTurn := []providers.Message{
+		{Role: "system", Content: "s"},
+		{Role: "user", Content: "log 2h on X"},
+		{Role: "assistant", ToolCalls: []providers.ToolCall{{ID: "t1", Name: "mcp_odoo_create_timesheet", Arguments: map[string]any{"secret_field": "S3CR3T-ARG"}}}},
+		{Role: "tool", ToolCallID: "t1", Content: "TIMESHEET-CREATED-4711"},
+	}
+	if _, err := tryFallbackTurnAfterTools(l, fb, lwTurn{sender: "lineworks:U1"}, midTurn, 1); err == nil {
+		t.Fatal("expected the mid-turn budget stop")
+	}
+
+	next := append(append([]providers.Message{}, midTurn...),
+		providers.Message{Role: "assistant", Content: "[Interrupted] This turn was cut off because the monthly usage quota ran out."},
+		providers.Message{Role: "user", Content: "did that get booked?"})
+	runFallbackTurn(t, l, fb, lwTurn{sender: "lineworks:U1"}, next)
+	argv := cli.argv(t, 1)
+	if slices.Contains(argv, "--resume") {
+		t.Fatalf("the capfb session was still warm after the interrupted turn: %v", argv)
+	}
+	prompt := argv[len(argv)-1]
+	for _, want := range []string{"mcp_odoo_create_timesheet", "TIMESHEET-CREATED-4711", "[Interrupted]"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt lacks %q; tail: %q", want, prompt[max(0, len(prompt)-250):])
+		}
+	}
+	if strings.Contains(prompt, "S3CR3T-ARG") {
+		t.Fatal("tool call arguments must not be replayed into the prompt")
+	}
 }

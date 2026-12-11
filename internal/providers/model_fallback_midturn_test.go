@@ -1,8 +1,11 @@
 package providers
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 )
@@ -146,5 +149,70 @@ func TestMidTurnBudgetErrorReportsWhetherFallbackExists(t *testing.T) {
 	_, err = p2.Chat(context.Background(), toolRoundReq())
 	if !errors.As(err, &mid) || mid.CanDegrade {
 		t.Fatalf("without a fallback: err=%v CanDegrade=%v, want false", err, mid != nil && mid.CanDegrade)
+	}
+}
+
+// resettable stands in for a cap-exempt CLI candidate that can drop its own
+// capfb session.
+type resettable struct {
+	*optsRecorder
+	gotKey, gotSuffix string
+	resetErr          error
+	resets            int
+}
+
+func (r *resettable) BypassesUsageCaps() bool { return true }
+func (r *resettable) ResetCapFallbackSession(key, suffix string) error {
+	r.resets++
+	r.gotKey, r.gotSuffix = key, suffix
+	return r.resetErr
+}
+
+// G12 (ruling A): a mid-turn stop clears this month's capfb CLI session so the
+// next degraded turn is cold and replays the loop history. A failing reset only
+// logs a Warn; the user-facing error is unchanged.
+func TestMidTurnBudgetStopClearsTheCurrentMonthCapfbSession(t *testing.T) {
+	for name, resetErr := range map[string]error{"reset_ok": nil, "reset_fails": errors.New("disk on fire")} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			defer slog.SetDefault(prev)
+
+			cli := &resettable{optsRecorder: &optsRecorder{name: "claude-cli"}, resetErr: resetErr}
+			primary := &optsRecorder{name: "anthropic-api", err: errTestCap}
+			p := NewModelFallbackProvider(
+				FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary},
+				[]FallbackCandidate{{ProviderName: "claude-cli", Model: "sonnet", Provider: cli}}, 0, false)
+			p.SetBudgetRefusal("t", testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
+			p.now = func() time.Time { return fixedNow }
+			_, err := p.Chat(context.Background(), toolRoundReq())
+			var mid *MidTurnBudgetError
+			if !errors.As(err, &mid) {
+				t.Fatalf("error = %v, want *MidTurnBudgetError whatever the reset result", err)
+			}
+			if cli.resets != 1 || cli.gotKey != "k" || cli.gotSuffix != ":capfb-2026-12" {
+				t.Fatalf("resets=%d key=%q suffix=%q, want one reset of k / :capfb-2026-12", cli.resets, cli.gotKey, cli.gotSuffix)
+			}
+			warned := strings.Contains(buf.String(), "level=WARN") && strings.Contains(buf.String(), "disk on fire")
+			if (resetErr != nil) != warned {
+				t.Fatalf("Warn about the failed reset = %v, want %v; log:\n%s", warned, resetErr != nil, buf.String())
+			}
+		})
+	}
+}
+
+// G12 (3): a mid-turn stop also starts the sticky degrade, so the next turn goes
+// straight to the cap-exempt candidate instead of probing the primary again.
+func TestMidTurnBudgetStopStartsStickyDegrade(t *testing.T) {
+	primary := &scriptedProvider{name: "api", errs: []error{errTestCap, nil}}
+	cli := &scriptedProvider{name: "cli", errs: []error{nil}}
+	p := stickyProvider(testAgentKey(), primary, scriptedExempt{cli}, dec(5))
+	if _, err := p.Chat(context.Background(), toolRoundReq()); err == nil {
+		t.Fatal("expected the mid-turn stop")
+	}
+	resp, err := p.Chat(context.Background(), smallReq())
+	if err != nil || resp.Content != "cli" || primary.calls != 1 {
+		t.Fatalf("next turn: resp=%v err=%v primary calls=%d, want the cli answer without touching the primary again", resp, err, primary.calls)
 	}
 }
