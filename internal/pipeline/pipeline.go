@@ -74,8 +74,19 @@ func (p *Pipeline) persistOnBudgetStop(ctx context.Context, state *RunState, err
 		return
 	}
 	// Background context: the run may already be cancelled.
-	if ferr := p.Deps.FlushMessages(context.WithoutCancel(ctx), state.Input.SessionKey, pending); ferr != nil {
+	bgCtx := context.WithoutCancel(ctx)
+	historyCount := len(state.Messages.History())
+	if ferr := p.Deps.FlushMessages(bgCtx, state.Input.SessionKey, pending); ferr != nil {
 		slog.Warn("budget stop flush failed", "err", ferr)
+	}
+	// FlushMessages only reaches the session cache; UpdateMetadata is what
+	// writes the session to the DB (as FinalizeStage does on a normal finish).
+	// Without it a restart or another replica would not see this turn.
+	if p.Deps.UpdateMetadata != nil {
+		msgCount := historyCount + len(pending)
+		if merr := p.Deps.UpdateMetadata(bgCtx, state.Input.SessionKey, state.Think.TotalUsage, state.Think.LastUsage, msgCount); merr != nil {
+			slog.Warn("budget stop session save failed", "err", merr)
+		}
 	}
 }
 
