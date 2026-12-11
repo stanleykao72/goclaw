@@ -337,3 +337,45 @@ func TestCapFallbackClaudeCLIWarmSessionResumesAndSendsOnlyCurrentMessage(t *tes
 		t.Fatalf("warm run prompt = %q, want only the current message", got)
 	}
 }
+
+// After /reset (ResetCLISession with the plain key, as /reset, sessions.reset
+// and stateless cron call it), the next cap-fallback turn must be a COLD CLI
+// session and must not carry anything from before the reset.
+func TestCapFallbackAfterResetIsColdWithoutOldContext(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cli := newFakeCLI(t)
+	l, fb := fallbackLoop(t, cli, &cappedProvider{})
+	old := []providers.Message{
+		{Role: "system", Content: "s"},
+		{Role: "user", Content: "OLD-PRE-RESET-QUESTION"},
+		{Role: "assistant", Content: "OLD-PRE-RESET-ANSWER"},
+		{Role: "user", Content: "q1"},
+	}
+	runFallbackTurn(t, l, fb, lwTurn{sender: "lineworks:U1"}, old)
+	sid := cli.argv(t, 0)[slices.Index(cli.argv(t, 0), "--session-id")+1]
+
+	// The CLI wrote its session file for the capfb session.
+	_ = filepath.WalkDir(cli.workBase, func(path string, d os.DirEntry, err error) error {
+		if err == nil && d != nil && !d.IsDir() && d.Name() == "CLAUDE.md" {
+			resolved, _ := filepath.EvalSymlinks(filepath.Dir(path))
+			proj := filepath.Join(home, ".claude", "projects", regexp.MustCompile(`[^a-zA-Z0-9]`).ReplaceAllString(resolved, "-"))
+			_ = os.MkdirAll(proj, 0o755)
+			_ = os.WriteFile(filepath.Join(proj, sid+".jsonl"), []byte("{}\n"), 0o644)
+		}
+		return nil
+	})
+
+	providers.ResetCLISession(cli.workBase, "agent:finance-agent:lineworks-hub:group:C1")
+
+	runFallbackTurn(t, l, fb, lwTurn{sender: "lineworks:U1"}, []providers.Message{
+		{Role: "system", Content: "s"}, {Role: "user", Content: "fresh question"},
+	})
+	argv := cli.argv(t, 1)
+	if slices.Contains(argv, "--resume") {
+		t.Fatalf("after reset the cap-fallback CLI session was resumed: %v", argv)
+	}
+	if got := argv[len(argv)-1]; strings.Contains(got, "OLD-PRE-RESET") || got != "fresh question" {
+		t.Fatalf("prompt after reset = %q, want only the fresh question", got)
+	}
+}
