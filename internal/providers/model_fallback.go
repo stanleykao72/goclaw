@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"log/slog"
+	"time"
 )
 
 // FallbackCandidate is one runtime provider/model fallback option.
@@ -29,6 +30,18 @@ type ModelFallbackProvider struct {
 	// one. agentKey only labels the Warn log.
 	isBudgetRefusal func(error) bool
 	agentKey        string
+	now             func() time.Time // test seam; nil = time.Now
+}
+
+// capFallbackSessionKey names the claude-cli session used after a cap refusal.
+// Its first turn is cold, so the loop's history is replayed as a preamble;
+// later turns resume it. UTC month, matching the monthly usage-cap window.
+func (p *ModelFallbackProvider) capFallbackSessionKey(key string) string {
+	now := time.Now
+	if p.now != nil {
+		now = p.now
+	}
+	return key + ":capfb-" + now().UTC().Format("2006-01")
 }
 
 // SetBudgetRefusal lets a cap refusal reach the next fallback candidate.
@@ -154,6 +167,7 @@ func (p *ModelFallbackProvider) runOrdered(
 ) (*ChatResponse, error) {
 	candidates := p.orderedCandidates(req.Model)
 	var attempts []FailoverAttempt
+	budgetRefused := false // an earlier candidate was refused by the usage cap
 	for i, entry := range candidates {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -165,7 +179,18 @@ func (p *ModelFallbackProvider) runOrdered(
 		if p.tracker != nil && !p.tracker.IsAvailable(key) && !p.tracker.ShouldProbe(key) {
 			continue
 		}
-		resp, err := call(ctx, entry, req)
+		callReq := req
+		if budgetRefused && entry.ProviderName == "claude-cli" {
+			if sk, _ := req.Options[OptSessionKey].(string); sk != "" {
+				opts := make(map[string]any, len(req.Options))
+				for k, v := range req.Options {
+					opts[k] = v
+				}
+				opts[OptSessionKey] = p.capFallbackSessionKey(sk)
+				callReq.Options = opts
+			}
+		}
+		resp, err := call(ctx, entry, callReq)
 		if err == nil {
 			if p.tracker != nil {
 				p.tracker.RecordSuccess(key)
@@ -187,6 +212,7 @@ func (p *ModelFallbackProvider) runOrdered(
 				Classification: FailoverClassification{Kind: "budget_refusal"},
 				Err:            err,
 			})
+			budgetRefused = true
 			continue
 		}
 		classification := ClassifyHTTPError(p.classifier, err)
