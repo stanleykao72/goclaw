@@ -225,7 +225,21 @@ type credStore struct {
 	server    store.MCPAccessInfo
 	credOwner string
 	mu        sync.Mutex
-	asked     []string
+	asked     []string // ListAccessible callers
+	credAsked []string // GetUserCredentials callers
+}
+
+// credAskedFor reports whether personal credentials were looked up for user.
+// (ListAccessible(claimed) is allowed for unverified senders: it only subtracts.)
+func (c *credStore) credAskedFor(user string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, a := range c.credAsked {
+		if a == user {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *credStore) ListAccessible(_ context.Context, _ uuid.UUID, userID string) ([]store.MCPAccessInfo, error) {
@@ -239,6 +253,9 @@ func (c *credStore) ListAccessible(_ context.Context, _ uuid.UUID, userID string
 }
 
 func (c *credStore) GetUserCredentials(_ context.Context, _ uuid.UUID, userID string) (*store.MCPUserCredentials, error) {
+	c.mu.Lock()
+	c.credAsked = append(c.credAsked, userID)
+	c.mu.Unlock()
 	if userID != c.credOwner {
 		return nil, nil
 	}
@@ -371,8 +388,8 @@ func TestBridgeSecurity_UnverifiedSender_NoPersonalTools(t *testing.T) {
 	if hasToolSuffix(names, "ping") {
 		t.Fatalf("unverified sender received a per-user credential tool: %v", names)
 	}
-	if cs.askedFor(b.senderID) {
-		t.Fatalf("gateway acted as the unverified claimed sender %q (asked %v)", b.senderID, cs.asked)
+	if cs.credAskedFor(b.senderID) {
+		t.Fatalf("gateway acted as the unverified claimed sender %q (asked %v)", b.senderID, cs.credAsked)
 	}
 }
 
@@ -419,8 +436,8 @@ func TestBridgeSecurity_DirectChat_UnverifiedSender_NoPersonalTools(t *testing.T
 	if hasToolSuffix(names, "ping") {
 		t.Fatalf("unverified DM sender received a per-user credential tool: %v", names)
 	}
-	if cs.askedFor(b.userID) {
-		t.Fatalf("gateway looked up personal credentials for an unverified sender (asked %v)", cs.asked)
+	if cs.credAskedFor(b.userID) {
+		t.Fatalf("gateway looked up personal credentials for an unverified sender (asked %v)", cs.credAsked)
 	}
 }
 
@@ -520,5 +537,101 @@ func TestBridgeSecurity_DelegationRequest_KeepsSharedDropsPersonal(t *testing.T)
 	}
 	if hasToolSuffix(names, "mcp_personal_srv__ping") || len(ms.credLookups) != 0 {
 		t.Fatalf("delegation request got personal tools or looked up credentials: %v lookups=%v", names, ms.credLookups)
+	}
+}
+
+// ---- review round M1 follow-up: the claimed user can only SUBTRACT ----
+
+// perUserStore models mcp_user_grants: a server disabled for a user disappears
+// from ListAccessible(thatUser); extra (hypothetical) additive per-user grants
+// would appear only for that user. ListAccessible("") is the agent-level set.
+type perUserStore struct {
+	store.MCPServerStore
+	shared   store.MCPAccessInfo
+	disabled map[string]bool // user -> shared server disabled for that user
+	extraFor map[string]store.MCPAccessInfo
+	mu       sync.Mutex
+	credAsk  []string
+}
+
+func (p *perUserStore) ListAccessible(_ context.Context, _ uuid.UUID, userID string) ([]store.MCPAccessInfo, error) {
+	var out []store.MCPAccessInfo
+	if userID == "" || !p.disabled[userID] {
+		out = append(out, p.shared)
+	}
+	if extra, ok := p.extraFor[userID]; ok {
+		out = append(out, extra)
+	}
+	return out, nil
+}
+
+func (p *perUserStore) GetUserCredentials(_ context.Context, _ uuid.UUID, userID string) (*store.MCPUserCredentials, error) {
+	p.mu.Lock()
+	p.credAsk = append(p.credAsk, userID)
+	p.mu.Unlock()
+	return nil, nil
+}
+
+func (p *perUserStore) DeleteUserCredentials(context.Context, uuid.UUID, string) error { return nil }
+
+func newPerUserStore(t *testing.T) *perUserStore {
+	url := startPersonalMCPServer(t)
+	mk := func(name string) store.MCPAccessInfo {
+		return store.MCPAccessInfo{Server: store.MCPServerData{
+			BaseModel: store.BaseModel{ID: uuid.New()},
+			Name:      name, Enabled: true, Transport: "streamable-http", URL: url,
+			Settings: json.RawMessage(`{}`),
+		}}
+	}
+	return &perUserStore{
+		shared:   mk("shared-srv"),
+		disabled: map[string]bool{},
+		extraFor: map[string]store.MCPAccessInfo{"group-1": mk("extra-srv")},
+	}
+}
+
+func TestBridgeSecurity_Unverified_ClaimedUserDisabledSharedServer_Hidden(t *testing.T) {
+	b := lineworksReq()
+	ps := newPerUserStore(t)
+	ps.disabled[b.userID] = true
+	names := listBridgeToolsWith(t, b, b.legacyL1Sig(), ps)
+	if hasToolSuffix(names, "mcp_shared_srv__ping") {
+		t.Fatalf("a server disabled for the claimed user must stay hidden from an unverified request: %v", names)
+	}
+}
+
+func TestBridgeSecurity_Unverified_OtherUserDisabledSharedServer_Visible(t *testing.T) {
+	b := lineworksReq()
+	ps := newPerUserStore(t)
+	ps.disabled["someone-else"] = true
+	names := listBridgeToolsWith(t, b, b.legacyL1Sig(), ps)
+	if !hasToolSuffix(names, "mcp_shared_srv__ping") {
+		t.Fatalf("a server disabled only for another user must stay visible: %v", names)
+	}
+}
+
+func TestBridgeSecurity_Unverified_ClaimedUserExtraGrantNotAdded(t *testing.T) {
+	b := lineworksReq()
+	ps := newPerUserStore(t)
+	names := listBridgeToolsWith(t, b, b.legacyL1Sig(), ps)
+	if hasToolSuffix(names, "mcp_extra_srv__ping") {
+		t.Fatalf("a server only the claimed user would be granted must not be offered to an unverified request: %v", names)
+	}
+	if !hasToolSuffix(names, "mcp_shared_srv__ping") {
+		t.Fatalf("control: the agent-level shared server must be offered: %v", names)
+	}
+	if len(ps.credAsk) != 0 {
+		t.Fatalf("no personal-credential lookup for an unverified sender: %v", ps.credAsk)
+	}
+}
+
+// Control: a verified sender is unaffected (still keyed by its own identity).
+func TestBridgeSecurity_Verified_ClaimedUserExtraGrantStillOffered(t *testing.T) {
+	b := lineworksReq()
+	b.senderID, b.userID = "group-1", "group-1"
+	ps := newPerUserStore(t)
+	names := listBridgeToolsWith(t, b, providers.SignBridgeFields(secGatewayToken, b.fields()), ps)
+	if !hasToolSuffix(names, "mcp_extra_srv__ping") {
+		t.Fatalf("verified sender keeps its per-user view: %v", names)
 	}
 }

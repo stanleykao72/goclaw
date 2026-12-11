@@ -324,9 +324,12 @@ func ResolveExternalBridgeTools(ctx context.Context, st store.MCPServerStore, po
 // with a shared credential are still offered, as before.
 func ResolveExternalBridgeToolsVerified(ctx context.Context, st store.MCPServerStore, pool *Pool, gc GrantChecker, tenantID uuid.UUID, agentID uuid.UUID, userID, senderID, peerKind, channelType string, senderVerified bool) ([]tools.Tool, string, error) {
 	actorID := ResolveActorUserID(userID, senderID, peerKind, channelType)
+	claimedID := actorID
 	if !senderVerified {
-		// Neutral identity: the claimed user is neither looked up nor used as the
-		// grant key. "" is the synthetic-owner identity that skips per-user grants.
+		// Neutral identity: the claimed user is never used as a grant key to ADD
+		// servers or to look up credentials. "" is the synthetic-owner identity
+		// that skips per-user grants (agent-level view). The claimed id is only
+		// used below to SUBTRACT servers disabled for that user.
 		actorID = ""
 	}
 
@@ -340,6 +343,26 @@ func ResolveExternalBridgeToolsVerified(ctx context.Context, st store.MCPServerS
 		// Never fall back to ListServers or any non-scoped enumeration.
 		slog.Warn("mcp.bridge.list_accessible_failed", "agent", agentID, "actor", actorID, "error", err)
 		return nil, actorID, err
+	}
+	if !senderVerified && claimedID != "" && claimedID != "system" {
+		// Intersect with the claimed user's own view: a server that user has
+		// disabled stays hidden, but nothing is added by their grants.
+		claimed, cerr := st.ListAccessible(ctx, agentID, claimedID)
+		if cerr != nil {
+			slog.Warn("mcp.bridge.list_accessible_failed", "agent", agentID, "actor", "claimed", "error", cerr)
+			return nil, actorID, cerr
+		}
+		allowed := make(map[uuid.UUID]struct{}, len(claimed))
+		for _, c := range claimed {
+			allowed[c.Server.ID] = struct{}{}
+		}
+		kept := accessible[:0:0]
+		for _, a := range accessible {
+			if _, ok := allowed[a.Server.ID]; ok {
+				kept = append(kept, a)
+			}
+		}
+		accessible = kept
 	}
 
 	var out []tools.Tool
