@@ -450,6 +450,15 @@ func bridgeContextMiddleware(gatewayToken string, agentStore store.AgentStore, n
 			// itself is hex (ASCII) and is never encoded.
 			tenantIDStr := providers.DecodeBridgeHeaderValue(r.Header.Get("X-Tenant-ID"))
 			sig := r.Header.Get("X-Bridge-Sig")
+			// A decoded value with a control character (reachable via the base64
+			// form) could re-split a new-format signed payload into a legacy one.
+			for _, v := range []string{agentIDStr, userID, channel, chatID, peerKind, workspace,
+				localKey, sessionKey, channelType, senderID, delegationID, delegationInputs, tenantIDStr} {
+				if providers.HasControlChars(v) {
+					http.Error(w, `{"error":"bridge context header contains a control character"}`, http.StatusForbidden)
+					return
+				}
+			}
 			// Delegation headers must come as a pair (upstream). A lone one is not a
 			// downgrade path: reject before any signature tier is tried.
 			if (delegationID == "") != (delegationInputs == "") {

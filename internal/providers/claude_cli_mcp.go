@@ -59,6 +59,20 @@ func DecodeBridgeHeaderValue(v string) string {
 	return string(raw)
 }
 
+// HasControlChars reports whether a (decoded) bridge header value contains an
+// ASCII control character (0x00-0x1F or 0x7F). Real context values never do, but
+// DecodeBridgeHeaderValue can yield them from the base64 form, and the signed
+// payload's version tag starts with NUL: the verifier must reject such values so
+// a new-format payload cannot be re-split into a legacy-format one.
+func HasControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 // isPrintableASCII reports whether s contains only printable ASCII (0x20-0x7E),
 // i.e. it is safe to emit verbatim as an HTTP header value.
 func isPrintableASCII(s string) bool {
