@@ -271,6 +271,11 @@ func startPersonalMCPServer(t *testing.T) string {
 
 func listBridgeTools(t *testing.T, b bridgeReq, sig string, cs *credStore) []string {
 	t.Helper()
+	return listBridgeToolsWith(t, b, sig, cs)
+}
+
+func listBridgeToolsWith(t *testing.T, b bridgeReq, sig string, cs store.MCPServerStore) []string {
+	t.Helper()
 	reg := tools.NewRegistry()
 	pe := tools.NewPolicyEngine(&config.ToolsConfig{})
 	bridge := mcpbridge.NewBridgeServer(reg, "test", nil, pe, cs, mcpbridge.NewPool(mcpbridge.PoolConfig{}), nil)
@@ -427,5 +432,93 @@ func TestBridgeSecurity_DirectChat_DelegationRequest_NoPersonalTools(t *testing.
 	names := listBridgeTools(t, b, providers.SignBridgeFields(secGatewayToken, b.fields()), cs)
 	if hasToolSuffix(names, "ping") {
 		t.Fatalf("delegation request received a per-user credential tool: %v", names)
+	}
+}
+
+// ---- review round M1: unverified sender still gets SHARED-credential servers ----
+
+// mixedStore serves one shared-credential server and one per-user-credential
+// server. Personal credentials exist only for credOwner; every credential lookup
+// is recorded.
+type mixedStore struct {
+	store.MCPServerStore
+	shared, personal store.MCPAccessInfo
+	credOwner        string
+	mu               sync.Mutex
+	credLookups      []string
+}
+
+func (m *mixedStore) ListAccessible(context.Context, uuid.UUID, string) ([]store.MCPAccessInfo, error) {
+	return []store.MCPAccessInfo{m.shared, m.personal}, nil
+}
+
+func (m *mixedStore) GetUserCredentials(_ context.Context, _ uuid.UUID, userID string) (*store.MCPUserCredentials, error) {
+	m.mu.Lock()
+	m.credLookups = append(m.credLookups, userID)
+	m.mu.Unlock()
+	if userID != m.credOwner {
+		return nil, nil
+	}
+	return &store.MCPUserCredentials{APIKey: "alice-personal-key"}, nil
+}
+
+func (m *mixedStore) DeleteUserCredentials(context.Context, uuid.UUID, string) error { return nil }
+
+func newMixedStore(t *testing.T, owner string) *mixedStore {
+	url := startPersonalMCPServer(t)
+	mk := func(name, settings string) store.MCPAccessInfo {
+		return store.MCPAccessInfo{Server: store.MCPServerData{
+			BaseModel: store.BaseModel{ID: uuid.New()},
+			Name:      name, Enabled: true, Transport: "streamable-http", URL: url,
+			Settings: json.RawMessage(settings),
+		}}
+	}
+	return &mixedStore{
+		credOwner: owner,
+		shared:    mk("shared-srv", `{}`),
+		personal:  mk("personal-srv", `{"require_user_credentials":true}`),
+	}
+}
+
+func listBridgeToolsMixed(t *testing.T, b bridgeReq, sig string, ms *mixedStore) []string {
+	t.Helper()
+	// Reuse the harness: it only needs an MCPServerStore.
+	return listBridgeToolsWith(t, b, sig, ms)
+}
+
+func TestBridgeSecurity_VerifiedSender_GetsSharedAndPersonalServers(t *testing.T) {
+	b := lineworksReq()
+	ms := newMixedStore(t, b.senderID)
+	names := listBridgeToolsMixed(t, b, providers.SignBridgeFields(secGatewayToken, b.fields()), ms)
+	if !hasToolSuffix(names, "mcp_shared_srv__ping") || !hasToolSuffix(names, "mcp_personal_srv__ping") {
+		t.Fatalf("verified sender should get both servers: %v", names)
+	}
+}
+
+func TestBridgeSecurity_UnverifiedSender_KeepsSharedDropsPersonal(t *testing.T) {
+	b := lineworksReq()
+	ms := newMixedStore(t, b.senderID)
+	names := listBridgeToolsMixed(t, b, b.legacyL1Sig(), ms)
+	if !hasToolSuffix(names, "mcp_shared_srv__ping") {
+		t.Fatalf("unverified sender must still get the shared-credential server: %v", names)
+	}
+	if hasToolSuffix(names, "mcp_personal_srv__ping") {
+		t.Fatalf("unverified sender received a per-user credential tool: %v", names)
+	}
+	if len(ms.credLookups) != 0 {
+		t.Fatalf("no personal-credential lookup may happen for an unverified sender: %v", ms.credLookups)
+	}
+}
+
+func TestBridgeSecurity_DelegationRequest_KeepsSharedDropsPersonal(t *testing.T) {
+	b := dmReq()
+	b.delegationID, b.delegationInputs = "deleg-1", "/in"
+	ms := newMixedStore(t, b.userID)
+	names := listBridgeToolsMixed(t, b, providers.SignBridgeFields(secGatewayToken, b.fields()), ms)
+	if !hasToolSuffix(names, "mcp_shared_srv__ping") {
+		t.Fatalf("delegation request must still get the shared-credential server: %v", names)
+	}
+	if hasToolSuffix(names, "mcp_personal_srv__ping") || len(ms.credLookups) != 0 {
+		t.Fatalf("delegation request got personal tools or looked up credentials: %v lookups=%v", names, ms.credLookups)
 	}
 }

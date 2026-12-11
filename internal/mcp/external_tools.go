@@ -313,7 +313,22 @@ func buildBridgeToolsFromEntry(entry *poolEntry, srv store.MCPServerData, info s
 // NewBridgeServer deps + i-3b direct-inject deletion) lands atomically in the
 // wave-3 flip, gated by the mandatory §11 §5.2 security review.
 func ResolveExternalBridgeTools(ctx context.Context, st store.MCPServerStore, pool *Pool, gc GrantChecker, tenantID uuid.UUID, agentID uuid.UUID, userID, senderID, peerKind, channelType string) ([]tools.Tool, string, error) {
+	return ResolveExternalBridgeToolsVerified(ctx, st, pool, gc, tenantID, agentID, userID, senderID, peerKind, channelType, true)
+}
+
+// ResolveExternalBridgeToolsVerified is ResolveExternalBridgeTools with the
+// verification state of the sender. With senderVerified=false (old-format
+// signature, delegation request) the actor is unknown: the gateway MUST NOT act
+// as the claimed user, so no personal-credential lookup happens and every server
+// that needs the user's own credentials is skipped. Servers that authenticate
+// with a shared credential are still offered, as before.
+func ResolveExternalBridgeToolsVerified(ctx context.Context, st store.MCPServerStore, pool *Pool, gc GrantChecker, tenantID uuid.UUID, agentID uuid.UUID, userID, senderID, peerKind, channelType string, senderVerified bool) ([]tools.Tool, string, error) {
 	actorID := ResolveActorUserID(userID, senderID, peerKind, channelType)
+	if !senderVerified {
+		// Neutral identity: the claimed user is neither looked up nor used as the
+		// grant key. "" is the synthetic-owner identity that skips per-user grants.
+		actorID = ""
+	}
 
 	if st == nil || pool == nil {
 		return nil, actorID, nil
@@ -343,12 +358,23 @@ func ResolveExternalBridgeTools(ctx context.Context, st store.MCPServerStore, po
 			continue
 		}
 
+		needsUserCreds := srv.RequireUserCredentials || requireUserCreds(srv.Settings)
+		if !senderVerified {
+			// Unknown actor: a per-user server cannot be served, and no personal
+			// credential is looked up. Shared-credential servers fall through.
+			if needsUserCreds {
+				continue
+			}
+			out = append(out, resolveSharedServerTools(ctx, pool, gc, tenantID, info)...)
+			continue
+		}
+
 		uc, _ := st.GetUserCredentials(ctx, srv.ID, actorID)
 		hasUserCreds := credsPresent(uc)
 
 		// Upstream promoted the flag to a top-level column (migration 092); the
 		// settings key is kept for rows written before that.
-		if (srv.RequireUserCredentials || requireUserCreds(srv.Settings)) && !hasUserCreds {
+		if needsUserCreds && !hasUserCreds {
 			// Per-user server with no creds for this actor: skip (matches
 			// native getUserMCPTools / resolveServerCredentials skip).
 			continue
