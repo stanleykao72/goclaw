@@ -129,3 +129,22 @@ func TestToolsExecutedFlagBeatsStickyDegrade(t *testing.T) {
 		t.Fatalf("resp=%v err=%v, want the primary to finish a turn that already ran tools", resp, err)
 	}
 }
+
+// G12: the error says whether the next turn can degrade (a cap-exempt candidate
+// exists), so the user message can tell a resend-would-fail case apart.
+func TestMidTurnBudgetErrorReportsWhetherFallbackExists(t *testing.T) {
+	p, _, _ := capfbProvider(errTestCap, "claude-cli", fixedNow)
+	_, err := p.Chat(context.Background(), toolRoundReq())
+	var mid *MidTurnBudgetError
+	if !errors.As(err, &mid) || !mid.CanDegrade {
+		t.Fatalf("with a cap-exempt candidate: err=%v CanDegrade=%v, want true", err, mid != nil && mid.CanDegrade)
+	}
+
+	primary := &optsRecorder{name: "anthropic-api", err: errTestCap}
+	p2 := NewModelFallbackProvider(FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary}, nil, 0, false)
+	p2.SetBudgetRefusal("t", testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
+	_, err = p2.Chat(context.Background(), toolRoundReq())
+	if !errors.As(err, &mid) || mid.CanDegrade {
+		t.Fatalf("without a fallback: err=%v CanDegrade=%v, want false", err, mid != nil && mid.CanDegrade)
+	}
+}

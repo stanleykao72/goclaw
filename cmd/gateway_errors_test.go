@@ -86,13 +86,21 @@ func TestCapFallbackFailureReachesLineChannelsWithExplicitMessage(t *testing.T) 
 	}
 }
 
-// G3: a cap refusal in the middle of a turn ends the turn with a plain
-// "quota just ran out, please resend" message (not the generic failure line).
-func TestMidTurnBudgetRefusalMessageAsksToResend(t *testing.T) {
-	err := fmt.Errorf("run: %w", &providers.MidTurnBudgetError{Err: caps.ErrCapExceeded})
+// G3 + G12 (user ruling 858.b): a cap refusal in the middle of a turn ends the
+// turn with a plain message (not the generic failure line). Some actions may
+// already have run, so it must NOT tell the user to resend the same request;
+// when a cap-exempt candidate can serve the next turn it says to check first
+// and continue, and when nothing can (a resend would be refused again) it only
+// explains that the quota is used up.
+func TestMidTurnBudgetRefusalMessageWarnsAboutPartialWork(t *testing.T) {
+	err := fmt.Errorf("run: %w", &providers.MidTurnBudgetError{Err: caps.ErrCapExceeded, CanDegrade: true})
 	got := formatAgentError(err)
-	if !strings.HasPrefix(got, "⚠️") || !strings.Contains(strings.ToLower(got), "send") {
-		t.Fatalf("message = %q, want a ⚠️ line asking the user to send again", got)
+	low := strings.ToLower(got)
+	if !strings.HasPrefix(got, "⚠️") || !strings.Contains(low, "may already have been") || !strings.Contains(low, "check") {
+		t.Fatalf("message = %q, want a ⚠️ line saying some actions may already have run and to check first", got)
+	}
+	if strings.Contains(low, "send it again") || strings.Contains(low, "resend it") && !strings.Contains(low, "do not") {
+		t.Fatalf("message = %q, must not ask the user to resend the same request", got)
 	}
 	for _, leak := range []string{"claude", "cap exceeded", "stderr", "anthropic"} {
 		if strings.Contains(strings.ToLower(got), leak) {
@@ -101,5 +109,23 @@ func TestMidTurnBudgetRefusalMessageAsksToResend(t *testing.T) {
 	}
 	if got == formatAgentError(errors.New("boom")) {
 		t.Fatal("must differ from the generic failure message")
+	}
+}
+
+// With nothing cap-exempt to fall back on, a resend would be refused again, so
+// the message only says the quota is used up (no "send again", no "continue").
+func TestMidTurnBudgetRefusalWithoutFallbackOnlyExplainsQuota(t *testing.T) {
+	got := formatAgentError(&providers.MidTurnBudgetError{Err: caps.ErrCapExceeded, CanDegrade: false})
+	low := strings.ToLower(got)
+	if !strings.HasPrefix(got, "⚠️") || !strings.Contains(low, "used up") || !strings.Contains(low, "may already have been") {
+		t.Fatalf("message = %q, want the quota-used-up explanation (and the partial-work warning)", got)
+	}
+	for _, bad := range []string{"send", "again", "continue"} {
+		if strings.Contains(low, bad) {
+			t.Fatalf("message = %q must not contain %q when a resend cannot succeed", got, bad)
+		}
+	}
+	if got == formatAgentError(&providers.MidTurnBudgetError{Err: caps.ErrCapExceeded, CanDegrade: true}) {
+		t.Fatal("the two cases must differ")
 	}
 }
