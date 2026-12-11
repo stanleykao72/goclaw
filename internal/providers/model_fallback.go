@@ -76,15 +76,16 @@ const capFallbackMarker = ":capfb-"
 
 var capFallbackMonthRe = regexp.MustCompile(`^\d{4}-\d{2}$`)
 
-// capFallbackSessionKey names the claude-cli session used after a cap refusal.
+// capFallbackSuffix names the claude-cli session used after a cap refusal
+// (appended to the session key by the CLI provider only; see OptCLISessionSuffix).
 // Its first turn is cold, so the loop's history is replayed as a preamble;
 // later turns resume it. UTC month, matching the monthly usage-cap window.
-func (p *ModelFallbackProvider) capFallbackSessionKey(key string) string {
+func (p *ModelFallbackProvider) capFallbackSuffix() string {
 	now := time.Now
 	if p.now != nil {
 		now = p.now
 	}
-	return key + capFallbackMarker + now().UTC().Format("2006-01")
+	return capFallbackMarker + now().UTC().Format("2006-01")
 }
 
 // SetBudgetRefusal lets a cap refusal reach the next fallback candidate.
@@ -243,7 +244,7 @@ func (p *ModelFallbackProvider) runOrdered(
 				for k, v := range req.Options {
 					opts[k] = v
 				}
-				opts[OptSessionKey] = p.capFallbackSessionKey(sk)
+				opts[OptCLISessionSuffix] = p.capFallbackSuffix()
 				callReq.Options = opts
 			}
 		}

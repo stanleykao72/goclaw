@@ -193,11 +193,13 @@ func (p *ClaudeCLIProvider) buildArgs(model, workDir, mcpConfigPath string, cliS
 }
 
 // resolveMCPConfigPath writes a per-session MCP config with agent context and returns its path.
-func (p *ClaudeCLIProvider) resolveMCPConfigPath(ctx context.Context, sessionKey string, bc BridgeContext) string {
+// sessionKey is signed into the bridge headers; cliKey (sessionKey plus any
+// cap-fallback suffix) only names the config directory.
+func (p *ClaudeCLIProvider) resolveMCPConfigPath(ctx context.Context, sessionKey, cliKey string, bc BridgeContext) string {
 	if p.mcpConfigData == nil {
 		return ""
 	}
-	path := p.mcpConfigData.WriteMCPConfig(ctx, sessionKey, bc)
+	path := p.mcpConfigData.writeMCPConfigInternal(ctx, sessionKey, cliKey, bc)
 	if path != "" {
 		p.mcpConfigDirs.Store(filepath.Dir(path), struct{}{})
 	}

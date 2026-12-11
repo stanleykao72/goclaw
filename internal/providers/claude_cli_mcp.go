@@ -180,10 +180,10 @@ type BridgeContext struct {
 // outside the agent's workDir so tokens are not exposed.
 // Skips write if content is unchanged. Returns the file path.
 func (d *MCPConfigData) WriteMCPConfig(ctx context.Context, sessionKey string, bc BridgeContext) string {
-	return d.writeMCPConfigInternal(ctx, sessionKey, bc)
+	return d.writeMCPConfigInternal(ctx, sessionKey, sessionKey, bc)
 }
 
-func (d *MCPConfigData) writeMCPConfigInternal(ctx context.Context, sessionKey string, bc BridgeContext) string {
+func (d *MCPConfigData) writeMCPConfigInternal(ctx context.Context, sessionKey, dirKey string, bc BridgeContext) string {
 	agentID, userID, channel, chatID := bc.AgentID, bc.UserID, bc.Channel, bc.ChatID
 	peerKind, workspace, tenantID, localKey := bc.PeerKind, bc.Workspace, bc.TenantID, bc.LocalKey
 	senderID, channelType := bc.SenderID, bc.ChannelType
@@ -300,7 +300,7 @@ func (d *MCPConfigData) writeMCPConfigInternal(ctx context.Context, sessionKey s
 	}
 
 	// Write to per-session dir outside workDir
-	safe := sanitizePathSegment(sessionKey)
+	safe := sanitizePathSegment(dirKey)
 	dir := filepath.Join(mcpConfigBaseDir(), safe)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		slog.Warn("claude-cli: failed to create mcp config dir", "error", err)
