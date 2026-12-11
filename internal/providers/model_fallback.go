@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"log/slog"
 )
 
 // FallbackCandidate is one runtime provider/model fallback option.
@@ -19,6 +20,22 @@ type ModelFallbackProvider struct {
 	classifier  ErrorClassifier
 	tracker     *CooldownTracker
 	maxAttempts int
+
+	// isBudgetRefusal, when set, marks errors that are a usage-cap refusal
+	// (cap exhausted, pricing unknown). They are produced by the pre-call
+	// reservation hook, not by the provider, so they say nothing about the
+	// primary's health: runOrdered moves on to the next candidate without a
+	// cooldown. Injected (not imported) because the caps package imports this
+	// one. agentKey only labels the Warn log.
+	isBudgetRefusal func(error) bool
+	agentKey        string
+}
+
+// SetBudgetRefusal lets a cap refusal reach the next fallback candidate.
+// match reports whether err is a usage-cap refusal; agentKey labels the log.
+func (p *ModelFallbackProvider) SetBudgetRefusal(agentKey string, match func(error) bool) {
+	p.agentKey = agentKey
+	p.isBudgetRefusal = match
 }
 
 type FallbackCallInfo struct {
@@ -157,6 +174,20 @@ func (p *ModelFallbackProvider) runOrdered(
 		}
 		if streamErr, ok := err.(noFallbackAfterStreamError); ok {
 			return nil, streamErr.err
+		}
+		if p.isBudgetRefusal != nil && p.isBudgetRefusal(err) {
+			// Not classified (the shared classifier stays untouched: billing
+			// would raise bgalert and a cooldown) and never recorded as a
+			// failure of the primary, so the next request tries it again.
+			slog.Warn("model_fallback.budget_refusal", "agent", p.agentKey,
+				"provider", entry.ProviderName, "model", entry.Model,
+				"reason", "usage_cap", "error", err.Error())
+			attempts = append(attempts, FailoverAttempt{
+				Candidate:      ModelCandidate{Provider: entry.ProviderName, Model: entry.Model, ProfileID: entry.ProviderName + "/" + entry.Model},
+				Classification: FailoverClassification{Kind: "budget_refusal"},
+				Err:            err,
+			})
+			continue
 		}
 		classification := ClassifyHTTPError(p.classifier, err)
 		attempts = append(attempts, FailoverAttempt{
