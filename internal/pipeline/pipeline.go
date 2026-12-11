@@ -69,13 +69,16 @@ func (p *Pipeline) persistOnBudgetStop(ctx context.Context, state *RunState, err
 		return
 	}
 	state.Messages.AppendPending(providers.Message{Role: "assistant", Content: budgetStopNote})
+	// History length before the flush: FlushPending moves the pending messages
+	// into history, so counting after would count them twice (as FinalizeStage
+	// does, msgCount = history before flush + persisted pending).
+	historyCount := len(state.Messages.History())
 	pending := persistableMessages(state.Messages.FlushPending())
 	if len(pending) == 0 {
 		return
 	}
 	// Background context: the run may already be cancelled.
 	bgCtx := context.WithoutCancel(ctx)
-	historyCount := len(state.Messages.History())
 	if ferr := p.Deps.FlushMessages(bgCtx, state.Input.SessionKey, pending); ferr != nil {
 		slog.Warn("budget stop flush failed", "err", ferr)
 	}

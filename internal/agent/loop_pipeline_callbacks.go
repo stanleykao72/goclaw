@@ -794,8 +794,9 @@ func (l *Loop) makeUpdateMetadata(req *RunRequest) func(ctx context.Context, ses
 		if lastCtx := lastUsage.ContextTokens(); lastCtx > 0 {
 			l.sessions.SetLastPromptTokens(ctx, sessionKey, lastCtx+lastUsage.CompletionTokens, msgCount)
 		}
-		l.sessions.Save(ctx, sessionKey)
-		return nil
+		// Callers log a non-nil error (FinalizeStage, the budget-stop save) and
+		// carry on, so surfacing it does not change the run's outcome.
+		return l.sessions.Save(ctx, sessionKey)
 	}
 }
 
