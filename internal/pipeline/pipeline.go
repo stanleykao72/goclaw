@@ -2,9 +2,12 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/nextlevelbuilder/goclaw/internal/providers"
 )
 
 // Pipeline orchestrates stage execution for a single agent run.
@@ -49,6 +52,33 @@ func NewDefaultPipeline(deps PipelineDeps) *Pipeline {
 	return NewPipeline(setup, iteration, finalize, deps)
 }
 
+// budgetStopNote is the assistant-visible closing message stored when the usage
+// cap stops a turn after tools already ran. It becomes part of the history the
+// next turn (API, or the CLI's cold-session preamble) is built from.
+const budgetStopNote = "[Interrupted] This turn was cut off because the monthly usage quota ran out. " +
+	"Tools already executed in this turn are recorded above and the reply was not completed. " +
+	"Check those results before repeating any action."
+
+// persistOnBudgetStop saves the turn so far when an iteration stage fails with
+// providers.MidTurnBudgetError. Without it the tool results are lost: the
+// checkpoint stage only flushes every Nth iteration and an iteration error
+// returns before FinalizeStage. Every other error keeps its old behaviour.
+func (p *Pipeline) persistOnBudgetStop(ctx context.Context, state *RunState, err error) {
+	var mid *providers.MidTurnBudgetError
+	if !errors.As(err, &mid) || p.Deps.FlushMessages == nil || state.Messages == nil {
+		return
+	}
+	state.Messages.AppendPending(providers.Message{Role: "assistant", Content: budgetStopNote})
+	pending := persistableMessages(state.Messages.FlushPending())
+	if len(pending) == 0 {
+		return
+	}
+	// Background context: the run may already be cancelled.
+	if ferr := p.Deps.FlushMessages(context.WithoutCancel(ctx), state.Input.SessionKey, pending); ferr != nil {
+		slog.Warn("budget stop flush failed", "err", ferr)
+	}
+}
+
 // Run executes the full pipeline for a single agent run.
 func (p *Pipeline) Run(ctx context.Context, state *RunState) (*RunResult, error) {
 	start := time.Now()
@@ -71,6 +101,7 @@ func (p *Pipeline) Run(ctx context.Context, state *RunState) (*RunResult, error)
 	for state.Iteration = 0; state.Iteration < p.Deps.Config.MaxIterations; state.Iteration++ {
 		for _, stage := range p.iteration {
 			if err := stage.Execute(ctx, state); err != nil {
+				p.persistOnBudgetStop(ctx, state, err)
 				return nil, fmt.Errorf("iter %d %s: %w", state.Iteration, stage.Name(), err)
 			}
 			// AbortRun exits inner loop immediately — skip remaining stages.
