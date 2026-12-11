@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -83,5 +84,53 @@ func TestColdSeedPreambleNamesToolsWithoutArguments(t *testing.T) {
 	}
 	if strings.Contains(got, "S3CR3T-ARG") || strings.Contains(got, "api_key") {
 		t.Fatalf("preamble leaks tool call arguments:\n%s", got)
+	}
+}
+
+// G14: clearing a cap-fallback session must take the same per-session lock the
+// CLI calls take. A call still running on that cliKey rewrites the .jsonl when it
+// ends, which would turn the just-cleared session warm again.
+func TestResetCapFallbackSessionWaitsForSessionLock(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	base := t.TempDir()
+	p := &ClaudeCLIProvider{baseWorkDir: base}
+
+	const key, suffix = "agent:a:lw:group:C1", ":capfb-2026-12"
+	cliKey := key + suffix
+	dir := filepath.Join(base, sanitizePathSegment(cliKey))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	claudeMD := filepath.Join(dir, "CLAUDE.md")
+	if err := os.WriteFile(claudeMD, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exists := func() bool { _, err := os.Stat(claudeMD); return err == nil }
+
+	unlock := p.lockSession(cliKey) // a CLI call is "running" on this cliKey
+	done := make(chan error, 1)
+	go func() { done <- p.ResetCapFallbackSession(key, suffix) }()
+
+	select {
+	case <-done:
+		t.Fatal("ResetCapFallbackSession returned while the session lock was held")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if !exists() {
+		t.Fatal("session files were deleted while the session lock was held")
+	}
+
+	unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("reset: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ResetCapFallbackSession did not finish after the lock was released")
+	}
+	if exists() {
+		t.Fatal("session files not deleted after the lock was released")
 	}
 }
