@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"time"
@@ -32,6 +33,16 @@ type ModelFallbackProvider struct {
 	isBudgetRefusal func(error) bool
 	agentKey        string
 	now             func() time.Time // test seam; nil = time.Now
+}
+
+// usageCapExempt is implemented by providers that the usage-cap service never
+// enforces (claude-cli), so a cap refusal of an earlier candidate may fall
+// through to them.
+type usageCapExempt interface{ BypassesUsageCaps() bool }
+
+func bypassesUsageCaps(p Provider) bool {
+	u, ok := p.(usageCapExempt)
+	return ok && u.BypassesUsageCaps()
 }
 
 // capFallbackMarker joins a session key and its cap-fallback month; reset code
@@ -184,6 +195,20 @@ func (p *ModelFallbackProvider) runOrdered(
 		}
 		key := CooldownKey(entry.ProviderName, entry.Model)
 		if p.tracker != nil && !p.tracker.IsAvailable(key) && !p.tracker.ShouldProbe(key) {
+			continue
+		}
+		if budgetRefused && !bypassesUsageCaps(entry.Provider) {
+			// The usage cap refused an earlier candidate; another capped source
+			// would only move the spend. Only cap-exempt candidates (claude-cli)
+			// may serve the request.
+			slog.Warn("model_fallback.skip_capped_candidate", "agent", p.agentKey,
+				"provider", entry.ProviderName, "model", entry.Model,
+				"reason", "usage_cap_refused_earlier_candidate")
+			attempts = append(attempts, FailoverAttempt{
+				Candidate:      ModelCandidate{Provider: entry.ProviderName, Model: entry.Model, ProfileID: entry.ProviderName + "/" + entry.Model},
+				Classification: FailoverClassification{Kind: "skipped_capped"},
+				Err:            fmt.Errorf("skipped: %s is subject to usage caps", entry.ProviderName),
+			})
 			continue
 		}
 		callReq := req

@@ -38,9 +38,10 @@ func (p *optsRecorder) Name() string         { return p.name }
 func capfbProvider(primaryErr error, fallbackName string, now time.Time) (*ModelFallbackProvider, *optsRecorder, *optsRecorder) {
 	primary := &optsRecorder{name: "anthropic-api", err: primaryErr}
 	fb := &optsRecorder{name: fallbackName}
+	// The real ClaudeCLIProvider declares BypassesUsageCaps; the fake does too.
 	p := NewModelFallbackProvider(
 		FallbackCandidate{ProviderName: "anthropic-api", Model: "claude-sonnet-5-5", Provider: primary},
-		[]FallbackCandidate{{ProviderName: fallbackName, Model: "sonnet", Provider: fb}}, 0, false)
+		[]FallbackCandidate{{ProviderName: fallbackName, Model: "sonnet", Provider: uncappedRecorder{fb}}}, 0, false)
 	p.SetBudgetRefusal("finance-agent", func(err error) bool { return errors.Is(err, errTestCap) })
 	p.now = func() time.Time { return now }
 	return p, primary, fb

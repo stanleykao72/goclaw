@@ -163,6 +163,10 @@ func NewClaudeCLIProvider(cliPath string, opts ...ClaudeCLIOption) *ClaudeCLIPro
 	return p
 }
 
+// BypassesUsageCaps: the usage-cap service never enforces claude-cli
+// (caps.ShouldEnforceProvider), so it may serve after a cap refusal.
+func (p *ClaudeCLIProvider) BypassesUsageCaps() bool { return true }
+
 func (p *ClaudeCLIProvider) Name() string         { return p.name }
 func (p *ClaudeCLIProvider) DefaultModel() string { return p.defaultModel }
 

@@ -41,8 +41,11 @@ func (p *countingProvider) Chat(_ context.Context, req providers.ChatRequest) (*
 func (p *countingProvider) ChatStream(ctx context.Context, req providers.ChatRequest, _ func(providers.StreamChunk)) (*providers.ChatResponse, error) {
 	return p.Chat(ctx, req)
 }
-func (p *countingProvider) DefaultModel() string { return p.model }
-func (p *countingProvider) Name() string         { return p.name }
+
+// BypassesUsageCaps: stands in for the real ClaudeCLIProvider (cap-exempt).
+func (p *countingProvider) BypassesUsageCaps() bool { return true }
+func (p *countingProvider) DefaultModel() string    { return p.model }
+func (p *countingProvider) Name() string            { return p.name }
 
 const fallbackJSON = `{"enabled":true,"candidates":[{"provider":"claude-cli","model":"sonnet"}]}`
 
