@@ -55,6 +55,13 @@ func (l *Loop) buildCredentialCLIContext(ctx context.Context) string {
 //
 // actorUserID="" means no per-user MCP tools — only shared registry results
 // included.
+// mcpToolDescsFor builds the system-prompt MCP tool descriptions for the
+// calling actor, keyed like getUserMCPTools (credentialActor).
+func (l *Loop) mcpToolDescsFor(ctx context.Context, toolNames []string, userID, peerKind, channelType string) map[string]string {
+	actor := credentialActor(ctx, userID, store.SenderIDFromContext(ctx), peerKind, channelType)
+	return l.buildMCPToolDescs(toolNames, actor.UserID)
+}
+
 func (l *Loop) buildMCPToolDescs(toolNames []string, actorUserID string) map[string]string {
 	// Build set of tool names the actor actually owns. Empty if actorUserID is
 	// blank or actor has no per-user MCP tools.

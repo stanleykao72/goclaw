@@ -174,8 +174,7 @@ func (l *Loop) buildMessages(ctx context.Context, history []providers.Message, s
 	// used by getUserMCPTools. Fall back to resolveActorUserID for channels
 	// without merge resolution.
 	// LINE WORKS / LINE use the sender identity (credentialActor).
-	actorUserID := credentialActor(ctx, userID, store.SenderIDFromContext(ctx), peerKind, channelType).UserID
-	mcpToolDescs := l.buildMCPToolDescs(toolNames, actorUserID)
+	mcpToolDescs := l.mcpToolDescsFor(ctx, toolNames, userID, peerKind, channelType)
 
 	// Bootstrap DM mode: only restrict tools for open agents (identity being created).
 	// Predefined agents keep full capabilities — BOOTSTRAP.md guides behavior.
