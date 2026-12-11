@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/nextlevelbuilder/goclaw/internal/config"
@@ -193,11 +195,13 @@ func (p *ClaudeCLIProvider) buildArgs(model, workDir, mcpConfigPath string, cliS
 }
 
 // resolveMCPConfigPath writes a per-session MCP config with agent context and returns its path.
-func (p *ClaudeCLIProvider) resolveMCPConfigPath(ctx context.Context, sessionKey string, bc BridgeContext) string {
+// sessionKey is signed into the bridge headers; cliKey (sessionKey plus any
+// cap-fallback suffix) only names the config directory.
+func (p *ClaudeCLIProvider) resolveMCPConfigPath(ctx context.Context, sessionKey, cliKey string, bc BridgeContext) string {
 	if p.mcpConfigData == nil {
 		return ""
 	}
-	path := p.mcpConfigData.WriteMCPConfig(ctx, sessionKey, bc)
+	path := p.mcpConfigData.writeMCPConfigInternal(ctx, sessionKey, cliKey, bc)
 	if path != "" {
 		p.mcpConfigDirs.Store(filepath.Dir(path), struct{}{})
 	}
@@ -422,12 +426,22 @@ func buildStreamJSONInput(text string, images []ImageContent) *bytes.Reader {
 // Callers gate this on sessionFileExists==false so it fires exactly once per
 // (re)spawn; warm turns keep last-msg-only + --resume (no double-replay).
 func buildColdSeedPreamble(priorTurns []Message) string {
+	return buildColdSeedPreambleWithin(priorTurns, coldArgvMaxBytes)
+}
+
+// buildColdSeedPreambleWithin is buildColdSeedPreamble bounded to maxBytes (a
+// byte count, not characters: the argv limit is in bytes). Whole turns (a user
+// message with the assistant/tool messages that follow it) are dropped, oldest
+// first; only when the newest turn alone is over the limit is it cut inside.
+func buildColdSeedPreambleWithin(priorTurns []Message, maxBytes int) string {
 	if len(priorTurns) == 0 {
 		return ""
 	}
-	var sb strings.Builder
-	sb.WriteString("[Conversation so far in this session, replayed because the session was restarted. Use it as context; do not respond to it directly.]\n\n")
+	const header = "[Conversation so far in this session, replayed because the session was restarted. Use it as context; do not respond to it directly.]\n\n"
+	const footer = "[End of replayed history. Now respond to the new message below.]\n\n"
+	var turns [][]string
 	for _, m := range priorTurns {
+		var sb strings.Builder
 		switch m.Role {
 		case "user":
 			sb.WriteString("User: ")
@@ -436,11 +450,184 @@ func buildColdSeedPreamble(priorTurns []Message) string {
 		default:
 			sb.WriteString(m.Role + ": ")
 		}
-		sb.WriteString(strings.TrimSpace(m.Content))
+		content := strings.TrimSpace(m.Content)
+		if m.Role == "tool" {
+			content = truncateBytes(content, coldPreambleMaxToolResultBytes)
+		}
+		sb.WriteString(content)
+		// Name the tools an assistant turn called so the CLI knows what already
+		// ran (their results follow as "tool:" lines). Names only: arguments can
+		// be large and carry credential-like fields.
+		if len(m.ToolCalls) > 0 {
+			names := make([]string, 0, len(m.ToolCalls))
+			for _, tc := range m.ToolCalls {
+				names = append(names, tc.Name)
+			}
+			if strings.TrimSpace(m.Content) != "" {
+				sb.WriteString(" ")
+			}
+			sb.WriteString("[called tools: " + strings.Join(names, ", ") + "]")
+		}
 		sb.WriteString("\n\n")
+		// A user message opens a turn; anything before the first user message
+		// forms a turn of its own.
+		if m.Role == "user" || len(turns) == 0 {
+			turns = append(turns, nil)
+		}
+		turns[len(turns)-1] = append(turns[len(turns)-1], sb.String())
 	}
-	sb.WriteString("[End of replayed history. Now respond to the new message below.]\n\n")
-	return sb.String()
+
+	total := len(header) + len(footer)
+	for _, turn := range turns {
+		total += turnBytes(turn)
+	}
+	if total <= maxBytes {
+		var sb strings.Builder
+		sb.WriteString(header)
+		for _, turn := range turns {
+			for _, e := range turn {
+				sb.WriteString(e)
+			}
+		}
+		sb.WriteString(footer)
+		return sb.String()
+	}
+
+	// Over the limit: drop whole turns, oldest first, keep the newest, say so.
+	budget := maxBytes - len(header) - len(coldPreambleOmittedLine) - len(footer)
+	if budget <= 0 {
+		return "" // no room for any replay; the caller sends the message alone
+	}
+	start := len(turns)
+	used := 0
+	for i := len(turns) - 1; i >= 0; i-- {
+		n := turnBytes(turns[i])
+		if used+n > budget {
+			break
+		}
+		used += n
+		start = i
+	}
+	var kept []string
+	if start == len(turns) {
+		// The newest turn alone is over the limit: cut inside it.
+		kept = trimTurn(turns[len(turns)-1], budget)
+	} else {
+		for _, turn := range turns[start:] {
+			kept = append(kept, turn...)
+		}
+	}
+	return header + coldPreambleOmittedLine + strings.Join(kept, "") + footer
+}
+
+const (
+	// coldArgvMaxBytes bounds preamble + new message together: they are joined
+	// into ONE argv string, which Linux caps at 128 KiB (MAX_ARG_STRLEN =
+	// 131,072 bytes). 96 KiB leaves room for multi-byte slack and other flags.
+	coldArgvMaxBytes = 98304
+	// coldPreambleMaxToolResultBytes bounds one replayed tool result.
+	coldPreambleMaxToolResultBytes = 8192
+
+	coldPreambleTruncMark       = "…[truncated]"
+	coldPreambleOmittedLine     = "[older turns omitted]\n\n"
+	coldPreambleTurnTrimmedLine = "[earlier steps of this turn omitted]\n\n"
+)
+
+// ErrCLIMessageTooLarge: the new message alone does not fit a CLI argv string.
+// Sending it would make exec fail with E2BIG ("argument list too long").
+var ErrCLIMessageTooLarge = errors.New("message too large to send to the CLI")
+
+// coldSeedUserMsg returns userMsg prefixed with the cold-session preamble, the
+// two together within coldArgvMaxBytes when they travel through argv. A message
+// that is over the limit by itself is refused with ErrCLIMessageTooLarge (the
+// error carries sizes only, never the content). viaArgv=false (the message goes
+// over stdin) lifts the limit on the message, but the preamble stays bounded.
+func coldSeedUserMsg(priorTurns []Message, userMsg string, viaArgv bool) (string, error) {
+	budget := coldArgvMaxBytes
+	if viaArgv {
+		if err := checkArgvMessage(userMsg, true); err != nil {
+			return "", err
+		}
+		budget = coldArgvMaxBytes - len(userMsg)
+	}
+	return buildColdSeedPreambleWithin(priorTurns, budget) + userMsg, nil
+}
+
+// checkArgvMessage refuses a message that cannot be passed as one argv string
+// (warm and cold sessions alike). viaArgv=false (stdin, images) is never refused.
+func checkArgvMessage(userMsg string, viaArgv bool) error {
+	if viaArgv && len(userMsg) > coldArgvMaxBytes {
+		return fmt.Errorf("%w (%d bytes, limit %d)", ErrCLIMessageTooLarge, len(userMsg), coldArgvMaxBytes)
+	}
+	return nil
+}
+
+func turnBytes(turn []string) int {
+	n := 0
+	for _, e := range turn {
+		n += len(e)
+	}
+	return n
+}
+
+// trimTurn fits one over-long turn into budget bytes: its first message (the
+// user's) is kept (cut if needed), then the NEWEST entries that fit.
+func trimTurn(turn []string, budget int) []string {
+	budget -= len(coldPreambleTurnTrimmedLine)
+	if len(turn) == 0 || budget <= 0 {
+		return nil
+	}
+	first := strings.TrimSuffix(turn[0], "\n\n")
+	first = truncateBytes(first, min(len(first), max(budget/4, 64)))
+	if first == "" || len(first)+2 > budget {
+		return nil // no room even for the head of the first message
+	}
+	first += "\n\n"
+	budget -= len(first)
+
+	// A step is an assistant entry with the tool results that follow it; steps
+	// are kept or dropped whole, so a "tool:" result never appears without the
+	// call it answers.
+	var steps [][]string
+	for _, e := range turn[1:] {
+		if len(steps) == 0 || !strings.HasPrefix(e, "tool: ") {
+			steps = append(steps, nil)
+		}
+		steps[len(steps)-1] = append(steps[len(steps)-1], e)
+	}
+	var tail []string
+	for i := len(steps) - 1; i >= 0; i-- {
+		n := turnBytes(steps[i])
+		if n > budget {
+			if len(tail) == 0 && budget > len(coldPreambleTruncMark)+2 {
+				// Not even the newest step fits: keep its head (it starts with
+				// the assistant entry, so the call stays with its results).
+				head := truncateBytes(strings.TrimSuffix(strings.Join(steps[i], ""), "\n\n"), budget-2)
+				tail = []string{head + "\n\n"}
+			}
+			break
+		}
+		budget -= n
+		tail = append(append([]string{}, steps[i]...), tail...)
+	}
+	return append([]string{first, coldPreambleTurnTrimmedLine}, tail...)
+}
+
+// truncateBytes returns s unchanged when it is at most max bytes; otherwise
+// the longest rune-aligned prefix that, with the truncation mark, is at most
+// max bytes.
+func truncateBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max - len(coldPreambleTruncMark)
+	if cut < 0 {
+		return "" // not even the mark fits: never exceed max
+	}
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + coldPreambleTruncMark
 }
 
 // ResetCLISession deletes the Claude CLI session file and CLAUDE.md for a given session key.
@@ -449,6 +636,32 @@ func buildColdSeedPreamble(priorTurns []Message) string {
 func ResetCLISession(baseWorkDir, sessionKey string) {
 	if baseWorkDir == "" {
 		baseWorkDir = defaultCLIWorkDir()
+	}
+	resetOneCLISession(baseWorkDir, sessionKey)
+	// Cap-fallback sessions (":capfb-YYYY-MM", see capFallbackSuffix and OptCLISessionSuffix) hold the
+	// same conversation under their own CLI session; clear every month's.
+	prefix := sanitizePathSegment(sessionKey + capFallbackMarker)
+	entries, err := os.ReadDir(baseWorkDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		month, ok := strings.CutPrefix(e.Name(), prefix)
+		if !e.IsDir() || !ok || !capFallbackMonthRe.MatchString(month) {
+			continue
+		}
+		resetOneCLISession(baseWorkDir, sessionKey+capFallbackMarker+month)
+	}
+}
+
+// resetOneCLISession removes one session's .jsonl and CLAUDE.md. It returns the
+// first removal error other than "does not exist" (callers may ignore it).
+func resetOneCLISession(baseWorkDir, sessionKey string) error {
+	var firstErr error
+	note := func(err error) {
+		if err != nil && !os.IsNotExist(err) && firstErr == nil {
+			firstErr = err
+		}
 	}
 	safe := sanitizePathSegment(sessionKey)
 	workDir := filepath.Join(baseWorkDir, safe)
@@ -463,16 +676,32 @@ func ResetCLISession(baseWorkDir, sessionKey string) {
 		}
 		encoded := claudeProjectPathEncoder.ReplaceAllString(resolved, "-")
 		sessionFile := filepath.Join(home, ".claude", "projects", encoded, sessionID.String()+".jsonl")
-		if err := os.Remove(sessionFile); err == nil {
+		rmErr := os.Remove(sessionFile)
+		if rmErr == nil {
 			slog.Info("claude-cli: deleted session file on /reset", "path", sessionFile)
 		}
+		note(rmErr)
 	}
 
 	// Delete CLAUDE.md from workdir so it regenerates fresh
 	claudeMD := filepath.Join(workDir, "CLAUDE.md")
-	if err := os.Remove(claudeMD); err == nil {
+	mdErr := os.Remove(claudeMD)
+	if mdErr == nil {
 		slog.Info("claude-cli: deleted CLAUDE.md on /reset", "path", claudeMD)
 	}
+	note(mdErr)
+	return firstErr
+}
+
+// ResetCapFallbackSession drops this provider's cap-fallback CLI session for
+// sessionKey+suffix, so the next call is cold and replays the loop history. The
+// fallback provider calls it when a turn is stopped mid-way by the usage cap.
+func (p *ClaudeCLIProvider) ResetCapFallbackSession(sessionKey, suffix string) error {
+	// Same lock the CLI calls take: a call still running on this cliKey would
+	// rewrite the .jsonl when it ends and make the session warm again.
+	unlock := p.lockSession(sessionKey + suffix)
+	defer unlock()
+	return resetOneCLISession(p.baseWorkDir, sessionKey+suffix)
 }
 
 // filterCLIEnv removes CLAUDE* env vars to prevent nested session conflicts.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 
 	mcpbridge "github.com/nextlevelbuilder/goclaw/internal/mcp"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
@@ -61,6 +62,57 @@ func resolveActorUserID(userID, senderID, peerKind, channelType string) string {
 	return mcpbridge.ResolveActorUserID(userID, senderID, peerKind, channelType)
 }
 
+// Channel types whose per-user MCP credentials are owned by the sender's
+// channel identity, not by the (rewritten) routing id. Literals instead of
+// channels.Type* to keep the agent package free of a channels import.
+const (
+	credChannelLineWorks = "lineworks"
+	credChannelLine      = "line"
+)
+
+// mcpCredentialActor is the identity under which one request looks up
+// per-user MCP credentials.
+type mcpCredentialActor struct {
+	// UserID is the credential owner key (cache key and store lookup key).
+	UserID string
+	// BoundSender is true when the sender is a known, bound identity, decided
+	// from the request alone and never from the credential lookup result, so a
+	// deleted credential still reads as "bound but missing".
+	BoundSender bool
+	// Kind names the identity class for logs; never the identity value.
+	Kind string
+}
+
+// credentialActor picks the credential owner for a request on the native loop.
+//
+// LINE WORKS and LINE official account use the bridge path's actor identity
+// (ResolveActorUserID): the sender, in DMs, in groups and after a contact
+// merge. CredentialUserIDFromContext is NOT consulted for them because it
+// falls back to the group composite and to the merged tenant-user UUID, which
+// never match the credential rows autobind stores under lineworks:<uid>.
+// Every other channel keeps the existing lookup (CredentialUserID from ctx,
+// then resolveActorUserID), including group-owned credentials.
+func credentialActor(ctx context.Context, userID, senderID, peerKind, channelType string) mcpCredentialActor {
+	switch channelType {
+	case credChannelLineWorks, credChannelLine:
+		actor := mcpCredentialActor{UserID: resolveActorUserID(userID, senderID, peerKind, channelType), Kind: "unbound_sender"}
+		// LINE WORKS senders reaching the agent passed the autobind gate, so a
+		// "lineworks:<uid>" sender is a bound staff identity. LINE official
+		// account senders are the public and stay unbound for logging.
+		if uid, ok := strings.CutPrefix(senderID, "lineworks:"); channelType == credChannelLineWorks && ok &&
+			strings.TrimSpace(uid) != "" && actor.UserID == senderID {
+			actor.BoundSender = true
+			actor.Kind = "lineworks_sender"
+		}
+		return actor
+	}
+	id := store.CredentialUserIDFromContext(ctx)
+	if id == "" {
+		id = resolveActorUserID(userID, senderID, peerKind, channelType)
+	}
+	return mcpCredentialActor{UserID: id, Kind: "other_channel"}
+}
+
 // getUserMCPTools returns per-user MCP tools for servers requiring user credentials.
 // Tools are cached per-user in mcpUserTools sync.Map and their NAMES added to the "mcp"
 // tool group; the tool objects are deliberately NOT registered in the shared registry
@@ -69,6 +121,13 @@ func resolveActorUserID(userID, senderID, peerKind, channelType string) string {
 // executeToolForActor → mcpUserTools. On first call for a user, connections are
 // established via pool.AcquireUser() and BridgeTools created.
 func (l *Loop) getUserMCPTools(ctx context.Context, userID string) []tools.Tool {
+	return l.getUserMCPToolsAs(ctx, mcpCredentialActor{UserID: userID, Kind: "other_channel"})
+}
+
+// getUserMCPToolsAs is getUserMCPTools with the actor's identity class, used
+// to log a skipped credential server at Info for bound senders.
+func (l *Loop) getUserMCPToolsAs(ctx context.Context, actor mcpCredentialActor) []tools.Tool {
+	userID := actor.UserID
 	if len(l.mcpUserCredSrvs) == 0 || l.mcpPool == nil || l.mcpStore == nil || userID == "" {
 		if userID == "" && len(l.mcpUserCredSrvs) > 0 {
 			slog.Debug("mcp.user_tools_skipped", "reason", "empty_user_id", "servers", len(l.mcpUserCredSrvs))
@@ -126,6 +185,16 @@ func (l *Loop) getUserMCPTools(ctx context.Context, userID string) []tools.Tool 
 		hasOAuthCreds := oauthActive && l.mcpOAuthTokenProvider != nil
 
 		if !hasStaticCreds && !hasOAuthCreds {
+			// A bound sender with no credential is an operator-visible fault
+			// (deleted or never provisioned); unbound senders (public LINE
+			// users) are routine and stay at Debug. No identity value is logged.
+			if actor.BoundSender {
+				slog.Info("mcp.user_credentials_missing", "agent", l.id, "server", srv.Name,
+					"actor_kind", actor.Kind, "oauth", oauthActive)
+			} else {
+				slog.Debug("mcp.user_credentials_missing", "agent", l.id, "server", srv.Name,
+					"actor_kind", actor.Kind, "oauth", oauthActive)
+			}
 			continue
 		}
 

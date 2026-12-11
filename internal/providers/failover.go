@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -41,6 +42,22 @@ func (e *FailoverSummaryError) Error() string {
 		fmt.Fprintf(&b, " [%d] %s/%s: %s (%v)", i+1, a.Candidate.Provider, a.Candidate.Model, a.Classification.Reason, a.Err)
 	}
 	return b.String()
+}
+
+// Unwrap exposes only the budget-refusal attempts' errors, so
+// errors.Is(err, <usage-cap sentinel>) holds when the cap refused a candidate
+// while other attempt errors (a timeout, say) do not start matching through
+// the summary.
+func (e *FailoverSummaryError) Unwrap() []error {
+	var out []error
+	for _, a := range e.Attempts {
+		// An oversized message is not candidate-specific; keep it recognisable
+		// so the user gets "shorten your message" and not a generic retry text.
+		if a.Err != nil && (a.Classification.Kind == "budget_refusal" || errors.Is(a.Err, ErrCLIMessageTooLarge)) {
+			out = append(out, a.Err)
+		}
+	}
+	return out
 }
 
 // isProfileRotatable returns true for transient errors where rotating API key/profile may help.

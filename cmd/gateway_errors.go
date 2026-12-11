@@ -1,16 +1,32 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 
 	"github.com/nextlevelbuilder/goclaw/internal/channels"
+	"github.com/nextlevelbuilder/goclaw/internal/providers"
 )
 
 // Matching TS pi-embedded-helpers/errors.ts error classification.
 // Never expose raw JSON/API payloads to the user.
 func formatAgentError(err error) string {
+	var midTurn *providers.MidTurnBudgetError
+	if errors.As(err, &midTurn) {
+		// Some actions may already have run, so never ask for a plain resend.
+		if midTurn.CanDegrade {
+			return "⚠️ This month's usage quota just ran out, so this reply was not completed. " +
+				"Some actions may already have been carried out; please check them before continuing, and do not simply resend the same request."
+		}
+		return "⚠️ This month's usage quota is used up, so this reply was not completed. " +
+			"Some actions may already have been carried out; please check them."
+	}
+	if errors.Is(err, providers.ErrCLIMessageTooLarge) {
+		// A resend of the same text cannot succeed; say what to change.
+		return "⚠️ Your message is too long to process. Please shorten it and send it again."
+	}
 	raw := err.Error()
 	lower := strings.ToLower(raw)
 
@@ -75,9 +91,9 @@ func isContextOverflowError(lower string) bool {
 		"input is too long",         // DashScope
 		"token limit",
 		"too many tokens",
-		"请求输入过长",       // Chinese generic
-		"超出最大长度限制",     // Chinese Qwen
-		"上下文长度",        // Chinese context length
+		"请求输入过长",   // Chinese generic
+		"超出最大长度限制", // Chinese Qwen
+		"上下文长度",    // Chinese context length
 	) || (strings.Contains(lower, "context") &&
 		containsAny(lower, "overflow", "too large", "too long", "limit", "exceeded"))
 }

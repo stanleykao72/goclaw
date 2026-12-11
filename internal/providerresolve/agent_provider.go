@@ -1,10 +1,13 @@
 package providerresolve
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
+	"github.com/nextlevelbuilder/goclaw/internal/usage/caps"
 )
 
 // ResolveConfiguredProvider resolves the provider an agent should actually use.
@@ -67,6 +70,10 @@ func ResolveAgentProvider(registry *providers.Registry, agent *store.AgentData) 
 	for _, candidate := range fallbackCfg.Candidates {
 		provider, err := registry.GetForTenant(agent.TenantID, candidate.Provider)
 		if err != nil || provider == nil {
+			// A configured candidate that cannot be resolved silently turns
+			// the agent into a no-fallback agent; make that visible.
+			slog.Warn("model_fallback.candidate_unresolved", "agent", agent.AgentKey,
+				"candidate", candidate.Provider, "model", candidate.Model, "error", err)
 			continue
 		}
 		candidates = append(candidates, providers.FallbackCandidate{
@@ -82,9 +89,18 @@ func ResolveAgentProvider(registry *providers.Registry, agent *store.AgentData) 
 	if fallbackCfg.CooldownEnabled != nil {
 		cooldownEnabled = *fallbackCfg.CooldownEnabled
 	}
-	return providers.NewModelFallbackProvider(providers.FallbackCandidate{
+	fallback := providers.NewModelFallbackProvider(providers.FallbackCandidate{
 		ProviderName: agent.Provider,
 		Model:        agent.Model,
 		Provider:     baseProvider,
-	}, candidates, fallbackCfg.MaxAttempts, cooldownEnabled), nil
+	}, candidates, fallbackCfg.MaxAttempts, cooldownEnabled)
+	fallback.SetBudgetRefusal(agent.TenantID.String(), agent.AgentKey, isUsageCapRefusal)
+	return fallback, nil
+}
+
+// isUsageCapRefusal reports a usage-cap refusal from the pre-call reservation:
+// the limit is exhausted or the model has no price. Exact sentinels, however
+// deeply wrapped; every other error keeps the existing classification.
+func isUsageCapRefusal(err error) bool {
+	return errors.Is(err, caps.ErrCapExceeded) || errors.Is(err, caps.ErrPricingUnknown)
 }

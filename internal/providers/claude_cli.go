@@ -10,6 +10,11 @@ import (
 // Options key for passing session key from agent loop to CLI provider.
 const OptSessionKey = "session_key"
 
+// OptCLISessionSuffix is appended to the session key only to pick the CLI's own
+// session (UUID, work dir, mcp-config dir). The key itself, which the bridge
+// signs into X-Session-Key for the tool layer, stays unchanged.
+const OptCLISessionSuffix = "cli_session_suffix"
+
 // OptDisableTools disables all built-in CLI tools when set to true.
 // Useful for pure text generation (e.g. summoning) where tool use is unwanted.
 const OptDisableTools = "disable_tools"
@@ -162,6 +167,10 @@ func NewClaudeCLIProvider(cliPath string, opts ...ClaudeCLIOption) *ClaudeCLIPro
 	}
 	return p
 }
+
+// BypassesUsageCaps: the usage-cap service never enforces claude-cli
+// (caps.ShouldEnforceProvider), so it may serve after a cap refusal.
+func (p *ClaudeCLIProvider) BypassesUsageCaps() bool { return true }
 
 func (p *ClaudeCLIProvider) Name() string         { return p.name }
 func (p *ClaudeCLIProvider) DefaultModel() string { return p.defaultModel }

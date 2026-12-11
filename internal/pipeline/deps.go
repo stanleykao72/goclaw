@@ -132,6 +132,10 @@ type PipelineDeps struct {
 	// msgCount is the message count captured alongside lastUsage.
 	UpdateMetadata   func(ctx context.Context, sessionKey string, usage, lastUsage providers.Usage, msgCount int) error
 	BootstrapCleanup func(ctx context.Context, state *RunState) error
+	// AfterBudgetStop runs after a usage-cap stop has been flushed and saved
+	// (nil = nothing to do). The loop uses it to clear the cap-fallback CLI
+	// session once more, now that the interrupted turn is in the session store.
+	AfterBudgetStop func(ctx context.Context, state *RunState)
 	// MaybeSummarize takes midLoopCompacted: when this run hit mid-loop context
 	// pressure (compacted, compaction unavailable, or stopped for budget),
 	// post-turn summarization lowers its trigger threshold so the compaction is

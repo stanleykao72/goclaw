@@ -67,6 +67,7 @@ func (l *Loop) pipelineCallbacks(req *RunRequest, bridgeRS *runState) pipelineCa
 		sanitizeContent:    SanitizeAssistantContent,
 		flushMessages:      l.makeFlushMessages(req),
 		updateMetadata:     l.makeUpdateMetadata(req),
+		afterBudgetStop:    l.makeAfterBudgetStop(),
 		bootstrapCleanup:   l.makeBootstrapCleanup(),
 		maybeSummarize:     l.maybeSummarize,
 	}
@@ -96,6 +97,7 @@ type pipelineCallbackSet struct {
 	sanitizeContent    func(string) string
 	flushMessages      func(ctx context.Context, sessionKey string, msgs []providers.Message) error
 	updateMetadata     func(ctx context.Context, sessionKey string, usage, lastUsage providers.Usage, msgCount int) error
+	afterBudgetStop    func(ctx context.Context, state *pipeline.RunState)
 	bootstrapCleanup   func(ctx context.Context, state *pipeline.RunState) error
 	maybeSummarize     func(ctx context.Context, sessionKey string, midLoopCompacted bool)
 }
@@ -257,16 +259,15 @@ func (l *Loop) makeBuildFilteredTools(req *RunRequest) func(state *pipeline.RunS
 		// tenant_user UUID. Fall back to resolveActorUserID for channels without
 		// merge resolution (backward compat). See resolveActorUserID docstring
 		// for the group-rewrite recovery rationale.
-		actorUserID := store.CredentialUserIDFromContext(state.Ctx)
-		if actorUserID == "" {
-			actorUserID = resolveActorUserID(
-				state.Input.UserID,
-				state.Input.SenderID,
-				state.Input.PeerKind,
-				state.Input.ChannelType,
-			)
-		}
-		userTools := l.getUserMCPTools(state.Ctx, actorUserID)
+		// LINE WORKS / LINE use the sender identity instead (credentialActor).
+		actor := credentialActor(state.Ctx,
+			state.Input.UserID,
+			state.Input.SenderID,
+			state.Input.PeerKind,
+			state.Input.ChannelType,
+		)
+		actorUserID := actor.UserID
+		userTools := l.getUserMCPToolsAs(state.Ctx, actor)
 		slog.Debug("mcp.user_tools_context",
 			"peer_kind", state.Input.PeerKind,
 			"input_user_id", state.Input.UserID,
@@ -393,6 +394,10 @@ func (l *Loop) makeCallLLM(req *RunRequest, emitRun func(AgentEvent)) func(ctx c
 		}
 		chatReq.Options[providers.OptTemperature] = config.DefaultTemperature
 		chatReq.Options[providers.OptSessionKey] = req.SessionKey
+		// Turn boundary for the budget fallback: tools already executed in this
+		// run. Message roles cannot tell (the loop injects role=user messages
+		// mid-turn).
+		chatReq.Options[providers.OptToolsExecutedThisTurn] = state.Tool.TotalToolCalls > 0
 		chatReq.Options[providers.OptAgentID] = l.agentUUID.String()
 		chatReq.Options[providers.OptUserID] = req.UserID
 		chatReq.Options[providers.OptChannel] = req.Channel
@@ -791,8 +796,19 @@ func (l *Loop) makeUpdateMetadata(req *RunRequest) func(ctx context.Context, ses
 		if lastCtx := lastUsage.ContextTokens(); lastCtx > 0 {
 			l.sessions.SetLastPromptTokens(ctx, sessionKey, lastCtx+lastUsage.CompletionTokens, msgCount)
 		}
-		l.sessions.Save(ctx, sessionKey)
-		return nil
+		// Callers log a non-nil error (FinalizeStage, the budget-stop save) and
+		// carry on, so surfacing it does not change the run's outcome.
+		return l.sessions.Save(ctx, sessionKey)
+	}
+}
+
+// makeAfterBudgetStop clears the cap-fallback CLI sessions again once the
+// interrupted turn is saved (see pipeline.PipelineDeps.AfterBudgetStop).
+func (l *Loop) makeAfterBudgetStop() func(ctx context.Context, state *pipeline.RunState) {
+	return func(_ context.Context, state *pipeline.RunState) {
+		if r, ok := state.Provider.(interface{ ResetCapFallbackSessionsFor(sessionKey string) }); ok && state.Input != nil {
+			r.ResetCapFallbackSessionsFor(state.Input.SessionKey)
+		}
 	}
 }
 

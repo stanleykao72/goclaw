@@ -18,6 +18,7 @@ import (
 func (p *ClaudeCLIProvider) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
 	systemPrompt, userMsg, images, priorTurns := extractFromMessages(req.Messages)
 	sessionKey := extractStringOpt(req.Options, OptSessionKey)
+	cliKey := sessionKey + extractStringOpt(req.Options, OptCLISessionSuffix)
 	model := req.Model
 	if model == "" {
 		model = p.defaultModel
@@ -26,26 +27,30 @@ func (p *ClaudeCLIProvider) Chat(ctx context.Context, req ChatRequest) (*ChatRes
 		return nil, err
 	}
 
-	unlock := p.lockSession(sessionKey)
+	unlock := p.lockSession(cliKey)
 	defer unlock()
 
-	workDir := p.ensureWorkDir(sessionKey)
+	workDir := p.ensureWorkDir(cliKey)
 	if systemPrompt != "" {
 		p.writeClaudeMD(workDir, systemPrompt)
 	}
 
-	cliSessionID := deriveSessionUUID(sessionKey)
+	cliSessionID := deriveSessionUUID(cliKey)
 	// K respawn-amnesia: seed a cold subprocess (.jsonl absent) with the loop's
 	// compacted prior turns as a text preamble; warm sessions keep last-msg-only
 	// + --resume (no double-replay). Fires exactly once per (re)spawn.
 	if !sessionFileExists(workDir, cliSessionID) {
-		if preamble := buildColdSeedPreamble(priorTurns); preamble != "" {
-			userMsg = preamble + userMsg
+		seeded, err := coldSeedUserMsg(priorTurns, userMsg, len(images) == 0)
+		if err != nil {
+			return nil, err
 		}
+		userMsg = seeded
+	} else if err := checkArgvMessage(userMsg, len(images) == 0); err != nil {
+		return nil, err // warm session: the message still travels through argv
 	}
 	disableTools := extractBoolOpt(req.Options, OptDisableTools)
 	bc := bridgeContextFromOpts(req.Options)
-	mcpPath := p.resolveMCPConfigPath(ctx, sessionKey, bc)
+	mcpPath := p.resolveMCPConfigPath(ctx, sessionKey, cliKey, bc)
 	// Claude CLI >= v2.1.87 requires matching input/output formats.
 	// When images are present, buildArgs adds --input-format stream-json,
 	// so output format must also be stream-json.
@@ -111,6 +116,7 @@ func (p *ClaudeCLIProvider) Chat(ctx context.Context, req ChatRequest) (*ChatRes
 func (p *ClaudeCLIProvider) ChatStream(ctx context.Context, req ChatRequest, onChunk func(StreamChunk)) (*ChatResponse, error) {
 	systemPrompt, userMsg, images, priorTurns := extractFromMessages(req.Messages)
 	sessionKey := extractStringOpt(req.Options, OptSessionKey)
+	cliKey := sessionKey + extractStringOpt(req.Options, OptCLISessionSuffix)
 	model := req.Model
 	if model == "" {
 		model = p.defaultModel
@@ -120,30 +126,34 @@ func (p *ClaudeCLIProvider) ChatStream(ctx context.Context, req ChatRequest, onC
 	}
 
 	slog.Debug("claude-cli: acquiring session lock", "session_key", sessionKey)
-	unlock := p.lockSession(sessionKey)
+	unlock := p.lockSession(cliKey)
 	slog.Debug("claude-cli: session lock acquired", "session_key", sessionKey)
 	defer func() {
 		unlock()
 		slog.Debug("claude-cli: session lock released", "session_key", sessionKey)
 	}()
 
-	workDir := p.ensureWorkDir(sessionKey)
+	workDir := p.ensureWorkDir(cliKey)
 	if systemPrompt != "" {
 		p.writeClaudeMD(workDir, systemPrompt)
 	}
 
-	cliSessionID := deriveSessionUUID(sessionKey)
+	cliSessionID := deriveSessionUUID(cliKey)
 	// K respawn-amnesia: seed a cold subprocess (.jsonl absent) with the loop's
 	// compacted prior turns as a text preamble; warm sessions keep last-msg-only
 	// + --resume (no double-replay). Fires exactly once per (re)spawn.
 	if !sessionFileExists(workDir, cliSessionID) {
-		if preamble := buildColdSeedPreamble(priorTurns); preamble != "" {
-			userMsg = preamble + userMsg
+		seeded, err := coldSeedUserMsg(priorTurns, userMsg, len(images) == 0)
+		if err != nil {
+			return nil, err
 		}
+		userMsg = seeded
+	} else if err := checkArgvMessage(userMsg, len(images) == 0); err != nil {
+		return nil, err // warm session: the message still travels through argv
 	}
 	disableTools := extractBoolOpt(req.Options, OptDisableTools)
 	bc := bridgeContextFromOpts(req.Options)
-	mcpPath := p.resolveMCPConfigPath(ctx, sessionKey, bc)
+	mcpPath := p.resolveMCPConfigPath(ctx, sessionKey, cliKey, bc)
 	effortLevel := extractStringOpt(req.Options, OptThinkingLevel)
 	allowedToolNames := extractStringSliceOpt(req.Options, OptAllowedToolNames)
 	args := p.buildArgs(model, workDir, mcpPath, cliSessionID, "stream-json", len(images) > 0, disableTools, effortLevel, allowedToolNames)
