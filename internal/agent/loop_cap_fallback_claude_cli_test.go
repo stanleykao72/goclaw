@@ -480,3 +480,36 @@ func tryFallbackTurnAfterTools(l *Loop, fb *providers.ModelFallbackProvider, tur
 	state.Tool.TotalToolCalls = toolCalls
 	return l.makeCallLLM(req, func(AgentEvent) {})(ctx, state, providers.ChatRequest{Messages: msgs, Model: "claude-sonnet-5-5"})
 }
+
+// G12: after a mid-turn quota stop the session holds the interrupted turn (user
+// message, assistant tool call, tool result, interruption note). The next turn
+// degrades to claude-cli; its COLD session must be seeded with that, so the CLI
+// knows what already ran and does not redo it.
+func TestCapFallbackColdSessionAfterInterruptedTurnSeesTheToolResult(t *testing.T) {
+	cli := newFakeCLI(t)
+	l, fb := fallbackLoop(t, cli, &cappedProvider{})
+	history := []providers.Message{
+		{Role: "system", Content: "s"},
+		{Role: "user", Content: "log 2h on X"},
+		{Role: "assistant", ToolCalls: []providers.ToolCall{{ID: "t1", Name: "mcp_odoo_create_timesheet"}}},
+		{Role: "tool", ToolCallID: "t1", Content: "TIMESHEET-CREATED-4711"},
+		{Role: "assistant", Content: "[Interrupted] This turn was cut off because the monthly usage quota ran out."},
+		{Role: "user", Content: "did that get booked?"},
+	}
+	runFallbackTurn(t, l, fb, lwTurn{sender: "lineworks:U1"}, history)
+	argv := cli.argv(t, 0)
+	prompt := argv[len(argv)-1]
+	for _, want := range []string{"TIMESHEET-CREATED-4711", "[Interrupted]", "did that get booked?"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt for the cold capfb session lacks %q; tail: %q", want, prompt[max(0, len(prompt)-200):])
+		}
+	}
+}
+
+// OPEN (waiting for the controller's ruling): a WARM capfb session resumes the
+// CLI's own conversation and receives only the last user message, so it cannot
+// see a turn that was interrupted on the API side. Proposed fix is described in
+// the G12 report; the test is skipped until it is decided.
+func TestCapFallbackWarmSessionAfterInterruptedTurnSeesTheToolResult(t *testing.T) {
+	t.Skip("pending ruling: how a warm --resume capfb session learns about an API-side interrupted turn (G12 item 2)")
+}
