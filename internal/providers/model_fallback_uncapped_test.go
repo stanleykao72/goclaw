@@ -85,3 +85,28 @@ func TestClaudeCLIProviderBypassesUsageCaps(t *testing.T) {
 		t.Fatal("ClaudeCLIProvider must declare that it bypasses usage caps")
 	}
 }
+
+// G6: when every candidate ends up refused by the usage cap, the summary still
+// answers errors.Is(err, <cap sentinel>) so callers can recognise it. Only
+// budget-refusal attempts are unwrapped: other attempt errors (a timeout, say)
+// must not start matching through the summary.
+func TestFailoverSummaryUnwrapsBudgetRefusalsOnly(t *testing.T) {
+	primary := &optsRecorder{name: "anthropic-api", err: errTestCap}
+	paid := &optsRecorder{name: "paid-other"}
+	p := NewModelFallbackProvider(
+		FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary},
+		[]FallbackCandidate{{ProviderName: "paid-other", Model: "m2", Provider: paid}}, 0, false)
+	p.SetBudgetRefusal("finance-agent", func(err error) bool { return errors.Is(err, errTestCap) })
+	_, err := p.Chat(context.Background(), ChatRequest{})
+	if !errors.Is(err, errTestCap) {
+		t.Fatalf("errors.Is(summary, cap sentinel) = false; err = %v", err)
+	}
+
+	other := &FailoverSummaryError{Attempts: []FailoverAttempt{{
+		Classification: FailoverClassification{Kind: "reason"},
+		Err:            context.DeadlineExceeded,
+	}}}
+	if errors.Is(other, context.DeadlineExceeded) || errors.Is(other, errTestCap) {
+		t.Fatal("non-budget attempt errors must not be reachable through errors.Is on the summary")
+	}
+}
