@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/nextlevelbuilder/goclaw/internal/config"
@@ -427,9 +428,11 @@ func buildColdSeedPreamble(priorTurns []Message) string {
 	if len(priorTurns) == 0 {
 		return ""
 	}
-	var sb strings.Builder
-	sb.WriteString("[Conversation so far in this session, replayed because the session was restarted. Use it as context; do not respond to it directly.]\n\n")
+	const header = "[Conversation so far in this session, replayed because the session was restarted. Use it as context; do not respond to it directly.]\n\n"
+	const footer = "[End of replayed history. Now respond to the new message below.]\n\n"
+	entries := make([]string, 0, len(priorTurns))
 	for _, m := range priorTurns {
+		var sb strings.Builder
 		switch m.Role {
 		case "user":
 			sb.WriteString("User: ")
@@ -438,7 +441,11 @@ func buildColdSeedPreamble(priorTurns []Message) string {
 		default:
 			sb.WriteString(m.Role + ": ")
 		}
-		sb.WriteString(strings.TrimSpace(m.Content))
+		content := strings.TrimSpace(m.Content)
+		if m.Role == "tool" {
+			content = truncateChars(content, coldPreambleMaxToolResultChars)
+		}
+		sb.WriteString(content)
 		// Name the tools an assistant turn called so the CLI knows what already
 		// ran (their results follow as "tool:" lines). Names only: arguments can
 		// be large and carry credential-like fields.
@@ -453,9 +460,60 @@ func buildColdSeedPreamble(priorTurns []Message) string {
 			sb.WriteString("[called tools: " + strings.Join(names, ", ") + "]")
 		}
 		sb.WriteString("\n\n")
+		entries = append(entries, sb.String())
 	}
-	sb.WriteString("[End of replayed history. Now respond to the new message below.]\n\n")
-	return sb.String()
+
+	total := charCount(header) + charCount(footer)
+	for _, e := range entries {
+		total += charCount(e)
+	}
+	if total <= coldPreambleMaxChars {
+		return header + strings.Join(entries, "") + footer
+	}
+
+	// Over the limit: drop the oldest turns, keep the newest, and say so.
+	budget := coldPreambleMaxChars - charCount(header) - charCount(coldPreambleOmittedLine) - charCount(footer)
+	start := len(entries)
+	used := 0
+	for i := len(entries) - 1; i >= 0; i-- {
+		n := charCount(entries[i])
+		if used+n > budget {
+			break
+		}
+		used += n
+		start = i
+	}
+	kept := entries[start:]
+	if len(kept) == 0 {
+		// Even the newest turn alone is too long (a huge non-tool message):
+		// keep its head so the bound still holds.
+		kept = []string{truncateChars(entries[len(entries)-1], budget-charCount(coldPreambleTruncMark)-2) + "\n\n"}
+	}
+	return header + coldPreambleOmittedLine + strings.Join(kept, "") + footer
+}
+
+const (
+	// coldPreambleMaxChars bounds the whole cold preamble. It travels through
+	// argv, where a single string is capped at 128 KiB on Linux (MAX_ARG_STRLEN).
+	coldPreambleMaxChars = 60000
+	// coldPreambleMaxToolResultChars bounds one replayed tool result.
+	coldPreambleMaxToolResultChars = 4000
+
+	coldPreambleTruncMark   = "…[truncated]"
+	coldPreambleOmittedLine = "[older turns omitted]\n\n"
+)
+
+func charCount(s string) int { return utf8.RuneCountInString(s) }
+
+// truncateChars keeps the first max characters of s and marks the cut.
+func truncateChars(s string, max int) string {
+	if max < 0 {
+		max = 0
+	}
+	if charCount(s) <= max {
+		return s
+	}
+	return string([]rune(s)[:max]) + coldPreambleTruncMark
 }
 
 // ResetCLISession deletes the Claude CLI session file and CLAUDE.md for a given session key.

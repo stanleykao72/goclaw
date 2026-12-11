@@ -207,7 +207,9 @@ func TestColdSeedPreambleManyTurnsKeepsNewest(t *testing.T) {
 	}
 }
 
-func itoa3(i int) string { return string([]byte{byte('0' + i/100), byte('0' + i/10%10), byte('0' + i%10)}) }
+func itoa3(i int) string {
+	return string([]byte{byte('0' + i/100), byte('0' + i/10%10), byte('0' + i%10)})
+}
 
 // The common path (short history) is unchanged byte for byte.
 func TestColdSeedPreambleShortConversationUnchanged(t *testing.T) {
