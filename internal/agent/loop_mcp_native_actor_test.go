@@ -258,3 +258,24 @@ func TestCredentialActorEmptyLineWorksUIDIsNotBound(t *testing.T) {
 		}
 	}
 }
+
+// G7 (buildMessages call site): the per-user MCP tool descriptions put into the
+// system prompt must come from the same actor key as the tool lookup, so a
+// LINE WORKS group member sees their own tools, not none and not another's.
+func TestMCPToolDescsUseCredentialActor(t *testing.T) {
+	for _, tc := range actorCases {
+		if tc.channelType != "lineworks" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			l := newCredLoop(t, newLookupRecorder())
+			l.mcpUserTools.Store(tc.want, []tools.Tool{fakeUserTool{owner: tc.want}})
+			l.mcpUserTools.Store("lineworks:OTHER", []tools.Tool{fakeUserTool{owner: "lineworks:OTHER"}})
+			ctx := nativeCtx(tc.userID, tc.senderID, tc.credUserID)
+			got := l.mcpToolDescsFor(ctx, []string{"mcp_odoo_search"}, tc.userID, tc.peerKind, tc.channelType)
+			if got["mcp_odoo_search"] != "owner "+tc.want {
+				t.Fatalf("descs = %v, want the description of %q's tool", got, tc.want)
+			}
+		})
+	}
+}
