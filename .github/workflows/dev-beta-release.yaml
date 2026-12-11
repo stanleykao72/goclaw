@@ -151,7 +151,7 @@ jobs:
           CGO_ENABLED=0 go build -tags embedui \
             -ldflags="-s -w -X github.com/nextlevelbuilder/goclaw/cmd.Version=${VERSION} -X github.com/nextlevelbuilder/goclaw/cmd.CommitSHA=${{ github.sha }}" \
             -o goclaw .
-          tar -czf "goclaw-${VERSION}-linux-amd64.tar.gz" goclaw migrations/ skills/
+          tar -czf "goclaw-${VERSION}-linux-amd64.tar.gz" goclaw migrations/ migrations_custom/ skills/
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -199,7 +199,7 @@ jobs:
           CGO_ENABLED=0 go build -tags embedui \
             -ldflags="-s -w -X github.com/nextlevelbuilder/goclaw/cmd.Version=${VERSION} -X github.com/nextlevelbuilder/goclaw/cmd.CommitSHA=${{ github.sha }}" \
             -o goclaw .
-          tar -czf "goclaw-${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" goclaw migrations/ skills/
+          tar -czf "goclaw-${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" goclaw migrations/ migrations_custom/ skills/
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
