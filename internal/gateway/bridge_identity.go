@@ -2,9 +2,11 @@ package gateway
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/google/uuid"
 
+	"github.com/nextlevelbuilder/goclaw/internal/config"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
 	"github.com/nextlevelbuilder/goclaw/internal/tools"
 )
@@ -35,6 +37,13 @@ type ResolvedIdentity struct {
 	ChannelType string
 	SenderID    string
 
+	// DelegationID / DelegationInputs are the upstream delegation artifact
+	// context. The claude path sets them only after the new-format signature
+	// covering them verified; they are injected only together and only with an
+	// agent/user identity.
+	DelegationID     string
+	DelegationInputs string
+
 	TenantVerified bool
 	SenderVerified bool
 }
@@ -57,6 +66,14 @@ type ResolvedIdentity struct {
 //   - localKey/sessionKey are injected when non-empty (routing, not security).
 func injectBridgeIdentity(ctx context.Context, id ResolvedIdentity, agentStore store.AgentStore) context.Context {
 	hasIdentity := id.AgentID != uuid.Nil || id.UserID != ""
+
+	// Start from the default request budget so media tools (read_image/
+	// read_audio/read_video) pass the budget guard even when the agent row cannot
+	// be read. Overwritten below from the row. (Upstream bridgeContextMiddleware.)
+	if hasIdentity {
+		ctx = store.WithAgentContextWindow(ctx, config.DefaultContextWindow)
+		ctx = store.WithAgentMaxTokens(ctx, config.DefaultMaxTokens)
+	}
 
 	if id.AgentID != uuid.Nil {
 		ctx = store.WithAgentID(ctx, id.AgentID)
@@ -88,10 +105,27 @@ func injectBridgeIdentity(ctx context.Context, id ResolvedIdentity, agentStore s
 				// native agent loop. Mirrors WithMemoryBackend above; defaults to
 				// "both" so non-configured agents keep every subsystem active.
 				ctx = store.WithMemoryMode(ctx, ag.ParseMemoryMode())
+				// Propagate the agent's per-agent tool policy so the MCP bridge
+				// enforces the same policy-filtered allowlist the normal agent
+				// loop uses (bridge_server.go bridgeToolAllowed) instead of
+				// exposing the legacy BridgeToolNames set unconditionally.
+				ctx = tools.WithToolAgentPolicy(ctx, ag.ParseToolsConfig())
 				groups := ag.ParseShellDenyGroups()
 				if groups != nil {
 					ctx = store.WithShellDenyGroups(ctx, groups)
 				}
+				// Overwrite the default budget with the agent's own settings.
+				// Unset (0) columns keep the defaults the agent loop uses.
+				if ag.ContextWindow > 0 {
+					ctx = store.WithAgentContextWindow(ctx, ag.ContextWindow)
+				}
+				if ag.MaxTokens > 0 {
+					ctx = store.WithAgentMaxTokens(ctx, ag.MaxTokens)
+				}
+			} else if err != nil {
+				slog.Warn("mcp_bridge: agent lookup failed, using default request budget",
+					"agent_id", id.AgentID, "err", err,
+					"context_window", config.DefaultContextWindow, "max_tokens", config.DefaultMaxTokens)
 			}
 		}
 	}
@@ -134,6 +168,12 @@ func injectBridgeIdentity(ctx context.Context, id ResolvedIdentity, agentStore s
 	// path injection.
 	if id.Workspace != "" && hasIdentity {
 		ctx = tools.WithToolWorkspace(ctx, id.Workspace)
+	}
+	// Delegation artifact context (upstream): both halves, and only with an
+	// agent/user identity.
+	if id.DelegationID != "" && id.DelegationInputs != "" && hasIdentity {
+		ctx = tools.WithDelegationID(ctx, id.DelegationID)
+		ctx = tools.WithDelegationArtifactInputs(ctx, id.DelegationInputs)
 	}
 	// Routing context (localKey, sessionKey) is injected unconditionally like
 	// channel/chatID. These are used for message routing (forum topics), not

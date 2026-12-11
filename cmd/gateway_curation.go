@@ -105,6 +105,8 @@ type curationSweeper struct {
 	sessions   curationSessionResetter
 	provReg    curationProviderResolver
 	stopCh     chan struct{}
+	ctx        context.Context // parent of every sweep; cancelled by Stop so an in-flight run aborts
+	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 	lastFire   time.Time // last time the cadence fired (zero = never)
 	tzWarnOnce sync.Once // warn at most once on an invalid timezone (poll runs every minute)
@@ -121,7 +123,10 @@ func newCurationSweeper(
 	sess curationSessionResetter,
 	provReg curationProviderResolver,
 ) *curationSweeper {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &curationSweeper{
+		ctx:      ctx,
+		cancel:   cancel,
 		cfg:      cfg,
 		pending:  pending,
 		sched:    sched,
@@ -161,6 +166,10 @@ func (s *curationSweeper) Stop() {
 	default:
 		close(s.stopCh)
 	}
+	// Abort an in-flight curation run: without this, wg.Wait() would block the
+	// whole shutdown for up to curationRunTimeout (5 min). An aborted run never
+	// trims (see curateGroup), so pending messages stay for the next gateway start.
+	s.cancel()
 	s.wg.Wait()
 	slog.Info("group curation sweep stopped")
 }
@@ -224,7 +233,7 @@ func (s *curationSweeper) loop() {
 							slog.Error("group curation: sweep panic recovered", "panic", r)
 						}
 					}()
-					s.sweep(context.Background())
+					s.sweep(s.ctx)
 				}()
 			}
 		}
@@ -302,6 +311,10 @@ func (s *curationSweeper) sweep(ctx context.Context) {
 	minPending := gc.EffectiveMinPending()
 	curated := 0
 	for _, g := range groups {
+		if ctx.Err() != nil {
+			slog.Info("group curation: sweep stopped between groups (shutdown)", "groups_curated", curated)
+			return
+		}
 		if g.ChannelName != curationChannelName {
 			continue
 		}
@@ -445,6 +458,10 @@ func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyK
 	select {
 	case outcome = <-outCh:
 	case <-runCtx.Done():
+		if ctx.Err() != nil {
+			slog.Info("group curation: run aborted by shutdown, not trimming", "history_key", historyKey)
+			return
+		}
 		slog.Warn("group curation: run timed out, not trimming",
 			"history_key", historyKey, "timeout", curationRunTimeout)
 		return
@@ -456,7 +473,12 @@ func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyK
 		return
 	}
 
-	// [9] Trim pending to the most recent KeepRecent ONLY after a successful run.
+	// [9] Trim pending to the most recent KeepRecent ONLY after a successful run
+	// that was not aborted by shutdown (the result may have raced the stop signal).
+	if ctx.Err() != nil {
+		slog.Info("group curation: shutdown during result handling, not trimming", "history_key", historyKey)
+		return
+	}
 	s.trimAfterSuccess(ctx, channelName, historyKey, gc.EffectiveKeepRecent())
 }
 

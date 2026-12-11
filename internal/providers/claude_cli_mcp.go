@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/nextlevelbuilder/goclaw/internal/config"
@@ -146,13 +147,18 @@ type BridgeContext struct {
 	TenantID  string
 	LocalKey  string
 	// SenderID is the individual sender (distinct from the group-scoped UserID).
-	// Emitted as X-Sender-ID and folded into the HMAC as a trailing extra so it
-	// cannot be forged.
+	// Emitted as X-Sender-ID and covered by the bridge signature (see
+	// SignBridgeFields) so it cannot be forged.
 	SenderID string
 	// ChannelType is the platform discriminator (e.g. "lineworks"), distinct
-	// from Channel (the instance name). Emitted as X-Channel-Type and folded
-	// into the HMAC alongside SenderID.
+	// from Channel (the instance name). Emitted as X-Channel-Type and covered
+	// by the bridge signature alongside SenderID.
 	ChannelType string
+	// DelegationID / DelegationInputs carry the delegation artifact context
+	// (upstream). Emitted as X-Delegation-ID / X-Delegation-Inputs and covered
+	// by the bridge signature; they must be set together.
+	DelegationID     string
+	DelegationInputs string
 }
 
 // WriteMCPConfig writes a per-session MCP config file with agent context headers.
@@ -160,10 +166,17 @@ type BridgeContext struct {
 // outside the agent's workDir so tokens are not exposed.
 // Skips write if content is unchanged. Returns the file path.
 func (d *MCPConfigData) WriteMCPConfig(ctx context.Context, sessionKey string, bc BridgeContext) string {
-	return d.writeMCPConfigInternal(ctx, sessionKey, bc.AgentID, bc.UserID, bc.Channel, bc.ChatID, bc.PeerKind, bc.Workspace, bc.TenantID, bc.LocalKey, bc.SenderID, bc.ChannelType)
+	return d.writeMCPConfigInternal(ctx, sessionKey, bc)
 }
 
-func (d *MCPConfigData) writeMCPConfigInternal(ctx context.Context, sessionKey, agentID, userID, channel, chatID, peerKind, workspace, tenantID, localKey, senderID, channelType string) string {
+func (d *MCPConfigData) writeMCPConfigInternal(ctx context.Context, sessionKey string, bc BridgeContext) string {
+	agentID, userID, channel, chatID := bc.AgentID, bc.UserID, bc.Channel, bc.ChatID
+	peerKind, workspace, tenantID, localKey := bc.PeerKind, bc.Workspace, bc.TenantID, bc.LocalKey
+	senderID, channelType := bc.SenderID, bc.ChannelType
+	delegationID, delegationInputs := bc.DelegationID, bc.DelegationInputs
+	// No AgentMCPLookup clause: per-agent DB external servers are NOT injected into
+	// the CLI config (docs/26 §11 i-3b) — they reach the CLI only through the
+	// goclaw-bridge entry, which enforces grant recheck + per-user credentials.
 	if d == nil || (len(d.Servers) == 0 && d.GatewayAddr == "") {
 		return ""
 	}
@@ -222,14 +235,34 @@ func (d *MCPConfigData) writeMCPConfigInternal(ctx context.Context, sessionKey, 
 		if sessionKey != "" {
 			headers["X-Session-Key"] = EncodeBridgeHeaderValue(sessionKey)
 		}
-		// HMAC signature over all context fields to prevent header forgery.
-		// channelType + senderID are appended as the 3rd/4th TRAILING extras
-		// after localKey, sessionKey — ALWAYS (even when empty) so
-		// VerifyBridgeContext can gate senderVerified on the full tier. Configs
-		// predating these extras match the [localKey, sessionKey] fallback tier
-		// (flag-day-free). Reordering would break in-flight verification.
+		// Delegation values are encoded like every other context header (a path may
+		// contain non-ASCII); the signature below covers the RAW values. A value
+		// with CR/LF/NUL is not emitted but is still signed, so the bridge rejects
+		// the request (fail closed) instead of running without the context.
+		if delegationID != "" && !strings.ContainsAny(delegationID, "\r\n\x00") {
+			headers["X-Delegation-ID"] = EncodeBridgeHeaderValue(delegationID)
+		}
+		if delegationInputs != "" && !strings.ContainsAny(delegationInputs, "\r\n\x00") {
+			headers["X-Delegation-Inputs"] = EncodeBridgeHeaderValue(delegationInputs)
+		}
+		// HMAC signature over ALL context fields in ONE fixed order (see
+		// SignBridgeFields) to prevent header forgery.
 		if d.GatewayToken != "" && (agentID != "" || userID != "") {
-			headers["X-Bridge-Sig"] = SignBridgeContext(d.GatewayToken, agentID, userID, channel, chatID, peerKind, workspace, tenantID, localKey, sessionKey, channelType, senderID)
+			headers["X-Bridge-Sig"] = SignBridgeFields(d.GatewayToken, BridgeSigFields{
+				AgentID:          agentID,
+				UserID:           userID,
+				Channel:          channel,
+				ChatID:           chatID,
+				PeerKind:         peerKind,
+				Workspace:        workspace,
+				TenantID:         tenantID,
+				LocalKey:         localKey,
+				SessionKey:       sessionKey,
+				ChannelType:      channelType,
+				SenderID:         senderID,
+				DelegationID:     delegationID,
+				DelegationInputs: delegationInputs,
+			})
 		}
 
 		bridgeEntry := map[string]any{
@@ -344,23 +377,26 @@ func SignBridgeContext(key, agentID, userID, channel, chatID, peerKind, workspac
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// VerifyBridgeContext checks the HMAC signature against the expected bridge context.
+// VerifyBridgeContext checks the HMAC signature against the PRE-UPGRADE (legacy)
+// bridge signature formats. New code uses VerifyBridgeFields, which tries the
+// new single-order format first and falls back to this function.
 // Returns (ok, tenantVerified, senderVerified):
 //   - ok: the signature matches some (possibly backward-compat) tier.
 //   - tenantVerified: the tenantID field was HMAC-covered (false on pre-tenantID tiers).
-//   - senderVerified: the channelType+senderID extras (positions 2,3) were HMAC-covered.
-//     True ONLY at the full tier. Callers must NOT trust X-Channel-Type / X-Sender-ID
-//     when false (forge resistance: an attacker with an old-format sig who injects a
-//     sender header lands on a fallback tier → senderVerified=false).
+//   - senderVerified: ALWAYS false. The legacy 4-extras tier has the same shape as
+//     the old upstream delegation signature, so it cannot unambiguously cover
+//     channelType/senderID; callers must NOT trust X-Channel-Type / X-Sender-ID
+//     from a legacy tier.
 //
 // Falls back to older formats for sessions whose MCP config predates a field.
 func VerifyBridgeContext(key, agentID, userID, channel, chatID, peerKind, workspace, tenantID, sig string, extra ...string) (bool, bool, bool) {
-	// L1 — full extras (localKey|sessionKey|channelType|senderID). The ONLY tier
-	// covering the sender extras, so the ONLY tier returning senderVerified=true,
-	// and only when those extras are actually present (len>=4).
+	// L1 — full extras (localKey|sessionKey|channelType|senderID). Accepted for
+	// in-flight sessions, but the sender is NOT verified: this shape is
+	// indistinguishable from the old upstream delegation signature
+	// (localKey|sessionKey|delegationID|delegationInputs).
 	expected := SignBridgeContext(key, agentID, userID, channel, chatID, peerKind, workspace, tenantID, extra...)
 	if hmac.Equal([]byte(expected), []byte(sig)) {
-		return true, true, len(extra) >= 4
+		return true, true, false
 	}
 	// L2 — localKey+sessionKey only (config predates channelType/senderID, or the
 	// J-rollout transition window). tenantID still covered; sender extras are not.
@@ -386,4 +422,74 @@ func VerifyBridgeContext(key, agentID, userID, channel, chatID, peerKind, worksp
 		return true, false, false
 	}
 	return false, false, false
+}
+
+// BridgeSigFields is every field the bridge signature covers.
+type BridgeSigFields struct {
+	AgentID, UserID, Channel, ChatID, PeerKind, Workspace, TenantID string
+	LocalKey, SessionKey                                            string
+	ChannelType, SenderID                                           string
+	DelegationID, DelegationInputs                                  string
+}
+
+// BridgeVerdict is the outcome of VerifyBridgeFields.
+type BridgeVerdict struct {
+	OK             bool
+	TenantVerified bool
+	SenderVerified bool
+}
+
+// bridgeSigV2Tag is the format/version marker prefixed to the signed payload
+// (domain separation): a new-format payload can never equal an old-format one.
+// It starts with a NUL byte, which cannot occur in an HTTP header value, so no
+// old-format payload (which starts with the agent-id header) can begin with it.
+const bridgeSigV2Tag = "\x00goclaw-bridge-sig-v2"
+
+// SignBridgeFields signs ALL bridge context fields in ONE fixed order
+// (design D5): base 7 fields (agent, user, channel, chat, peerKind, workspace,
+// tenant) → localKey, sessionKey → channelType, senderID → delegationID,
+// delegationInputs. Missing values are empty placeholders, so every position is
+// always present. Each field is length-prefixed, so a "|" inside a value cannot
+// shift a boundary into a neighbouring field.
+func SignBridgeFields(key string, f BridgeSigFields) string {
+	mac := hmac.New(sha256.New, []byte(key))
+	var payload strings.Builder
+	payload.WriteString(bridgeSigV2Tag)
+	for _, v := range []string{
+		f.AgentID, f.UserID, f.Channel, f.ChatID, f.PeerKind, f.Workspace, f.TenantID,
+		f.LocalKey, f.SessionKey,
+		f.ChannelType, f.SenderID,
+		f.DelegationID, f.DelegationInputs,
+	} {
+		payload.WriteString("|" + strconv.Itoa(len(v)) + ":" + v)
+	}
+	mac.Write([]byte(payload.String()))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyBridgeFields verifies a bridge signature against the request's fields.
+//
+//   - Delegation headers present (either one): both are required, and ONLY the
+//     new format is accepted — no fallback tier. Sender/channelType are NOT marked
+//     verified on a delegation request (fail closed; delegation calls run
+//     artifact tools, not per-user credential tools).
+//   - No delegation: the new format verifies everything (tenant + sender).
+//     Otherwise the pre-upgrade formats are accepted as before (older sessions
+//     whose MCP config predates this format) but the sender is NEVER verified:
+//     an old-format signature does not unambiguously cover channelType/senderID
+//     (an old upstream delegation signature has the same shape as the old sender
+//     signature), so X-Channel-Type / X-Sender-ID must not be trusted.
+func VerifyBridgeFields(key string, f BridgeSigFields, sig string) BridgeVerdict {
+	hasDelegationID, hasDelegationInputs := f.DelegationID != "", f.DelegationInputs != ""
+	if hasDelegationID != hasDelegationInputs {
+		return BridgeVerdict{}
+	}
+	if hmac.Equal([]byte(SignBridgeFields(key, f)), []byte(sig)) {
+		return BridgeVerdict{OK: true, TenantVerified: true, SenderVerified: !hasDelegationID}
+	}
+	if hasDelegationID {
+		return BridgeVerdict{}
+	}
+	ok, tenantVerified, _ := VerifyBridgeContext(key, f.AgentID, f.UserID, f.Channel, f.ChatID, f.PeerKind, f.Workspace, f.TenantID, sig, f.LocalKey, f.SessionKey, f.ChannelType, f.SenderID)
+	return BridgeVerdict{OK: ok, TenantVerified: tenantVerified}
 }

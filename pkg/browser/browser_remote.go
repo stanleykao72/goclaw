@@ -2,7 +2,10 @@ package browser
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,18 +14,20 @@ import (
 	"time"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/cdp"
 	"github.com/go-rod/rod/lib/proto"
 )
 
 // reconnectLocked re-establishes the CDP connection to a remote Chrome.
 // Must be called with m.mu held. Only works when remoteURL is set.
+// Not supported on Lightpanda (each page is its own connection).
 func (m *Manager) reconnectLocked() error {
+	if m.backend == BackendLightpanda {
+		return fmt.Errorf("reconnect not supported on lightpanda backend")
+	}
 	m.closeTenantContextsLocked()
 	m.browser = nil
-	m.pages = make(map[string]*rod.Page)
-	m.console = make(map[string][]ConsoleMessage)
-	m.pageTenants = make(map[string]string)
-	m.pageLastUsed = make(map[string]time.Time)
+	m.resetPageMapsLocked()
 	m.refs = NewRefStore()
 
 	controlURL, err := resolveRemoteCDP(m.remoteURL)
@@ -30,7 +35,10 @@ func (m *Manager) reconnectLocked() error {
 		return err
 	}
 
-	b := rod.New().ControlURL(controlURL)
+	b, err := newRemoteBrowser(context.Background(), controlURL)
+	if err != nil {
+		return err
+	}
 	if err := b.Connect(); err != nil {
 		return err
 	}
@@ -38,12 +46,50 @@ func (m *Manager) reconnectLocked() error {
 	return nil
 }
 
+// mostRecentPageLocked returns the page most recently accessed (via pageLastUsed).
+// Returns nil if no pages are open. Must be called with mu held.
+func (m *Manager) mostRecentPageLocked() *rod.Page {
+	var newestID string
+	var newestTime time.Time
+	for tid, lu := range m.pageLastUsed {
+		if newestID == "" || lu.After(newestTime) {
+			newestID = tid
+			newestTime = lu
+		}
+	}
+	if newestID == "" {
+		// Fallback: any page in the map (no last-used recorded).
+		for _, p := range m.pages {
+			return p
+		}
+		return nil
+	}
+	return m.pages[newestID]
+}
+
 // getPage looks up a page by targetID. If targetID is empty, returns the first available page.
 // Must be called with m.mu held. If the connection is dead and remoteURL is set,
-// it attempts one automatic reconnect.
+// it attempts one automatic reconnect (chrome only — lightpanda pages can't be
+// reconnected because each page IS a connection).
 func (m *Manager) getPage(targetID string) (*rod.Page, error) {
-	if m.browser == nil {
+	if !m.isRunningLocked() {
 		return nil, fmt.Errorf("browser not running")
+	}
+
+	// Lightpanda: local map is authoritative (no /json/list upstream). No
+	// auto-reconnect — a dead WS means the browser is gone server-side.
+	if m.backend == BackendLightpanda {
+		if targetID != "" {
+			if p, ok := m.pages[targetID]; ok {
+				return p, nil
+			}
+			return nil, fmt.Errorf("tab not found: %s", targetID)
+		}
+		// No targetID: most-recently-used page from the local map.
+		if p := m.mostRecentPageLocked(); p != nil {
+			return p, nil
+		}
+		return nil, fmt.Errorf("no tabs open")
 	}
 
 	// If targetID specified, look in cache first
@@ -226,10 +272,52 @@ func waitStable(page *rod.Page) {
 // cdpHTTPClient is used for /json/version queries with a reasonable timeout.
 var cdpHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
+// RedactRemoteURL returns only the origin. Hosted CDP endpoints can embed
+// credentials anywhere in the user info, path, query or fragment.
+func RedactRemoteURL(remoteURL string) string {
+	if remoteURL == "" {
+		return ""
+	}
+	parsed, err := url.Parse(remoteURL)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "<invalid remote URL>"
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
+func newRemoteBrowser(ctx context.Context, controlURL string) (*rod.Browser, error) {
+	var key [16]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return nil, fmt.Errorf("generate WebSocket key: %w", err)
+	}
+	headers := http.Header{
+		"Sec-WebSocket-Key": {base64.StdEncoding.EncodeToString(key[:])},
+	}
+	client, err := cdp.StartWithURL(ctx, controlURL, headers)
+	if err != nil {
+		var handshakeErr *cdp.BadHandshakeError
+		if errors.As(err, &handshakeErr) {
+			// The response body may echo a credential-bearing request URL.
+			return nil, errors.New("CDP WebSocket upgrade rejected")
+		}
+		return nil, err
+	}
+	return rod.New().Client(client), nil
+}
+
+func isDirectCDPEndpoint(endpoint *url.URL) bool {
+	return (endpoint.Scheme == "ws" || endpoint.Scheme == "wss") &&
+		(endpoint.ForceQuery || endpoint.RawQuery != "" || (endpoint.Path != "" && endpoint.Path != "/"))
+}
+
 func resolveRemoteCDP(remoteURL string) (string, error) {
 	parsed, err := url.Parse(remoteURL)
 	if err != nil {
-		return "", fmt.Errorf("parse remote URL: %w", err)
+		return "", errors.New("invalid remote CDP URL")
+	}
+	// A path or query selects an already-resolved browser endpoint.
+	if isDirectCDPEndpoint(parsed) {
+		return remoteURL, nil
 	}
 
 	host := parsed.Hostname()
@@ -271,7 +359,7 @@ func resolveRemoteCDP(remoteURL string) (string, error) {
 	// Chrome returns ws://127.0.0.1/... but we need ws://<container-IP>:<port>/...
 	wsURL, err := url.Parse(ver.WebSocketDebuggerURL)
 	if err != nil {
-		return "", fmt.Errorf("parse webSocketDebuggerUrl: %w", err)
+		return "", errors.New("invalid webSocketDebuggerUrl in /json/version response")
 	}
 	wsURL.Host = net.JoinHostPort(ip, port)
 	return wsURL.String(), nil

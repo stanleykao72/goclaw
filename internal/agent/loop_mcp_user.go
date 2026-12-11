@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 
 	mcpbridge "github.com/nextlevelbuilder/goclaw/internal/mcp"
+	"github.com/nextlevelbuilder/goclaw/internal/store"
 	"github.com/nextlevelbuilder/goclaw/internal/tools"
 )
 
@@ -60,9 +62,12 @@ func resolveActorUserID(userID, senderID, peerKind, channelType string) string {
 }
 
 // getUserMCPTools returns per-user MCP tools for servers requiring user credentials.
-// Tools are cached per-user in mcpUserTools sync.Map and registered in the shared
-// tool registry so ExecuteWithContext can resolve them. On first call for a user,
-// connections are established via pool.AcquireUser() and BridgeTools created.
+// Tools are cached per-user in mcpUserTools sync.Map and their NAMES added to the "mcp"
+// tool group; the tool objects are deliberately NOT registered in the shared registry
+// (cross-user identity leak — see inline note below). The returned slice is passed to
+// buildFilteredTools so the defs surface to the LLM; execution resolves per-actor via
+// executeToolForActor → mcpUserTools. On first call for a user, connections are
+// established via pool.AcquireUser() and BridgeTools created.
 func (l *Loop) getUserMCPTools(ctx context.Context, userID string) []tools.Tool {
 	if len(l.mcpUserCredSrvs) == 0 || l.mcpPool == nil || l.mcpStore == nil || userID == "" {
 		if userID == "" && len(l.mcpUserCredSrvs) > 0 {
@@ -93,19 +98,49 @@ func (l *Loop) getUserMCPTools(ctx context.Context, userID string) []tools.Tool 
 	for _, info := range l.mcpUserCredSrvs {
 		srv := info.Server
 
-		// Check if user has credentials for this server
-		uc, err := l.mcpStore.GetUserCredentials(ctx, srv.ID, userID)
-		if err != nil || uc == nil || (uc.APIKey == "" && len(uc.Headers) == 0 && len(uc.Env) == 0) {
+		// OAuth-active servers authenticate ONLY via the user's OAuth token. Static
+		// per-user credentials (api_key/headers/env) are deliberately NOT consulted for
+		// them — otherwise a user who set static creds but never authorized OAuth could
+		// call tools, bypassing OAuth entirely.
+		oauthActive := false
+		if len(srv.Settings) > 0 {
+			var settingsObj struct {
+				OAuth struct {
+					AuthType string `json:"auth_type"`
+				} `json:"oauth"`
+			}
+			_ = json.Unmarshal(srv.Settings, &settingsObj)
+			oauthActive = settingsObj.OAuth.AuthType == "oauth"
+		}
+
+		// Static per-user credentials — only for NON-OAuth servers.
+		var uc *store.MCPUserCredentials
+		hasStaticCreds := false
+		if !oauthActive {
+			if c, e := l.mcpStore.GetUserCredentials(ctx, srv.ID, userID); e == nil && c != nil &&
+				(c.APIKey != "" || len(c.Headers) > 0 || len(c.Env) > 0) {
+				uc = c
+				hasStaticCreds = true
+			}
+		}
+		hasOAuthCreds := oauthActive && l.mcpOAuthTokenProvider != nil
+
+		if !hasStaticCreds && !hasOAuthCreds {
 			continue
 		}
 
 		// Resolve the per-user BridgeTools via the shared helper (docs/26
-		// §11 §2.6, §11.S step 8). The cred merge, AcquireUser, release-before-
-		// build, 401-purge self-heal and grant filtering live in
-		// mcpbridge.BuildUserCredServerTools so the native loop and the bridge
-		// force-route path share ONE definition and cannot drift.
+		// §11 §2.6, §11.S step 8). The cred merge, OAuth token injection (skip
+		// when no token), AcquireUser, release-before-build, 401 self-heal
+		// (static cred purge / OAuth cache eviction) and grant filtering live in
+		// mcpbridge.BuildUserCredServerToolsOAuth so the native loop and the
+		// bridge force-route path share ONE definition and cannot drift.
+		var oauthProvider mcpbridge.OAuthTokenProvider
+		if hasOAuthCreds {
+			oauthProvider = l.mcpOAuthTokenProvider
+		}
 		userTools = append(userTools,
-			mcpbridge.BuildUserCredServerTools(ctx, l.mcpStore, l.mcpPool, l.mcpGrantChecker, l.tenantID, info, userID, uc)...)
+			mcpbridge.BuildUserCredServerToolsOAuth(ctx, l.mcpStore, l.mcpPool, l.mcpGrantChecker, l.tenantID, info, userID, uc, oauthProvider)...)
 	}
 
 	if len(userTools) > 0 {

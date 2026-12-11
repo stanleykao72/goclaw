@@ -9,6 +9,7 @@ import (
 
 	"github.com/nextlevelbuilder/goclaw/internal/channels"
 	"github.com/nextlevelbuilder/goclaw/internal/channels/zalo/personal/protocol"
+	"github.com/nextlevelbuilder/goclaw/internal/systemmessages"
 )
 
 const pairingDebounce = 60 * time.Second
@@ -31,6 +32,13 @@ func (c *Channel) checkDMPolicy(ctx context.Context, senderID, chatID string) bo
 // checkGroupPolicy enforces group access policy (allowlist/pairing).
 // Returns false if the group is blocked by policy; does NOT check @mention gating.
 func (c *Channel) checkGroupPolicy(ctx context.Context, senderID, groupID string) bool {
+	// The setup wizard's contact picker stores selected groups in allow_from
+	// next to selected friends. Under the allowlist policy a listed group is
+	// therefore allowed for every member, not only for members who are listed
+	// one by one.
+	if c.config.GroupPolicy == "allowlist" && c.HasAllowList() && c.IsAllowed(groupID) {
+		return true
+	}
 	result := c.CheckGroupPolicy(ctx, senderID, groupID, c.config.GroupPolicy)
 	switch result {
 	case channels.PolicyAllow:
@@ -62,10 +70,11 @@ func (c *Channel) sendPairingReply(ctx context.Context, senderID, chatID string)
 		return
 	}
 
-	replyText := fmt.Sprintf(
-		"GoClaw: access not configured.\n\nYour Zalo user id: %s\n\nPairing code: %s\n\nAsk the bot owner to approve with:\n  goclaw pairing approve %s",
-		senderID, code, code,
-	)
+	replyText := c.SystemMessage("", systemmessages.KeyPairingAccountRequired, systemmessages.Vars{
+		"platform":  "Zalo",
+		"sender_id": senderID,
+		"code":      code,
+	})
 
 	threadType := protocol.ThreadTypeUser
 	if strings.HasPrefix(senderID, "group:") {

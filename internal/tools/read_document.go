@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
+	"github.com/nextlevelbuilder/goclaw/internal/tracing"
 	usagecaps "github.com/nextlevelbuilder/goclaw/internal/usage/caps"
 )
 
@@ -49,6 +52,9 @@ func MediaDocRefsFromCtx(ctx context.Context) []providers.MediaRef {
 // documentMaxBytes is the max file size for document analysis (20MB).
 const documentMaxBytes = 20 * 1024 * 1024
 
+// documentLocalPathParam forwards the resolved local file path so the budget estimator can measure the real file.
+const documentLocalPathParam = "_local_path"
+
 // documentProviderPriority is the order in which providers are tried for document analysis.
 // Gemini has best native PDF support (50MB, 258 tokens/page). claude-cli is
 // included so installations with only Claude CLI configured can still analyze
@@ -58,7 +64,7 @@ var documentProviderPriority = []string{"gemini", "anthropic", "claude-cli", "op
 // documentModelDefaults maps provider names to preferred document-capable models.
 // Empty string lets the provider pick its own default model.
 var documentModelDefaults = map[string]string{
-	"gemini":     "gemini-2.5-flash",
+	"gemini":     providers.GeminiDefaultModel,
 	"openrouter": "google/gemini-2.5-flash",
 	"claude-cli": "",
 	"dashscope":  "qwen-vl-max",
@@ -123,6 +129,9 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args map[string]any) *Re
 	}
 	mediaID, _ := args["media_id"].(string)
 	docPathArg, _ := args["path"].(string)
+	if strings.TrimSpace(mediaID) != "" && strings.TrimSpace(docPathArg) != "" {
+		return ErrorResult("Specify either media_id or path, not both.")
+	}
 
 	// Resolve document file path from MediaRefs in context.
 	docPath, docMime, err := t.resolveDocumentFile(ctx, mediaID, docPathArg)
@@ -130,19 +139,24 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args map[string]any) *Re
 		return ErrorResult(err.Error())
 	}
 
-	slog.Info("read_document: resolved file", "path", docPath, "mime", docMime, "media_id", mediaID)
+	displayPath := logicalDocumentDisplayPath(ctx, docPath, docPathArg)
+	slog.Info("read_document: resolved file", "path", displayPath, "mime", docMime, "media_id", mediaID)
 
 	if isArchiveDocumentPath(docPath) {
 		return NewResult(fmt.Sprintf(
 			"Archive file available at %s. read_document does not analyze archive containers directly. Use exec to inspect or extract it, for example: unzip -l %q or unzip -q %q -d <output-dir>, then use list_files/read_file on extracted files.",
-			docPath, docPath, docPath,
+			displayPath, displayPath, displayPath,
 		))
 	}
 
 	// Read document file.
 	data, err := os.ReadFile(docPath)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("Failed to read document file: %v", err))
+		slog.Warn("read_document: file read failed",
+			"path", displayPath,
+			"error", tracing.RedactText(ctx, err.Error()),
+		)
+		return ErrorResult(fmt.Sprintf("Failed to read document file %s.", displayPath))
 	}
 	slog.Info("read_document: file loaded", "size_bytes", len(data))
 	if len(data) > documentMaxBytes {
@@ -169,7 +183,11 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args map[string]any) *Re
 		// handing it to a subprocess. A rejection routes to vision rather than
 		// erroring, preserving today's behavior for MediaRef-derived paths.
 		if safePath, verr := t.validateExecPath(ctx, docPath); verr != nil {
-			slog.Warn("security.read_document_local_path_rejected", "path", docPath, "reason", verr.Error())
+			slog.Warn(
+				"security.read_document_local_path_rejected",
+				"path", displayPath,
+				"reason", tracing.RedactText(ctx, verr.Error()),
+			)
 		} else if text, err := t.localParser.Extract(ctx, safePath, docMime); err == nil {
 			slog.Info("read_document: local extraction hit", "mime", docMime, "bytes", len(text))
 			return NewResult(text) // no Provider/Model/Usage => no LLM spend
@@ -189,6 +207,7 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args map[string]any) *Re
 		chain[i].Params["prompt"] = prompt
 		chain[i].Params["data"] = data
 		chain[i].Params["mime"] = docMime
+		chain[i].Params[documentLocalPathParam] = docPath
 	}
 
 	chainResult, err := ExecuteWithChain(ctx, chain, t.registry, t.callProvider)
@@ -201,6 +220,35 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args map[string]any) *Re
 	result.Provider = chainResult.Provider
 	result.Model = chainResult.Model
 	return result
+}
+
+// logicalDocumentDisplayPath returns only model-safe paths. Resolved host
+// paths remain runtime-only even when tracing redaction is not configured.
+func logicalDocumentDisplayPath(ctx context.Context, resolvedPath, requestedPath string) string {
+	requested := path.Clean(strings.ReplaceAll(strings.TrimSpace(requestedPath), "\\", "/"))
+	if requestedPath != "" && requested != "." && requested != ".." &&
+		!strings.HasPrefix(requested, "../") && !path.IsAbs(requested) {
+		return requested
+	}
+
+	if inputRoot := DelegationArtifactInputsFromCtx(ctx); inputRoot != "" {
+		if relative, ok := artifactRelativeToRoot(inputRoot, resolvedPath); ok &&
+			relative != "." {
+			return path.Join("inputs", relative)
+		}
+	}
+	if workspace := ToolWorkspaceFromCtx(ctx); workspace != "" {
+		if relative, ok := artifactRelativeToRoot(workspace, resolvedPath); ok &&
+			relative != "." {
+			return relative
+		}
+	}
+
+	name := filepath.Base(resolvedPath)
+	if name == "." || name == string(filepath.Separator) || name == "" {
+		return "document"
+	}
+	return name
 }
 
 // validateExecPath confirms a resolved document path is workspace-confined
@@ -216,6 +264,9 @@ func (t *ReadDocumentTool) validateExecPath(ctx context.Context, path string) (s
 	}
 	if err := checkDeniedPath(resolved, workspace, nil); err != nil {
 		return "", err
+	}
+	if err := ValidateRegularFileForRead(resolved); err != nil {
+		return "", fmt.Errorf("document path is not a safe regular file: %w", err)
 	}
 	return resolved, nil
 }

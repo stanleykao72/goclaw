@@ -76,7 +76,7 @@ func (h *ProvidersHandler) handleListProviderModels(w http.ResponseWriter, r *ht
 	// Ollama: use native /api/tags for richer metadata (parameter size, quantization, family).
 	// ProviderOllama has no API key; ProviderOllamaCloud requires one but both use the same endpoint.
 	if p.ProviderType == store.ProviderOllama || p.ProviderType == store.ProviderOllamaCloud {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(loadProviderRequestTimeoutSec(r.Context(), h.sysConfigStore))*time.Second)
 		defer cancel()
 		apiBase := h.resolveAPIBase(p)
 		if apiBase == "" {
@@ -97,22 +97,28 @@ func (h *ProvidersHandler) handleListProviderModels(w http.ResponseWriter, r *ht
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(loadProviderRequestTimeoutSec(r.Context(), h.sysConfigStore))*time.Second)
 	defer cancel()
 
 	var models []ModelInfo
 
 	switch p.ProviderType {
-	case "anthropic_native":
+	case store.ProviderAnthropicNative:
 		models, err = fetchAnthropicModels(ctx, p.APIKey, h.resolveAPIBase(p))
-	case "gemini_native":
+	case store.ProviderGeminiNative:
 		models, err = fetchGeminiModels(ctx, p.APIKey)
-	case "bailian":
+	case store.ProviderBailian:
 		models = bailianModels()
-	case "dashscope":
+	case store.ProviderDashScope:
 		models = dashScopeModels()
-	case "minimax_native":
+	case store.ProviderMiniMax:
 		models = minimaxModels()
+	case store.ProviderZai, store.ProviderZaiCoding:
+		models = zaiModels()
+	case store.ProviderAIMLAPI:
+		models = aimlapiModels()
+	case store.ProviderRequesty:
+		models, err = fetchRequestyModels(ctx, openAIModelsAPIBase(p.ProviderType, h.resolveAPIBase(p)), p.APIKey)
 	default:
 		// All other types use OpenAI-compatible /models endpoint
 		apiBase := openAIModelsAPIBase(p.ProviderType, h.resolveAPIBase(p))
@@ -126,7 +132,22 @@ func (h *ProvidersHandler) handleListProviderModels(w http.ResponseWriter, r *ht
 		return
 	}
 
+	// Retire stale MiniMax text suggestions only for catalogs whose MiniMax
+	// entries are managed here. Provider-owned catalogs such as Bailian may
+	// intentionally expose older models and must remain unchanged.
+	if p.ProviderType == store.ProviderMiniMax || p.ProviderType == store.ProviderOpenRouter {
+		models = currentMiniMaxTextModels(models)
+	}
 	respond(withReasoningCapabilities(models))
+}
+
+func aimlapiModels() []ModelInfo {
+	models := providers.AIMLAPIChatModels()
+	result := make([]ModelInfo, 0, len(models))
+	for _, model := range models {
+		result = append(result, ModelInfo{ID: model, Name: model})
+	}
+	return result
 }
 
 func openAIModelsAPIBase(providerType, apiBase string) string {
@@ -135,6 +156,12 @@ func openAIModelsAPIBase(providerType, apiBase string) string {
 		return base
 	}
 	switch providerType {
+	case store.ProviderAtlasCloud:
+		return store.AtlasCloudDefaultAPIBase
+	case store.ProviderAPIRoute:
+		return store.APIRouteDefaultAPIBase
+	case store.ProviderRequesty:
+		return store.RequestyDefaultAPIBase
 	case store.ProviderKimiCoding:
 		return store.KimiCodingDefaultAPIBase
 	default:
@@ -170,7 +197,9 @@ func withReasoningCapabilities(models []ModelInfo) []ModelInfo {
 	result := make([]ModelInfo, 0, len(models))
 	for _, model := range models {
 		next := model
-		next.Reasoning = providers.LookupReasoningCapability(model.ID)
+		if next.Reasoning == nil {
+			next.Reasoning = providers.LookupReasoningCapability(model.ID)
+		}
 		result = append(result, next)
 	}
 	return result

@@ -89,7 +89,36 @@ func credsPresent(uc *store.MCPUserCredentials) bool {
 //
 // Returns nil (with refCount balanced) on acquire failure.
 func BuildUserCredServerTools(ctx context.Context, st store.MCPServerStore, pool *Pool, gc GrantChecker, tenantID uuid.UUID, info store.MCPAccessInfo, userID string, uc *store.MCPUserCredentials) []tools.Tool {
+	return BuildUserCredServerToolsOAuth(ctx, st, pool, gc, tenantID, info, userID, uc, nil)
+}
+
+// oauthCacheInvalidator is implemented by token providers that keep an
+// in-memory token cache; a 401 evicts the rejected token so the next turn
+// reloads from the store.
+type oauthCacheInvalidator interface {
+	InvalidateCache(serverID uuid.UUID, userID string)
+}
+
+// BuildUserCredServerToolsOAuth is BuildUserCredServerTools with upstream's
+// OAuth handling (design D6), shared by the native loop and the bridge:
+//
+//   - oauth != nil and the server's settings declare auth_type=oauth: the
+//     user's OAuth token is the ONLY source of Authorization. The server-level
+//     api_key is NOT injected and static per-user credentials are NOT merged
+//     (uc is ignored). With no valid token the server is skipped (nil), so no
+//     tool is exposed with a shared credential.
+//   - on a 401 from the pool: static user credentials are purged (uc != nil);
+//     for OAuth servers the in-memory token cache is evicted instead.
+//
+// uc may be nil only for OAuth servers.
+func BuildUserCredServerToolsOAuth(ctx context.Context, st store.MCPServerStore, pool *Pool, gc GrantChecker, tenantID uuid.UUID, info store.MCPAccessInfo, userID string, uc *store.MCPUserCredentials, oauth OAuthTokenProvider) []tools.Tool {
 	srv := info.Server
+	hasOAuthCreds := oauth != nil && IsOAuthActive(srv.Settings)
+	if hasOAuthCreds {
+		uc = nil // static per-user creds are never consulted for OAuth servers
+	} else if uc == nil {
+		return nil
+	}
 
 	// Resolve connection params: server defaults merged with user overrides.
 	args := ParseJSONBytesToStringSlice(srv.Args)
@@ -102,23 +131,53 @@ func BuildUserCredServerTools(ctx context.Context, st store.MCPServerStore, pool
 		headers = make(map[string]string)
 	}
 
-	// Inject server-level API key into headers if present.
-	if srv.APIKey != "" && headers["Authorization"] == "" {
+	// Inject server-level API key into headers — ONLY for non-OAuth servers: for
+	// an OAuth server falling back to the shared key would let an unauthorized
+	// user call tools with the common credential (isolation leak).
+	if !hasOAuthCreds && srv.APIKey != "" && headers["Authorization"] == "" {
 		headers["Authorization"] = "Bearer " + srv.APIKey
 	}
 
 	// Merge user credentials (user overrides server defaults).
-	if uc.APIKey != "" {
-		headers["Authorization"] = "Bearer " + uc.APIKey
+	if uc != nil {
+		if uc.APIKey != "" {
+			headers["Authorization"] = "Bearer " + uc.APIKey
+		}
+		maps.Copy(headers, uc.Headers)
+		maps.Copy(env, uc.Env)
 	}
-	maps.Copy(headers, uc.Headers)
-	maps.Copy(env, uc.Env)
+
+	// OAuth token is the ONLY Authorization source for OAuth servers; none
+	// available (not authorized yet / refresh failed) means skip, never fall
+	// back to a shared credential.
+	if hasOAuthCreds {
+		token, tokErr := oauth.GetValidToken(ctx, srv.ID, tenantID, userID)
+		if tokErr != nil || token == "" {
+			if tokErr != nil {
+				slog.Warn("mcp.oauth_token_unavailable", "server", srv.Name, "user", userID, "tenant", tenantID, "error", tokErr)
+			} else {
+				slog.Debug("mcp.oauth_token_empty", "server", srv.Name, "user", userID, "tenant", tenantID)
+			}
+			return nil
+		}
+		headers["Authorization"] = "Bearer " + token
+		slog.Debug("mcp.oauth_token_injected", "server", srv.Name, "user", userID, "tenant", tenantID)
+	}
 
 	// Acquire user-keyed pool connection.
 	entry, err := pool.AcquireUser(ctx, tenantID, srv.Name, userID,
 		srv.Transport, srv.Command, args, env, srv.URL, headers, srv.TimeoutSec)
 	if err != nil {
-		if isUnauthorizedErr(err) {
+		if isUnauthorizedErr(err) && hasOAuthCreds {
+			// The injected Bearer token was rejected: evict the cached token so
+			// the next turn reloads from the store (picks up an out-of-band
+			// refresh) instead of replaying the same rejected token.
+			if inv, ok := oauth.(oauthCacheInvalidator); ok {
+				inv.InvalidateCache(srv.ID, userID)
+				slog.Warn("mcp.oauth_token_cache_purged", "server", srv.Name, "user", userID, "tenant", tenantID, "reason", "unauthorized_401")
+			}
+		}
+		if isUnauthorizedErr(err) && uc != nil {
 			// Bitrix-specific OAuth diagnostics — only meaningful for a Bitrix24
 			// cred row. Gated so a non-bitrix actor (e.g. lineworks/odoo-prod)
 			// does not emit a misleading all-false BITRIX_* line. The purge below
@@ -275,10 +334,21 @@ func ResolveExternalBridgeTools(ctx context.Context, st store.MCPServerStore, po
 			continue
 		}
 
+		// OAuth-active servers authenticate ONLY with the user's OAuth token, and
+		// the bridge has no token source (design D6, fail closed): skip them
+		// before any credential lookup or connection so neither the shared
+		// server-level key nor static per-user creds can stand in for OAuth.
+		if IsOAuthActive(srv.Settings) {
+			slog.Debug("mcp.bridge.oauth_server_skipped", "server", srv.Name, "actor", actorID)
+			continue
+		}
+
 		uc, _ := st.GetUserCredentials(ctx, srv.ID, actorID)
 		hasUserCreds := credsPresent(uc)
 
-		if requireUserCreds(srv.Settings) && !hasUserCreds {
+		// Upstream promoted the flag to a top-level column (migration 092); the
+		// settings key is kept for rows written before that.
+		if (srv.RequireUserCredentials || requireUserCreds(srv.Settings)) && !hasUserCreds {
 			// Per-user server with no creds for this actor: skip (matches
 			// native getUserMCPTools / resolveServerCredentials skip).
 			continue

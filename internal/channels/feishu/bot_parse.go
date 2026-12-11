@@ -31,16 +31,18 @@ func (c *Channel) parseMessageEvent(event *MessageEvent) *messageContext {
 	mentionedBot := false
 	for _, m := range msg.Mentions {
 		mi := mentionInfo{
-			Key:    m.Key,
-			OpenID: m.ID.OpenID,
-			Name:   m.Name,
+			Key:       m.Key,
+			OpenID:    m.ID.OpenID,
+			UserID:    m.ID.UserID,
+			UnionID:   m.ID.UnionID,
+			Name:      m.Name,
+			TenantKey: m.TenantKey,
 		}
 		mentions = append(mentions, mi)
 
-		// Check if bot is mentioned.
-		// If botOpenID is known, match exactly; otherwise treat any mention as bot mention
-		// (fallback when probeBotInfo fails — better to process than silently drop).
-		if c.botOpenID == "" || mi.OpenID == c.botOpenID {
+		// Check if this bot is mentioned. Unknown bot identity must fail closed
+		// so multi-agent groups do not all respond to another bot's mention.
+		if c.botOpenID != "" && mi.OpenID == c.botOpenID {
 			mentionedBot = true
 		}
 	}
@@ -236,19 +238,39 @@ func extractPostImageKeys(rawContent string) []string {
 }
 
 // resolveMentions replaces mention placeholders (@_user_1, @_user_2, etc.) in content.
-// Bot mention is stripped entirely; other user mentions become @Name.
+// Bot mention is stripped entirely (both token and @Name) to ensure slash commands work
+// in group chats. Others are resolved to @Name.
 func resolveMentions(text string, mentions []mentionInfo, botOpenID string) string {
 	for _, m := range mentions {
 		if m.Key == "" {
 			continue
 		}
-		if botOpenID != "" && m.OpenID == botOpenID {
-			// Strip bot mention
+		isBot := botOpenID != "" && m.OpenID == botOpenID
+
+		if isBot {
+			// Aggressively strip bot mention in all forms (token and resolved name)
+			// to ensure slash commands like "/reset" have no leading markers.
 			text = strings.ReplaceAll(text, m.Key, "")
+			if m.Name != "" {
+				text = strings.ReplaceAll(text, "@"+m.Name, "")
+			}
 		} else if m.Name != "" {
-			// Replace with @Name
+			// Resolve Peer mentions to @Name
 			text = strings.ReplaceAll(text, m.Key, "@"+m.Name)
 		}
 	}
+	// Aggressive trim: ensure slash commands ("/reset") are detected at the very start.
 	return strings.TrimSpace(text)
+}
+
+func formatMentionInfos(mentions []mentionInfo) []string {
+	if len(mentions) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(mentions))
+	for _, m := range mentions {
+		out = append(out, fmt.Sprintf("key=%s open_id=%s user_id=%s union_id=%s name=%s tenant=%s",
+			m.Key, m.OpenID, m.UserID, m.UnionID, m.Name, m.TenantKey))
+	}
+	return out
 }
