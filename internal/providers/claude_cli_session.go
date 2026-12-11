@@ -525,6 +525,10 @@ func resetOneCLISession(baseWorkDir, sessionKey string) error {
 // sessionKey+suffix, so the next call is cold and replays the loop history. The
 // fallback provider calls it when a turn is stopped mid-way by the usage cap.
 func (p *ClaudeCLIProvider) ResetCapFallbackSession(sessionKey, suffix string) error {
+	// Same lock the CLI calls take: a call still running on this cliKey would
+	// rewrite the .jsonl when it ends and make the session warm again.
+	unlock := p.lockSession(sessionKey + suffix)
+	defer unlock()
 	return resetOneCLISession(p.baseWorkDir, sessionKey+suffix)
 }
 
