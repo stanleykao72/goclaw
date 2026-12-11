@@ -16,14 +16,17 @@ import (
 var errTestCap = errors.New("test usage cap exceeded")
 
 type optsRecorder struct {
-	name string
-	err  error
-	keys []string
+	name     string
+	err      error
+	keys     []string
+	suffixes []string
 }
 
 func (p *optsRecorder) Chat(_ context.Context, req ChatRequest) (*ChatResponse, error) {
 	k, _ := req.Options[OptSessionKey].(string)
 	p.keys = append(p.keys, k)
+	sfx, _ := req.Options[OptCLISessionSuffix].(string)
+	p.suffixes = append(p.suffixes, sfx)
 	if p.err != nil {
 		return nil, p.err
 	}
@@ -60,9 +63,14 @@ func TestCapFallbackToClaudeCLIUsesMonthlySession(t *testing.T) {
 	p, primary, cli := capfbProvider(errTestCap, "claude-cli", dec)
 	chatKey(t, p, "agent:a:lw:group:C1")
 	chatKey(t, p, "agent:a:lw:group:C1")
-	want := "agent:a:lw:group:C1:capfb-2026-12"
-	if len(cli.keys) != 2 || cli.keys[0] != want || cli.keys[1] != want {
-		t.Fatalf("claude-cli session keys = %v, want [%s %s] (same session across turns)", cli.keys, want, want)
+	// G5: OptSessionKey stays the original (tool layer / bridge see it); only
+	// the CLI session suffix carries the monthly marker.
+	const key, want = "agent:a:lw:group:C1", ":capfb-2026-12"
+	if len(cli.keys) != 2 || cli.keys[0] != key || cli.keys[1] != key {
+		t.Fatalf("OptSessionKey = %v, want the unchanged key twice", cli.keys)
+	}
+	if len(cli.suffixes) != 2 || cli.suffixes[0] != want || cli.suffixes[1] != want {
+		t.Fatalf("CLI session suffixes = %v, want [%s %s] (same session across turns)", cli.suffixes, want, want)
 	}
 	_ = primary
 }
@@ -72,16 +80,19 @@ func TestCapFallbackSessionChangesAcrossMonths(t *testing.T) {
 	chatKey(t, p, "k")
 	p.now = func() time.Time { return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC) }
 	chatKey(t, p, "k")
-	if len(cli.keys) != 2 || cli.keys[0] != "k:capfb-2026-12" || cli.keys[1] != "k:capfb-2027-01" {
-		t.Fatalf("keys = %v, want a new session in the new month", cli.keys)
+	if len(cli.suffixes) != 2 || cli.suffixes[0] != ":capfb-2026-12" || cli.suffixes[1] != ":capfb-2027-01" {
+		t.Fatalf("suffixes = %v, want a new session in the new month", cli.suffixes)
+	}
+	if cli.keys[0] != "k" || cli.keys[1] != "k" {
+		t.Fatalf("OptSessionKey = %v, want unchanged", cli.keys)
 	}
 }
 
 func TestNonBudgetFallbackKeepsSessionKey(t *testing.T) {
 	p, _, cli := capfbProvider(&HTTPError{Status: 429, Body: "rate limited"}, "claude-cli", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	chatKey(t, p, "k")
-	if len(cli.keys) != 1 || cli.keys[0] != "k" {
-		t.Fatalf("keys = %v, want unchanged key for a non-budget fallback", cli.keys)
+	if len(cli.keys) != 1 || cli.keys[0] != "k" || cli.suffixes[0] != "" {
+		t.Fatalf("keys = %v suffixes = %v, want unchanged key and no suffix for a non-budget fallback", cli.keys, cli.suffixes)
 	}
 }
 
@@ -97,7 +108,7 @@ func TestBudgetFallbackToOtherUncappedCandidateKeepsSessionKey(t *testing.T) {
 		[]FallbackCandidate{{ProviderName: "other-provider", Model: "sonnet", Provider: other}}, 0, false)
 	p.SetBudgetRefusal("finance-agent", func(err error) bool { return errors.Is(err, errTestCap) })
 	chatKey(t, p, "k")
-	if len(other.keys) != 1 || other.keys[0] != "k" {
+	if len(other.keys) != 1 || other.keys[0] != "k" || other.suffixes[0] != "" {
 		t.Fatalf("keys = %v, want unchanged key for a non claude-cli candidate", other.keys)
 	}
 }

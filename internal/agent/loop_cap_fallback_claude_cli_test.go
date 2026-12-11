@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -400,5 +401,25 @@ func TestCapFallbackAfterResetIsColdWithoutOldContext(t *testing.T) {
 	}
 	if got := argv[len(argv)-1]; strings.Contains(got, "OLD-PRE-RESET") || got != "fresh question" {
 		t.Fatalf("prompt after reset = %q, want only the fresh question", got)
+	}
+}
+
+// G5: the ":capfb-YYYY-MM" marker selects the CLI's own session (UUID, work
+// dir, mcp-config dir) only. The signed X-Session-Key the bridge hands to the
+// tool layer (sandbox key, rate limit, subagent origin) stays the loop's key.
+func TestCapFallbackSuffixDoesNotLeakIntoBridgeSessionKey(t *testing.T) {
+	cli := newFakeCLI(t)
+	l, fb := fallbackLoop(t, cli, &cappedProvider{})
+	runFallbackTurn(t, l, fb, lwTurn{sender: "lineworks:U1"}, []providers.Message{
+		{Role: "system", Content: "s"}, {Role: "user", Content: "q"},
+	})
+	const key = "agent:finance-agent:lineworks-hub:group:C1"
+	if got := cli.bridgeHeaders(t, 0)["X-Session-Key"]; got != key {
+		t.Fatalf("X-Session-Key = %q, want the loop's key %q", got, key)
+	}
+	argv := cli.argv(t, 0)
+	sid := argv[slices.Index(argv, "--session-id")+1]
+	if sid != uuid.NewSHA1(uuid.NameSpaceDNS, []byte(key+":capfb-"+time.Now().UTC().Format("2006-01"))).String() {
+		t.Fatalf("CLI session id %s is not derived from key+capfb suffix", sid)
 	}
 }
