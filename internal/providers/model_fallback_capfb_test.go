@@ -84,10 +84,24 @@ func TestNonBudgetFallbackKeepsSessionKey(t *testing.T) {
 	}
 }
 
-func TestBudgetFallbackToOtherCandidateKeepsSessionKey(t *testing.T) {
-	p, _, other := capfbProvider(errTestCap, "other-provider", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+// Before G2 this test pinned "after a cap refusal ANY next candidate is tried,
+// with the session key unchanged". Now a candidate that is itself subject to
+// usage caps is skipped (see model_fallback_uncapped_test.go); a cap-exempt
+// non-claude-cli candidate is still reached with the key unchanged.
+func TestBudgetFallbackToOtherUncappedCandidateKeepsSessionKey(t *testing.T) {
+	primary := &optsRecorder{name: "anthropic-api", err: errTestCap}
+	other := &uncappedRecorder{optsRecorder: &optsRecorder{name: "other-provider"}}
+	p := NewModelFallbackProvider(
+		FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary},
+		[]FallbackCandidate{{ProviderName: "other-provider", Model: "sonnet", Provider: other}}, 0, false)
+	p.SetBudgetRefusal("finance-agent", func(err error) bool { return errors.Is(err, errTestCap) })
 	chatKey(t, p, "k")
 	if len(other.keys) != 1 || other.keys[0] != "k" {
 		t.Fatalf("keys = %v, want unchanged key for a non claude-cli candidate", other.keys)
 	}
 }
+
+// uncappedRecorder is a candidate exempt from usage caps (like claude-cli).
+type uncappedRecorder struct{ *optsRecorder }
+
+func (uncappedRecorder) BypassesUsageCaps() bool { return true }
