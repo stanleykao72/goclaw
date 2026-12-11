@@ -59,8 +59,10 @@ func TestBridgeToolAllowed_AgentPolicyDerivesSurface(t *testing.T) {
 	if !bridgeToolAllowed(reg, pe, ctx, "use_skill") {
 		t.Error("use_skill allowed by agent policy — bridge must expose it")
 	}
-	if !bridgeToolAllowed(reg, pe, ctx, "datetime") {
-		t.Error("datetime allowed by agent policy — bridge must expose it")
+	// Fork deviation from upstream: the pre-upgrade surface is an upper bound, so
+	// a policy-allowed tool outside bridgeSurfaceCap stays hidden.
+	if bridgeToolAllowed(reg, pe, ctx, "datetime") {
+		t.Error("datetime is outside the pre-upgrade surface cap — policy must not widen it")
 	}
 	if bridgeToolAllowed(reg, pe, ctx, "read_file") {
 		t.Error("read_file NOT in the agent allow list — bridge must reject it")

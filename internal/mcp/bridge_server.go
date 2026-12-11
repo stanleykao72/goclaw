@@ -68,6 +68,25 @@ var BridgeToolNames = map[string]bool{
 	"delegate": true,
 }
 
+// bridgeSurfaceCap is the fixed builtin-tool surface the bridge exposed before
+// the upstream v3.15 merge. It is an UPPER bound: bridgeToolAllowed requires
+// membership here AND the agent policy AND the memory mode, so a default
+// full-profile agent does not suddenly see workstation_exec, psql, git,
+// delegate and the other tools upstream's policy-derived surface would add.
+// Deliberately differs from BridgeToolNames (the no-policy fallback, which keeps
+// upstream's contract: delegate in, use_skill out). Deviation from upstream and
+// from design D7's wording; recorded in the fix-round summary.
+var bridgeSurfaceCap = map[string]bool{
+	"read_file": true, "write_file": true, "list_files": true, "edit": true, "exec": true,
+	"web_search": true, "web_fetch": true,
+	"memory_search": true, "memory_get": true, "notebook_recall": true,
+	"remember_shared": true, "remember_agent": true, "skill_search": true, "use_skill": true,
+	"read_image": true, "create_image": true, "tts": true,
+	"browser": true, "cron": true, "message": true,
+	"sessions_list": true, "session_status": true, "sessions_history": true, "sessions_send": true,
+	"team_tasks": true,
+}
+
 // Memory-tool families gated by the per-agent memory mode. The VAULT family is
 // hidden from a notebook-mode agent and the NOTEBOOK family from a vault-mode
 // agent, so the LLM never sees (and therefore never probes) a tool that would
@@ -156,6 +175,11 @@ func bridgeRegisteredToolNames(reg *tools.Registry) []string {
 //     and the memory mode allow it, at list time and at call time alike.
 func bridgeToolAllowed(reg *tools.Registry, policyEngine *tools.PolicyEngine, ctx context.Context, name string) bool {
 	if bridgeExcludedTools[name] {
+		return false
+	}
+	// Upper bound (controller ruling): an upgrade must not widen the builtin
+	// surface a claude-cli agent had before it. Policy can only narrow this set.
+	if !bridgeSurfaceCap[name] {
 		return false
 	}
 	if !memoryModeAllows(ctx, name) {
