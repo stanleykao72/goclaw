@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golang-migrate/migrate/v4"
+	"github.com/golang-migrate/migrate/v4/source"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
 )
 
@@ -257,17 +257,38 @@ func TestScanSource(t *testing.T) {
 	}
 }
 
+// openSource opens dir with golang-migrate's file source driver, which fails
+// on a duplicate version (no database involved).
+func openSource(dir string) error {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	drv, err := source.Open("file://" + abs)
+	if err != nil {
+		return err
+	}
+	return drv.Close()
+}
+
+// Positive control: the check really detects a duplicate version.
+func TestOpenSource_DetectsDuplicateVersion(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"000001_a.up.sql", "000001_b.up.sql"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("select 1;"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := openSource(dir); err == nil {
+		t.Fatal("two files with version 1 must fail to open")
+	}
+}
+
 func TestShippedSources(t *testing.T) {
 	mainDir, customDir := "../../migrations", "../../migrations_custom"
 	for name, dir := range map[string]string{"main": mainDir, "custom": customDir} {
-		// golang-migrate's file source rejects duplicate versions at open time.
-		abs, _ := filepath.Abs(dir)
-		m, err := migrate.New("file://"+abs, "postgres://invalid-host-not-dialed")
-		if err == nil {
-			m.Close()
-		}
-		if err != nil && strings.Contains(err.Error(), "duplicate") {
-			t.Errorf("%s source has duplicate versions: %v", name, err)
+		if err := openSource(dir); err != nil {
+			t.Errorf("%s source does not load cleanly (duplicate version?): %v", name, err)
 		}
 	}
 	mi, err := ScanSource(mainDir)
