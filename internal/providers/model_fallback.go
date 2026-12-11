@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -411,6 +412,12 @@ func (p *ModelFallbackProvider) runOrdered(
 			slog.Warn("model_fallback.cap_exempt_candidate_failed", "tenant", p.tenantID, "agent", p.agentKey,
 				"month", p.now0().UTC().Format("2006-01"), "provider", entry.ProviderName, "model", entry.Model,
 				"sticky", skipPrimary, "error", err.Error())
+		}
+		if errors.Is(err, ErrCLIMessageTooLarge) {
+			// The user's message is the problem, not the candidate: no cooldown
+			// (it would skip this candidate for every other conversation of the
+			// agent) and no further candidate can take a message this size.
+			return nil, err
 		}
 		classification := ClassifyHTTPError(p.classifier, err)
 		attempts = append(attempts, FailoverAttempt{
