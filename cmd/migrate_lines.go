@@ -107,6 +107,10 @@ func printLineVersions(w io.Writer, dsn string) error {
 // (fork-only) the custom line. Failures are reported, not fatal, like upstream.
 func onboardRunMigrations(dsn string) {
 	fmt.Print("  Running migrations... ")
+	if err := guardMainUp(dsn); err != nil {
+		fmt.Printf("REFUSED: %v\n", err)
+		return
+	}
 	m, err := newMigrator(dsn)
 	if err != nil {
 		fmt.Printf("FAILED: %v\n", err)

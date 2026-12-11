@@ -168,15 +168,18 @@ func TestPG_IncompleteCutoverRefusedAndNothingChanges(t *testing.T) {
 	if ok, _ := CustomObjectsExist(db); !ok {
 		t.Fatal("custom objects must be untouched")
 	}
-	// After force 80 on the upstream line the upgrade proceeds and bootstraps the custom line.
+	// After force 80 on the upstream line the guard no longer refuses. This
+	// scratch database already holds the upstream 081+ objects, so the
+	// verdict is checked instead of re-running those migrations on it.
 	if err := ForceLine(d, LineMain, 80); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpLines(d); err != nil {
-		t.Fatalf("upgrade after force 80: %v", err)
+	if err := GuardMainUp(d); err != nil {
+		t.Fatalf("guard still refuses after force 80: %v", err)
 	}
-	if c := mustState(t, db, LineCustom); c.Version != 3 || c.Dirty {
-		t.Fatalf("custom = %+v", c)
+	_, v, err := d.Check()
+	if err != nil || v.Refuse || !v.MigrateMain {
+		t.Fatalf("after force 80 want a non-refusing verdict that migrates main: %+v err=%v", v, err)
 	}
 }
 

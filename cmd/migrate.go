@@ -118,11 +118,11 @@ func migrateUpCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if line == upgrade.LineMain {
-				// Refuse an incomplete two-line cutover before touching the database.
-				if err := guardMainUp(dsn); err != nil {
-					return err
-				}
+			// Refuse an incomplete two-line cutover before touching the database,
+			// on either line: running the custom line first would record it and
+			// the upstream migrations 081-083 would then be skipped for good.
+			if err := guardMainUp(dsn); err != nil {
+				return err
 			}
 			m, err := newLineMigrator(line, dsn)
 			if err != nil {

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -114,12 +115,14 @@ func TestPGCmd_MigrateUpRefusesIncompleteCutover(t *testing.T) {
 		t.Fatalf("refusal must not touch the version table: %+v", s)
 	}
 
-	// After force 80 (upstream line only) the same command proceeds.
+	// After force 80 (upstream line only) the guard no longer refuses. This
+	// scratch database already holds the upstream objects, so the guard is
+	// checked directly instead of re-running migrations 081+ on it.
 	if err := runMigrate(t, "force", "80"); err != nil {
 		t.Fatal(err)
 	}
-	if err := runMigrate(t, "up"); err != nil {
-		t.Fatalf("migrate up after force 80: %v", err)
+	if err := guardMainUp(dsn); err != nil {
+		t.Fatalf("guard still refuses after force 80: %v", err)
 	}
 	if s := lineState(t, db, upgrade.LineCustom); s.Recorded {
 		t.Fatalf("upstream-line up must not touch the custom line: %+v", s)
@@ -168,9 +171,9 @@ func TestPGCmd_PrintLineVersionsShowsBothLinesAndSources(t *testing.T) {
 	}
 	out := buf.String()
 	for _, want := range []string{
-		"main: version: 80, dirty: false",
+		fmt.Sprintf("main: version: %d, dirty: false", upgrade.RequiredSchemaVersion),
 		"custom: version: 3, dirty: false",
-		"main: source: ", "(highest 80)",
+		"main: source: ", fmt.Sprintf("(highest %d)", upgrade.RequiredSchemaVersion),
 		"custom: source: ", "(highest 3)",
 		"migrations_custom",
 	} {
