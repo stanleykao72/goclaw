@@ -58,10 +58,10 @@ func TestFilterGrokEnv_ConfiguredExtrasAreAdded(t *testing.T) {
 
 // Fix round C3: the isolation flags are wired but off by default.
 func TestGrokCLIExtraArgs_DefaultEmptyAndConfigured(t *testing.T) {
-	if got := NewGrokCLIProvider("grok").extraArgs(); len(got) != 0 {
-		t.Fatalf("default command line must be unchanged, extra args = %v", got)
+	if got := NewGrokCLIProvider("grok").extraArgs(); len(got) != 1 || got[0] != "--no-subagents" {
+		t.Fatalf("default extra args must be only --no-subagents, got %v", got)
 	}
-	p := NewGrokCLIProvider("grok",
+	p := NewGrokCLIProvider("grok", WithGrokCLIAllowSubagents(true),
 		WithGrokCLIDisallowedTools("a,b"), WithGrokCLIToolsAllow("x"), WithGrokCLISandbox("strict"))
 	want := []string{"--disallowed-tools", "a,b", "--tools", "x", "--sandbox", "strict"}
 	got := p.extraArgs()
@@ -72,5 +72,24 @@ func TestGrokCLIExtraArgs_DefaultEmptyAndConfigured(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("extra args = %v, want %v", got, want)
 		}
+	}
+}
+
+// Fix round C2: --no-subagents is on by default (subagents inherit the
+// permission mode) and can be switched off by configuration.
+func TestGrokCLIExtraArgs_NoSubagentsDefaultOnAndConfigurable(t *testing.T) {
+	has := func(args []string, s string) bool {
+		for _, a := range args {
+			if a == s {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(NewGrokCLIProvider("grok").extraArgs(), "--no-subagents") {
+		t.Fatal("--no-subagents must be passed by default")
+	}
+	if has(NewGrokCLIProvider("grok", WithGrokCLIAllowSubagents(true)).extraArgs(), "--no-subagents") {
+		t.Fatal("--no-subagents must be dropped when subagents are allowed by configuration")
 	}
 }

@@ -531,7 +531,8 @@ func registerGrokCLIFromConfig(registry *providers.Registry, cfg *config.Config)
 		providers.WithGrokCLIEnvAllow(cfg.Providers.GrokCLI.EnvAllow),
 		providers.WithGrokCLIDisallowedTools(cfg.Providers.GrokCLI.DisallowedTools),
 		providers.WithGrokCLIToolsAllow(cfg.Providers.GrokCLI.ToolsAllow),
-		providers.WithGrokCLISandbox(cfg.Providers.GrokCLI.Sandbox))
+		providers.WithGrokCLISandbox(cfg.Providers.GrokCLI.Sandbox),
+		providers.WithGrokCLIAllowSubagents(cfg.Providers.GrokCLI.AllowSubagents))
 	registry.Register(providers.NewGrokCLIProvider(cliPath, opts...))
 	slog.Info("registered provider", "name", "grok-cli")
 }

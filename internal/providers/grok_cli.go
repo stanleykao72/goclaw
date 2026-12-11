@@ -24,6 +24,7 @@ type GrokCLIProvider struct {
 	disallowed   string     // --disallowed-tools value (comma-separated; default: not passed)
 	toolsAllow   string     // --tools value (comma-separated allow-list; default: not passed)
 	sandbox      string     // --sandbox profile (default: not passed)
+	allowSub     bool       // true = do not pass --no-subagents (default false: subagents disabled)
 	mu           sync.Mutex // protects workdir creation
 	sessionMu    sync.Map   // key: string, value: *sync.Mutex — per-session lock
 }
@@ -101,10 +102,21 @@ func WithGrokCLISandbox(profile string) GrokCLIOption {
 	return func(p *GrokCLIProvider) { p.sandbox = profile }
 }
 
-// extraArgs returns the optional isolation flags configured on the provider.
-// All empty by default, so existing deployments see an unchanged command line.
+// WithGrokCLIAllowSubagents lets grok spawn subagents. By default
+// --no-subagents is passed: subagents inherit the permission mode, so they widen
+// what a single prompt can do.
+func WithGrokCLIAllowSubagents(allow bool) GrokCLIOption {
+	return func(p *GrokCLIProvider) { p.allowSub = allow }
+}
+
+// extraArgs returns the isolation flags configured on the provider:
+// --no-subagents unless allowed, plus the optional tool and sandbox flags, which
+// are empty by default.
 func (p *GrokCLIProvider) extraArgs() []string {
 	var args []string
+	if !p.allowSub {
+		args = append(args, "--no-subagents")
+	}
 	if p.disallowed != "" {
 		args = append(args, "--disallowed-tools", p.disallowed)
 	}

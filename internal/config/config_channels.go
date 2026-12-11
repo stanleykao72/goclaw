@@ -444,6 +444,8 @@ type GrokCLIConfig struct {
 	DisallowedTools string `json:"disallowed_tools,omitempty" yaml:"disallowed_tools,omitempty"`
 	ToolsAllow      string `json:"tools_allow,omitempty" yaml:"tools_allow,omitempty"`
 	Sandbox         string `json:"sandbox,omitempty" yaml:"sandbox,omitempty"`
+	// AllowSubagents lets grok spawn subagents. Default false: --no-subagents is passed.
+	AllowSubagents bool `json:"allow_subagents,omitempty" yaml:"allow_subagents,omitempty"`
 }
 
 // AgyCLIConfig configures the agy CLI provider (uses Gemini/Google auth, not API key).
