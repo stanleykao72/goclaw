@@ -163,3 +163,37 @@ func TestForwardMediaToOutboundSkipsDelegationArtifactRun(t *testing.T) {
 		t.Fatalf("unpublished delegation media forwarded: %#v", msg)
 	}
 }
+
+// Spec gateway-api-cost-controls (cap fallback to claude-cli), proof (c): the
+// builtin surface a claude-cli fallback gets through the bridge is never wider
+// than the native-path ceiling, and the switched agents' deny list holds on both.
+func TestBridgeSurfaceIsWithinNativeCeiling(t *testing.T) {
+	denied := []string{"mcp_credential_manager", "spawn", "delegate", "workstation_exec", "claude_remote",
+		"skill_manage", "publish_skill", "exec", "write_file", "edit", "browser"}
+	all := append([]string{"read_file", "web_search", "memory_search", "use_skill", "message", "cron", "datetime", "psql"}, denied...)
+	reg := bridgeTestRegistry(all...)
+	pe := tools.NewPolicyEngine(&config.ToolsConfig{})
+	policy := &config.ToolPolicySpec{Deny: denied}
+	ctx := tools.WithToolAgentPolicy(context.Background(), policy)
+
+	native := map[string]bool{}
+	for _, d := range pe.FilterTools(reg, "agent", "anthropic-api", policy, nil, false, false) {
+		if d.Function != nil {
+			native[d.Function.Name] = true
+		}
+	}
+	for _, name := range all {
+		bridge := bridgeToolAllowed(reg, pe, ctx, name)
+		if bridge && !native[name] {
+			t.Errorf("%s reachable through the bridge but outside the native ceiling", name)
+		}
+	}
+	for _, name := range denied {
+		if native[name] || bridgeToolAllowed(reg, pe, ctx, name) {
+			t.Errorf("denied tool %s is available (native=%v)", name, native[name])
+		}
+	}
+	if !bridgeToolAllowed(reg, pe, ctx, "read_file") {
+		t.Error("sanity: read_file should stay allowed on the bridge")
+	}
+}
