@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,7 +133,7 @@ func fallbackLoop(t *testing.T, cli *fakeCLI, primary *cappedProvider) (*Loop, *
 		providers.FallbackCandidate{ProviderName: "anthropic-api", Model: "claude-sonnet-5-5", Provider: primary},
 		[]providers.FallbackCandidate{{ProviderName: "claude-cli", Model: "sonnet", Provider: cliProv}},
 		0, true)
-	fb.SetBudgetRefusal("finance-agent", func(err error) bool {
+	fb.SetBudgetRefusal(testAgentKey(), func(err error) bool {
 		return errors.Is(err, caps.ErrCapExceeded) || errors.Is(err, caps.ErrPricingUnknown)
 	})
 	l := &Loop{id: "finance-agent", agentUUID: uuid.New(), provider: fb, model: "claude-sonnet-5-5"}
@@ -423,3 +424,9 @@ func TestCapFallbackSuffixDoesNotLeakIntoBridgeSessionKey(t *testing.T) {
 		t.Fatalf("CLI session id %s is not derived from key+capfb suffix", sid)
 	}
 }
+
+var testAgentSeq atomic.Int64
+
+// testAgentKey returns a unique agent key so the process-wide monthly sticky
+// degrade state of one test cannot leak into another.
+func testAgentKey() string { return fmt.Sprintf("finance-agent-%d", testAgentSeq.Add(1)) }

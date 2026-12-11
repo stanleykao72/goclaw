@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -61,7 +62,7 @@ func budgetAgent(t *testing.T, primary, cli *countingProvider, fallbackCfg strin
 	}
 	agent := &store.AgentData{
 		TenantID:      tenantID,
-		AgentKey:      "finance-agent",
+		AgentKey:      testAgentKey(),
 		Provider:      "anthropic-api",
 		Model:         "claude-sonnet-5-5",
 		ModelFallback: json.RawMessage(fallbackCfg),
@@ -148,23 +149,10 @@ func TestOtherUnknownErrorStillDoesNotFallBack(t *testing.T) {
 	}
 }
 
-// A cap refusal must not cool the primary down: the next request tries the
-// primary again (so the month rollover is picked up at once).
-func TestCapRefusalDoesNotCooldownPrimary(t *testing.T) {
-	primary := &countingProvider{name: "anthropic-api", model: "claude-sonnet-5-5"}
-	cli := &countingProvider{name: "claude-cli", model: "sonnet"}
-	p := budgetAgent(t, primary, cli, fallbackJSON)
-	tries := 0
-	hook := capRefusingHook(caps.ErrCapExceeded, &tries)
-	for i := 0; i < 4; i++ {
-		if _, err := chatWithHook(t, p, hook); err != nil {
-			t.Fatalf("call %d: %v", i, err)
-		}
-	}
-	if tries != 4 {
-		t.Fatalf("primary was offered to the cap hook %d times over 4 requests, want 4 (no cooldown)", tries)
-	}
-}
+// "A cap refusal does not cool the primary down" is now guarded where the
+// cooldown tracker is observable: providers.TestBudgetRefusalWritesNoCooldown.
+// Observing it here by repeated requests no longer works, because after the
+// first refusal the monthly sticky degrade (G4) skips the primary on purpose.
 
 // bgalert's verdict on cap errors must not change: they are not billing alerts.
 func TestCapRefusalIsNotAnAlertableError(t *testing.T) {
@@ -208,7 +196,7 @@ func TestCapRefusalThenFallbackFailureIsExplicit(t *testing.T) {
 	for _, p := range []providers.Provider{primary, cli, other} {
 		reg.RegisterForTenant(tenantID, p)
 	}
-	agent := &store.AgentData{TenantID: tenantID, AgentKey: "finance-agent", Provider: "anthropic-api",
+	agent := &store.AgentData{TenantID: tenantID, AgentKey: testAgentKey(), Provider: "anthropic-api",
 		Model: "claude-sonnet-5-5", ModelFallback: json.RawMessage(fallbackJSON)}
 	resolved, err := ResolveAgentProvider(reg, agent)
 	if err != nil {
@@ -247,3 +235,9 @@ func TestMissingFallbackCandidateLogsWarn(t *testing.T) {
 		t.Fatalf("no Warn naming agent and missing candidate; log:\n%s", buf.String())
 	}
 }
+
+var testAgentSeq atomic.Int64
+
+// testAgentKey returns a unique agent key so the process-wide monthly sticky
+// degrade state of one test cannot leak into another.
+func testAgentKey() string { return fmt.Sprintf("finance-agent-%d", testAgentSeq.Add(1)) }

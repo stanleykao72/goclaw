@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -180,5 +182,34 @@ func TestStickyLogsInfoOnceThenDebugPerSkip(t *testing.T) {
 	}
 	if infos != 1 || debugs != 2 {
 		t.Fatalf("Info activations = %d (want 1), Debug skips = %d (want 2); log:\n%s", infos, debugs, buf.String())
+	}
+}
+
+var testAgentSeq atomic.Int64
+
+// testAgentKey returns a unique agent key so the process-wide monthly sticky
+// degrade state of one test cannot leak into another.
+func testAgentKey() string { return fmt.Sprintf("finance-agent-%d", testAgentSeq.Add(1)) }
+
+// A budget refusal must not write a cooldown for the primary (it is not a
+// provider failure; the cap resets at the month boundary). Moved here from
+// providerresolve, where the tracker is not observable and repeated requests
+// no longer reach the primary once the sticky degrade is on.
+func TestBudgetRefusalWritesNoCooldown(t *testing.T) {
+	primary := &scriptedProvider{name: "api", errs: []error{errTestCap}}
+	cli := &scriptedProvider{name: "cli", errs: []error{nil}}
+	p := NewModelFallbackProvider(
+		FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary},
+		[]FallbackCandidate{{ProviderName: "claude-cli", Model: "sonnet", Provider: scriptedExempt{cli}}}, 0, true)
+	p.SetBudgetRefusal(testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
+	p.now = dec(5)
+	if _, err := p.Chat(context.Background(), smallReq()); err != nil {
+		t.Fatal(err)
+	}
+	if p.tracker == nil {
+		t.Fatal("cooldown tracker not enabled in this test")
+	}
+	if !p.tracker.IsAvailable(CooldownKey("anthropic-api", "m")) {
+		t.Fatal("primary is cooling down after a budget refusal; it must stay available")
 	}
 }

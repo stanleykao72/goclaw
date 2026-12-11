@@ -5,8 +5,49 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"sync"
 	"time"
 )
+
+// stickyDegrade remembers "agent|YYYY-MM" (UTC) pairs whose primary was refused
+// by the usage cap. For the rest of that month the primary is skipped and turns
+// go straight to the cap-exempt candidate, so API and CLI answers do not
+// interleave. In memory only: a restart clears it, and replicas stick
+// independently (controller ruling 2026-12-11, no TTL).
+var stickyDegrade sync.Map
+
+func (p *ModelFallbackProvider) stickyKey() string {
+	if p.agentKey == "" {
+		return ""
+	}
+	now := time.Now
+	if p.now != nil {
+		now = p.now
+	}
+	return p.agentKey + "|" + now().UTC().Format("2006-01")
+}
+
+func (p *ModelFallbackProvider) hasCapExemptFallback() bool {
+	for _, f := range p.fallbacks {
+		if f.Provider != nil && bypassesUsageCaps(f.Provider) {
+			return true
+		}
+	}
+	return false
+}
+
+// markSticky starts the monthly sticky degrade, only when something cap-exempt
+// can actually serve (otherwise skipping the primary would just fail requests
+// the primary could still answer).
+func (p *ModelFallbackProvider) markSticky() {
+	k := p.stickyKey()
+	if k == "" || !p.hasCapExemptFallback() {
+		return
+	}
+	if _, loaded := stickyDegrade.LoadOrStore(k, struct{}{}); !loaded {
+		slog.Info("model_fallback.budget_sticky", "agent", p.agentKey, "month", k[len(p.agentKey)+1:])
+	}
+}
 
 // FallbackCandidate is one runtime provider/model fallback option.
 type FallbackCandidate struct {
@@ -212,12 +253,23 @@ func (p *ModelFallbackProvider) runOrdered(
 	candidates := p.orderedCandidates(req.Model)
 	var attempts []FailoverAttempt
 	budgetRefused := false // an earlier candidate was refused by the usage cap
+	skipPrimary := false   // sticky degrade: the primary was refused earlier this month
+	if sk := p.stickyKey(); sk != "" && p.isBudgetRefusal != nil && !hasToolRoundInCurrentTurn(req.Messages) {
+		if _, ok := stickyDegrade.Load(sk); ok {
+			skipPrimary, budgetRefused = true, true
+		}
+	}
 	for i, entry := range candidates {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		if p.maxAttempts > 0 && i >= p.maxAttempts {
 			break
+		}
+		if skipPrimary && i == 0 {
+			slog.Debug("model_fallback.sticky_skip_primary", "agent", p.agentKey,
+				"provider", entry.ProviderName, "model", entry.Model)
+			continue
 		}
 		key := CooldownKey(entry.ProviderName, entry.Model)
 		if p.tracker != nil && !p.tracker.IsAvailable(key) && !p.tracker.ShouldProbe(key) {
@@ -270,6 +322,7 @@ func (p *ModelFallbackProvider) runOrdered(
 				Classification: FailoverClassification{Kind: "budget_refusal"},
 				Err:            err,
 			})
+			p.markSticky()
 			if hasToolRoundInCurrentTurn(req.Messages) {
 				// Tools already ran this turn. A cap-exempt candidate (claude-cli
 				// --resume sees only the last user message) could run the same
