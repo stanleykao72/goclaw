@@ -17,6 +17,14 @@ import (
 // independently (controller ruling 2026-12-11, no TTL).
 var stickyDegrade sync.Map
 
+// now0 is the provider's clock (test seam p.now, else time.Now).
+func (p *ModelFallbackProvider) now0() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
 func (p *ModelFallbackProvider) stickyKey() string {
 	if p.agentKey == "" {
 		return ""
@@ -354,6 +362,13 @@ func (p *ModelFallbackProvider) runOrdered(
 			}
 			budgetRefused = true
 			continue
+		}
+		if budgetRefused && bypassesUsageCaps(entry.Provider) {
+			// The usage cap is exhausted and the cap-exempt candidate that was
+			// meant to cover it failed too: make that combination visible.
+			slog.Warn("model_fallback.cap_exempt_candidate_failed", "tenant", p.tenantID, "agent", p.agentKey,
+				"month", p.now0().UTC().Format("2006-01"), "provider", entry.ProviderName, "model", entry.Model,
+				"sticky", skipPrimary, "error", err.Error())
 		}
 		classification := ClassifyHTTPError(p.classifier, err)
 		attempts = append(attempts, FailoverAttempt{
