@@ -261,6 +261,11 @@ func migrateGotoCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// goto can move either line forward, so it gets the same cutover guard
+			// as up. force is deliberately not guarded: it is the recovery step.
+			if err := guardMainUp(dsn); err != nil {
+				return err
+			}
 			m, err := newLineMigrator(line, dsn)
 			if err != nil {
 				return err

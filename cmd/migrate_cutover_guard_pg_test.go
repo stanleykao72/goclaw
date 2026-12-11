@@ -57,3 +57,24 @@ func TestPGCmd_OnboardRefusesIncompleteCutover(t *testing.T) {
 	onboardRunMigrations(dsn)
 	assertCutoverUntouched(t, db)
 }
+
+// Review round L1: `migrate goto` is a forward-migration path too; it needs the
+// same guard on both lines. (`force` stays unguarded: it is the runbook's
+// recovery step.)
+func TestPGCmd_GotoRefusesIncompleteCutover(t *testing.T) {
+	for _, args := range [][]string{
+		{"goto", "90"},
+		{"--line", "custom", "goto", "3"},
+	} {
+		t.Run(args[len(args)-2], func(t *testing.T) {
+			dsn, db := cmdScratchDB(t)
+			useDirs(t, dsn)
+			preSplitDB(t, db, dsn)
+
+			if err := runMigrate(t, args...); err == nil {
+				t.Fatalf("migrate %v must refuse while the cutover is incomplete", args)
+			}
+			assertCutoverUntouched(t, db)
+		})
+	}
+}
