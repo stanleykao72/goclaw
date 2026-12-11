@@ -436,6 +436,14 @@ type GrokCLIConfig struct {
 	Model       string `json:"model" yaml:"model"`                 // default model alias (default: "grok-4.5")
 	PermMode    string `json:"perm_mode" yaml:"perm_mode"`         // permission mode (default: "bypassPermissions")
 	BaseWorkDir string `json:"base_work_dir" yaml:"base_work_dir"` // base dir for agent workspaces
+	// EnvAllow lists extra environment keys (exact, or a prefix with a trailing *)
+	// passed to the grok subprocess on top of the built-in allow-list. Default: none.
+	EnvAllow []string `json:"env_allow,omitempty" yaml:"env_allow,omitempty"`
+	// DisallowedTools, ToolsAllow and Sandbox map to grok's --disallowed-tools,
+	// --tools and --sandbox. Default: empty (flag not passed).
+	DisallowedTools string `json:"disallowed_tools,omitempty" yaml:"disallowed_tools,omitempty"`
+	ToolsAllow      string `json:"tools_allow,omitempty" yaml:"tools_allow,omitempty"`
+	Sandbox         string `json:"sandbox,omitempty" yaml:"sandbox,omitempty"`
 }
 
 // AgyCLIConfig configures the agy CLI provider (uses Gemini/Google auth, not API key).

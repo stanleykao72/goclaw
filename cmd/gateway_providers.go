@@ -527,6 +527,11 @@ func registerGrokCLIFromConfig(registry *providers.Registry, cfg *config.Config)
 	if cfg.Providers.GrokCLI.PermMode != "" {
 		opts = append(opts, providers.WithGrokCLIPermMode(cfg.Providers.GrokCLI.PermMode))
 	}
+	opts = append(opts,
+		providers.WithGrokCLIEnvAllow(cfg.Providers.GrokCLI.EnvAllow),
+		providers.WithGrokCLIDisallowedTools(cfg.Providers.GrokCLI.DisallowedTools),
+		providers.WithGrokCLIToolsAllow(cfg.Providers.GrokCLI.ToolsAllow),
+		providers.WithGrokCLISandbox(cfg.Providers.GrokCLI.Sandbox))
 	registry.Register(providers.NewGrokCLIProvider(cliPath, opts...))
 	slog.Info("registered provider", "name", "grok-cli")
 }
