@@ -110,3 +110,25 @@ func TestFailoverSummaryUnwrapsBudgetRefusalsOnly(t *testing.T) {
 		t.Fatal("non-budget attempt errors must not be reachable through errors.Is on the summary")
 	}
 }
+
+// G10: candidates skipped because they are capped (or the primary skipped by
+// the sticky degrade) do not use up max_attempts; otherwise the cap-exempt
+// candidate behind them is never reached.
+func TestMaxAttemptsIgnoresCapSkippedCandidates(t *testing.T) {
+	primary := &optsRecorder{name: "anthropic-api", err: errTestCap}
+	paid := &optsRecorder{name: "paid-other"}
+	cli := &optsRecorder{name: "claude-cli"}
+	p := NewModelFallbackProvider(
+		FallbackCandidate{ProviderName: "anthropic-api", Model: "m", Provider: primary},
+		[]FallbackCandidate{
+			{ProviderName: "paid-other", Model: "m2", Provider: paid},
+			{ProviderName: "claude-cli", Model: "sonnet", Provider: uncappedRecorder{cli}},
+		}, 2, false) // max_attempts = 2: primary + one more
+	p.SetBudgetRefusal("t", testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
+	if _, err := p.Chat(context.Background(), ChatRequest{}); err != nil {
+		t.Fatalf("Chat: %v (the cap-exempt candidate must still be reached)", err)
+	}
+	if len(cli.keys) != 1 {
+		t.Fatalf("claude-cli calls = %d, want 1", len(cli.keys))
+	}
+}

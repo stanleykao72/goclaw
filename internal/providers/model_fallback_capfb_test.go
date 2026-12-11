@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -100,7 +101,10 @@ func TestNonBudgetFallbackKeepsSessionKey(t *testing.T) {
 // with the session key unchanged". Now a candidate that is itself subject to
 // usage caps is skipped (see model_fallback_uncapped_test.go); a cap-exempt
 // non-claude-cli candidate is still reached with the key unchanged.
-func TestBudgetFallbackToOtherUncappedCandidateKeepsSessionKey(t *testing.T) {
+// G10: the monthly CLI suffix follows the same basis as the pass-through
+// (BypassesUsageCaps), not the provider's configured name: WithClaudeCLIName
+// can rename claude-cli, and a cap-exempt candidate under any name gets it.
+func TestBudgetFallbackToExemptCandidateGetsSuffixWhateverItsName(t *testing.T) {
 	primary := &optsRecorder{name: "anthropic-api", err: errTestCap}
 	other := &uncappedRecorder{optsRecorder: &optsRecorder{name: "other-provider"}}
 	p := NewModelFallbackProvider(
@@ -108,8 +112,8 @@ func TestBudgetFallbackToOtherUncappedCandidateKeepsSessionKey(t *testing.T) {
 		[]FallbackCandidate{{ProviderName: "other-provider", Model: "sonnet", Provider: other}}, 0, false)
 	p.SetBudgetRefusal("t", testAgentKey(), func(err error) bool { return errors.Is(err, errTestCap) })
 	chatKey(t, p, "k")
-	if len(other.keys) != 1 || other.keys[0] != "k" || other.suffixes[0] != "" {
-		t.Fatalf("keys = %v, want unchanged key for a non claude-cli candidate", other.keys)
+	if len(other.keys) != 1 || other.keys[0] != "k" || len(other.suffixes) != 1 || !strings.HasPrefix(other.suffixes[0], ":capfb-") {
+		t.Fatalf("keys = %v suffixes = %v, want key unchanged and a :capfb- suffix for a cap-exempt candidate", other.keys, other.suffixes)
 	}
 }
 
