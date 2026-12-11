@@ -89,7 +89,12 @@ type ModelFallbackProvider struct {
 // MidTurnBudgetError: the usage cap refused a request in the middle of a turn
 // (tool rounds already executed). The turn ends; the next turn degrades from
 // its start. Unwraps to the cap error.
-type MidTurnBudgetError struct{ Err error }
+type MidTurnBudgetError struct {
+	Err error
+	// CanDegrade: a cap-exempt candidate exists, so the next turn can be
+	// served. When false a resend would be refused again.
+	CanDegrade bool
+}
 
 func (e *MidTurnBudgetError) Error() string {
 	return "usage cap reached mid-turn after tool execution: " + e.Err.Error()
@@ -358,7 +363,7 @@ func (p *ModelFallbackProvider) runOrdered(
 				// Tools already ran this turn. A cap-exempt candidate (claude-cli
 				// --resume sees only the last user message) could run the same
 				// write tools again, so end the turn instead of switching source.
-				return nil, &MidTurnBudgetError{Err: err}
+				return nil, &MidTurnBudgetError{Err: err, CanDegrade: p.hasCapExemptFallback()}
 			}
 			budgetRefused = true
 			continue

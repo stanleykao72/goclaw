@@ -15,7 +15,13 @@ import (
 func formatAgentError(err error) string {
 	var midTurn *providers.MidTurnBudgetError
 	if errors.As(err, &midTurn) {
-		return "⚠️ This month's usage quota just ran out, so this request was not completed. Please send it again."
+		// Some actions may already have run, so never ask for a plain resend.
+		if midTurn.CanDegrade {
+			return "⚠️ This month's usage quota just ran out, so this reply was not completed. " +
+				"Some actions may already have been carried out; please check them before continuing, and do not simply resend the same request."
+		}
+		return "⚠️ This month's usage quota is used up, so this reply was not completed. " +
+			"Some actions may already have been carried out; please check them."
 	}
 	raw := err.Error()
 	lower := strings.ToLower(raw)
