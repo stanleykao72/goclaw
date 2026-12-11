@@ -125,8 +125,10 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *Resul
 	// Exempt vault-mode memory writes so group members can write the group's
 	// shared memory without a file-writer grant. Bound to WouldRouteVault so the
 	// exemption fires only when the write will actually be intercepted into the
-	// vault (never when it would fall through to a raw host write).
-	if t.permStore != nil && !t.memIntc.WouldRouteVault(ctx, path) {
+	// vault (never when it would fall through to a raw host write). A delegation
+	// artifact run skips the memory interceptor entirely (see below), so there the
+	// write is a host write and the permission check must apply.
+	if t.permStore != nil && (IsDelegationArtifactRun(ctx) || !t.memIntc.WouldRouteVault(ctx, path)) {
 		if err := store.CheckFileWriterPermission(ctx, t.permStore); err != nil {
 			return ErrorResult(err.Error())
 		}
