@@ -578,20 +578,37 @@ func trimTurn(turn []string, budget int) []string {
 		return nil
 	}
 	first := strings.TrimSuffix(turn[0], "\n\n")
-	first = truncateBytes(first, min(len(first), budget/4)) + "\n\n"
+	first = truncateBytes(first, min(len(first), max(budget/4, 64)))
+	if first == "" || len(first)+2 > budget {
+		return nil // no room even for the head of the first message
+	}
+	first += "\n\n"
 	budget -= len(first)
-	rest := turn[1:]
+
+	// A step is an assistant entry with the tool results that follow it; steps
+	// are kept or dropped whole, so a "tool:" result never appears without the
+	// call it answers.
+	var steps [][]string
+	for _, e := range turn[1:] {
+		if len(steps) == 0 || !strings.HasPrefix(e, "tool: ") {
+			steps = append(steps, nil)
+		}
+		steps[len(steps)-1] = append(steps[len(steps)-1], e)
+	}
 	var tail []string
-	for i := len(rest) - 1; i >= 0; i-- {
-		if len(rest[i]) > budget {
+	for i := len(steps) - 1; i >= 0; i-- {
+		n := turnBytes(steps[i])
+		if n > budget {
 			if len(tail) == 0 && budget > len(coldPreambleTruncMark)+2 {
-				// Not even the newest entry fits: keep its head.
-				tail = []string{truncateBytes(strings.TrimSuffix(rest[i], "\n\n"), budget-2) + "\n\n"}
+				// Not even the newest step fits: keep its head (it starts with
+				// the assistant entry, so the call stays with its results).
+				head := truncateBytes(strings.TrimSuffix(strings.Join(steps[i], ""), "\n\n"), budget-2)
+				tail = []string{head + "\n\n"}
 			}
 			break
 		}
-		budget -= len(rest[i])
-		tail = append([]string{rest[i]}, tail...)
+		budget -= n
+		tail = append(append([]string{}, steps[i]...), tail...)
 	}
 	return append([]string{first, coldPreambleTurnTrimmedLine}, tail...)
 }
@@ -605,7 +622,7 @@ func truncateBytes(s string, max int) string {
 	}
 	cut := max - len(coldPreambleTruncMark)
 	if cut < 0 {
-		cut = 0
+		return "" // not even the mark fits: never exceed max
 	}
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
