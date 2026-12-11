@@ -88,6 +88,21 @@ func (e *MidTurnBudgetError) Error() string {
 }
 func (e *MidTurnBudgetError) Unwrap() error { return e.Err }
 
+// OptToolsExecutedThisTurn is set by the agent loop when tools have already run
+// in the current run (turn). The loop itself appends role=user messages inside
+// a turn (tool-loop and read-only warnings, user follow-ups, the last-iteration
+// nudge), so the message tail alone cannot tell a turn start from mid-turn.
+const OptToolsExecutedThisTurn = "tools_executed_this_turn"
+
+// toolsRanThisTurn: the loop's explicit flag, or (for callers that do not set
+// it) a tool round after the last user message.
+func toolsRanThisTurn(req ChatRequest) bool {
+	if v, _ := req.Options[OptToolsExecutedThisTurn].(bool); v {
+		return true
+	}
+	return hasToolRoundInCurrentTurn(req.Messages)
+}
+
 // hasToolRoundInCurrentTurn reports whether messages after the last user
 // message contain an assistant tool call or a tool result.
 func hasToolRoundInCurrentTurn(msgs []Message) bool {
@@ -259,7 +274,7 @@ func (p *ModelFallbackProvider) runOrdered(
 	var attempts []FailoverAttempt
 	budgetRefused := false // an earlier candidate was refused by the usage cap
 	skipPrimary := false   // sticky degrade: the primary was refused earlier this month
-	if sk := p.stickyKey(); sk != "" && p.isBudgetRefusal != nil && !hasToolRoundInCurrentTurn(req.Messages) {
+	if sk := p.stickyKey(); sk != "" && p.isBudgetRefusal != nil && !toolsRanThisTurn(req) {
 		if _, ok := stickyDegrade.Load(sk); ok {
 			skipPrimary, budgetRefused = true, true
 		}
@@ -328,7 +343,7 @@ func (p *ModelFallbackProvider) runOrdered(
 				Err:            err,
 			})
 			p.markSticky()
-			if hasToolRoundInCurrentTurn(req.Messages) {
+			if toolsRanThisTurn(req) {
 				// Tools already ran this turn. A cap-exempt candidate (claude-cli
 				// --resume sees only the last user message) could run the same
 				// write tools again, so end the turn instead of switching source.

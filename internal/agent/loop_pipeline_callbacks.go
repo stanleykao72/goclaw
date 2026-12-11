@@ -392,6 +392,10 @@ func (l *Loop) makeCallLLM(req *RunRequest, emitRun func(AgentEvent)) func(ctx c
 		}
 		chatReq.Options[providers.OptTemperature] = config.DefaultTemperature
 		chatReq.Options[providers.OptSessionKey] = req.SessionKey
+		// Turn boundary for the budget fallback: tools already executed in this
+		// run. Message roles cannot tell (the loop injects role=user messages
+		// mid-turn).
+		chatReq.Options[providers.OptToolsExecutedThisTurn] = state.Tool.TotalToolCalls > 0
 		chatReq.Options[providers.OptAgentID] = l.agentUUID.String()
 		chatReq.Options[providers.OptUserID] = req.UserID
 		chatReq.Options[providers.OptChannel] = req.Channel
