@@ -101,6 +101,13 @@ func (p *ClaudeCLIProvider) noteInvalidDisallowedTool(stderr string) (string, bo
 	if tool == "" {
 		return "", false
 	}
+	// stderr is not a trusted channel (hook output, echoed content): the tools we
+	// always block must stay blocked, whatever it claims. Only names outside the
+	// fixed list may be dropped for being unknown to this CLI version.
+	if slices.Contains(disallowedCLITools(nil), tool) {
+		slog.Warn("claude-cli: ignoring request to drop a fixed disallowed tool", "tool", tool)
+		return tool, false
+	}
 	if _, loaded := p.invalidDisallowedToolNames.LoadOrStore(tool, struct{}{}); loaded {
 		return tool, false
 	}

@@ -258,3 +258,28 @@ func TestClaudeCLIDisallowedToolsExcludeRemovedReadOnlyTools(t *testing.T) {
 		}
 	}
 }
+
+// Fix round item B: a deny rule the gateway ALWAYS applies must never be dropped
+// because CLI stderr claims it is unknown (stderr can carry text from hooks or
+// echoed content). Only names outside the fixed list may be removed.
+func TestClaudeCLIFixedBlockedToolsCannotBeRemovedViaStderr(t *testing.T) {
+	for _, tool := range disallowedCLITools(nil) {
+		t.Run(tool, func(t *testing.T) {
+			p := NewClaudeCLIProvider("claude")
+			stderr := `Permission deny rule "` + tool + `" matches no known tool — check for typos.`
+			if _, retry := p.noteInvalidDisallowedTool(stderr); retry {
+				t.Fatalf("stderr naming fixed-blocked tool %q must not trigger a retry that drops it", tool)
+			}
+			got := p.filterInvalidDisallowedTools(disallowedCLITools(nil))
+			want := disallowedCLITools(nil)
+			if len(got) != len(want) {
+				t.Fatalf("blocked list after hostile stderr = %v, want %v", got, want)
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("blocked list after hostile stderr = %v, want %v", got, want)
+				}
+			}
+		})
+	}
+}
