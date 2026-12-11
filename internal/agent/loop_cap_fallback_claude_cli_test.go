@@ -147,6 +147,14 @@ type lwTurn struct {
 // call of a LINE WORKS group turn.
 func runFallbackTurn(t *testing.T, l *Loop, fb *providers.ModelFallbackProvider, turn lwTurn, msgs []providers.Message) *providers.ChatResponse {
 	t.Helper()
+	resp, err := tryFallbackTurn(l, fb, turn, msgs)
+	if err != nil {
+		t.Fatalf("makeCallLLM with cap-refused primary: %v", err)
+	}
+	return resp
+}
+
+func tryFallbackTurn(l *Loop, fb *providers.ModelFallbackProvider, turn lwTurn, msgs []providers.Message) (*providers.ChatResponse, error) {
 	req := &RunRequest{
 		SessionKey:  "agent:finance-agent:lineworks-hub:group:C1",
 		Channel:     "lineworks-hub",
@@ -163,11 +171,7 @@ func runFallbackTurn(t *testing.T, l *Loop, fb *providers.ModelFallbackProvider,
 		Input: &pipeline.RunInput{}, Messages: pipeline.NewMessageBuffer(providers.Message{Role: "system", Content: "sys"}),
 	}
 	state.Tool.AllowedTools = map[string]bool{"read_file": true, "mcp_odoo_search": true}
-	resp, err := l.makeCallLLM(req, func(AgentEvent) {})(ctx, state, providers.ChatRequest{Messages: msgs, Model: "claude-sonnet-5-5"})
-	if err != nil {
-		t.Fatalf("makeCallLLM with cap-refused primary: %v", err)
-	}
-	return resp
+	return l.makeCallLLM(req, func(AgentEvent) {})(ctx, state, providers.ChatRequest{Messages: msgs, Model: "claude-sonnet-5-5"})
 }
 
 // (a) The reply answers the CURRENT message and the CLI gets the earlier
@@ -184,7 +188,26 @@ func TestCapFallbackClaudeCLIConversationIsComplete(t *testing.T) {
 		providers.Message{Role: "assistant", Content: "", ToolCalls: []providers.ToolCall{{ID: "t1", Name: "mcp_odoo_search", Arguments: map[string]any{}}}},
 		providers.Message{Role: "tool", ToolCallID: "t1", Content: "3 rows overdue"},
 	)
-	for name, msgs := range map[string][]providers.Message{"first_call_of_turn": history, "after_tool_rounds": midTurn} {
+	// G3: after tool rounds the turn ends instead of switching source; the CLI
+	// must not run (a warm --resume would receive only the last user message and
+	// could execute the same write tools again through the bridge).
+	t.Run("after_tool_rounds_ends_turn", func(t *testing.T) {
+		cli := newFakeCLI(t)
+		primary := &cappedProvider{}
+		l, fb := fallbackLoop(t, cli, primary)
+		_, err := tryFallbackTurn(l, fb, lwTurn{sender: "lineworks:U1"}, midTurn)
+		var mid *providers.MidTurnBudgetError
+		if !errors.As(err, &mid) {
+			t.Fatalf("error = %v, want *MidTurnBudgetError", err)
+		}
+		if primary.calls != 1 {
+			t.Fatalf("primary calls = %d, want 1", primary.calls)
+		}
+		if _, statErr := os.Stat(filepath.Join(cli.dir, "args-0")); statErr == nil {
+			t.Fatal("claude-cli ran after a mid-turn cap refusal")
+		}
+	})
+	for name, msgs := range map[string][]providers.Message{"first_call_of_turn": history} {
 		t.Run(name, func(t *testing.T) {
 			cli := newFakeCLI(t)
 			primary := &cappedProvider{}

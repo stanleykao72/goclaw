@@ -1,16 +1,22 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 
 	"github.com/nextlevelbuilder/goclaw/internal/channels"
+	"github.com/nextlevelbuilder/goclaw/internal/providers"
 )
 
 // Matching TS pi-embedded-helpers/errors.ts error classification.
 // Never expose raw JSON/API payloads to the user.
 func formatAgentError(err error) string {
+	var midTurn *providers.MidTurnBudgetError
+	if errors.As(err, &midTurn) {
+		return "⚠️ This month's usage quota just ran out, so this request was not completed. Please send it again."
+	}
 	raw := err.Error()
 	lower := strings.ToLower(raw)
 

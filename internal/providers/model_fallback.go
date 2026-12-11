@@ -35,6 +35,31 @@ type ModelFallbackProvider struct {
 	now             func() time.Time // test seam; nil = time.Now
 }
 
+// MidTurnBudgetError: the usage cap refused a request in the middle of a turn
+// (tool rounds already executed). The turn ends; the next turn degrades from
+// its start. Unwraps to the cap error.
+type MidTurnBudgetError struct{ Err error }
+
+func (e *MidTurnBudgetError) Error() string {
+	return "usage cap reached mid-turn after tool execution: " + e.Err.Error()
+}
+func (e *MidTurnBudgetError) Unwrap() error { return e.Err }
+
+// hasToolRoundInCurrentTurn reports whether messages after the last user
+// message contain an assistant tool call or a tool result.
+func hasToolRoundInCurrentTurn(msgs []Message) bool {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Role == "user" {
+			return false
+		}
+		if m.Role == "tool" || len(m.ToolCalls) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // usageCapExempt is implemented by providers that the usage-cap service never
 // enforces (claude-cli), so a cap refusal of an earlier candidate may fall
 // through to them.
@@ -244,6 +269,12 @@ func (p *ModelFallbackProvider) runOrdered(
 				Classification: FailoverClassification{Kind: "budget_refusal"},
 				Err:            err,
 			})
+			if hasToolRoundInCurrentTurn(req.Messages) {
+				// Tools already ran this turn. A cap-exempt candidate (claude-cli
+				// --resume sees only the last user message) could run the same
+				// write tools again, so end the turn instead of switching source.
+				return nil, &MidTurnBudgetError{Err: err}
+			}
 			budgetRefused = true
 			continue
 		}
