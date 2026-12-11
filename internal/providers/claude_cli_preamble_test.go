@@ -183,6 +183,44 @@ func TestColdSeedManyTurnsKeepsNewest(t *testing.T) {
 	}
 }
 
+// G26: cutting inside an oversized turn must (a) keep an assistant tool call
+// together with its results (never start with an orphan "tool:" result) and (b)
+// stay within the limit for EVERY budget, including tiny ones where the user
+// message gets only a few bytes. Sweep the budget instead of guessing edges.
+func TestColdSeedInTurnCutKeepsStepsTogetherAndNeverExceedsTheLimit(t *testing.T) {
+	msgs := []Message{{Role: "user", Content: "TURNUSER " + cjk(120)}}
+	for k := 0; k < 6; k++ {
+		id := "t" + string(rune('0'+k))
+		msgs = append(msgs,
+			Message{Role: "assistant", ToolCalls: []ToolCall{{ID: id, Name: "tool_" + string(rune('0'+k))}}},
+			Message{Role: "tool", ToolCallID: id, Content: "RES-" + string(rune('0'+k)) + "-" + cjk(300)})
+	}
+	sawCut := false
+	for maxBytes := 150; maxBytes <= 2600; maxBytes++ {
+		got := buildColdSeedPreambleWithin(msgs, maxBytes)
+		if got == "" {
+			continue // no room for any replay: the caller sends the message alone
+		}
+		if len(got) > maxBytes {
+			t.Fatalf("maxBytes=%d: preamble is %d bytes", maxBytes, len(got))
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("maxBytes=%d: invalid UTF-8 (cut inside a character)", maxBytes)
+		}
+		if strings.Contains(got, "[earlier steps of this turn omitted]") {
+			sawCut = true
+		}
+		for k := 0; k < 6; k++ {
+			if strings.Contains(got, "RES-"+string(rune('0'+k))+"-") && !strings.Contains(got, "[called tools: tool_"+string(rune('0'+k))+"]") {
+				t.Fatalf("maxBytes=%d: tool result %d kept without its tool call (orphan):\n%s", maxBytes, k, got)
+			}
+		}
+	}
+	if !sawCut {
+		t.Fatal("test setup: the in-turn cut was never exercised")
+	}
+}
+
 // The common path (short history) is unchanged byte for byte.
 func TestColdSeedPreambleShortConversationUnchanged(t *testing.T) {
 	got := buildColdSeedPreamble([]Message{
