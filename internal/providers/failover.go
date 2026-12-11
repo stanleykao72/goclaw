@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -50,7 +51,9 @@ func (e *FailoverSummaryError) Error() string {
 func (e *FailoverSummaryError) Unwrap() []error {
 	var out []error
 	for _, a := range e.Attempts {
-		if a.Classification.Kind == "budget_refusal" && a.Err != nil {
+		// An oversized message is not candidate-specific; keep it recognisable
+		// so the user gets "shorten your message" and not a generic retry text.
+		if a.Err != nil && (a.Classification.Kind == "budget_refusal" || errors.Is(a.Err, ErrCLIMessageTooLarge)) {
 			out = append(out, a.Err)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -425,12 +426,20 @@ func buildStreamJSONInput(text string, images []ImageContent) *bytes.Reader {
 // Callers gate this on sessionFileExists==false so it fires exactly once per
 // (re)spawn; warm turns keep last-msg-only + --resume (no double-replay).
 func buildColdSeedPreamble(priorTurns []Message) string {
+	return buildColdSeedPreambleWithin(priorTurns, coldArgvMaxBytes)
+}
+
+// buildColdSeedPreambleWithin is buildColdSeedPreamble bounded to maxBytes (a
+// byte count, not characters: the argv limit is in bytes). Whole turns (a user
+// message with the assistant/tool messages that follow it) are dropped, oldest
+// first; only when the newest turn alone is over the limit is it cut inside.
+func buildColdSeedPreambleWithin(priorTurns []Message, maxBytes int) string {
 	if len(priorTurns) == 0 {
 		return ""
 	}
 	const header = "[Conversation so far in this session, replayed because the session was restarted. Use it as context; do not respond to it directly.]\n\n"
 	const footer = "[End of replayed history. Now respond to the new message below.]\n\n"
-	entries := make([]string, 0, len(priorTurns))
+	var turns [][]string
 	for _, m := range priorTurns {
 		var sb strings.Builder
 		switch m.Role {
@@ -443,7 +452,7 @@ func buildColdSeedPreamble(priorTurns []Message) string {
 		}
 		content := strings.TrimSpace(m.Content)
 		if m.Role == "tool" {
-			content = truncateChars(content, coldPreambleMaxToolResultChars)
+			content = truncateBytes(content, coldPreambleMaxToolResultBytes)
 		}
 		sb.WriteString(content)
 		// Name the tools an assistant turn called so the CLI knows what already
@@ -460,60 +469,139 @@ func buildColdSeedPreamble(priorTurns []Message) string {
 			sb.WriteString("[called tools: " + strings.Join(names, ", ") + "]")
 		}
 		sb.WriteString("\n\n")
-		entries = append(entries, sb.String())
+		// A user message opens a turn; anything before the first user message
+		// forms a turn of its own.
+		if m.Role == "user" || len(turns) == 0 {
+			turns = append(turns, nil)
+		}
+		turns[len(turns)-1] = append(turns[len(turns)-1], sb.String())
 	}
 
-	total := charCount(header) + charCount(footer)
-	for _, e := range entries {
-		total += charCount(e)
+	total := len(header) + len(footer)
+	for _, turn := range turns {
+		total += turnBytes(turn)
 	}
-	if total <= coldPreambleMaxChars {
-		return header + strings.Join(entries, "") + footer
+	if total <= maxBytes {
+		var sb strings.Builder
+		sb.WriteString(header)
+		for _, turn := range turns {
+			for _, e := range turn {
+				sb.WriteString(e)
+			}
+		}
+		sb.WriteString(footer)
+		return sb.String()
 	}
 
-	// Over the limit: drop the oldest turns, keep the newest, and say so.
-	budget := coldPreambleMaxChars - charCount(header) - charCount(coldPreambleOmittedLine) - charCount(footer)
-	start := len(entries)
+	// Over the limit: drop whole turns, oldest first, keep the newest, say so.
+	budget := maxBytes - len(header) - len(coldPreambleOmittedLine) - len(footer)
+	if budget <= 0 {
+		return "" // no room for any replay; the caller sends the message alone
+	}
+	start := len(turns)
 	used := 0
-	for i := len(entries) - 1; i >= 0; i-- {
-		n := charCount(entries[i])
+	for i := len(turns) - 1; i >= 0; i-- {
+		n := turnBytes(turns[i])
 		if used+n > budget {
 			break
 		}
 		used += n
 		start = i
 	}
-	kept := entries[start:]
-	if len(kept) == 0 {
-		// Even the newest turn alone is too long (a huge non-tool message):
-		// keep its head so the bound still holds.
-		kept = []string{truncateChars(entries[len(entries)-1], budget-charCount(coldPreambleTruncMark)-2) + "\n\n"}
+	var kept []string
+	if start == len(turns) {
+		// The newest turn alone is over the limit: cut inside it.
+		kept = trimTurn(turns[len(turns)-1], budget)
+	} else {
+		for _, turn := range turns[start:] {
+			kept = append(kept, turn...)
+		}
 	}
 	return header + coldPreambleOmittedLine + strings.Join(kept, "") + footer
 }
 
 const (
-	// coldPreambleMaxChars bounds the whole cold preamble. It travels through
-	// argv, where a single string is capped at 128 KiB on Linux (MAX_ARG_STRLEN).
-	coldPreambleMaxChars = 60000
-	// coldPreambleMaxToolResultChars bounds one replayed tool result.
-	coldPreambleMaxToolResultChars = 4000
+	// coldArgvMaxBytes bounds preamble + new message together: they are joined
+	// into ONE argv string, which Linux caps at 128 KiB (MAX_ARG_STRLEN =
+	// 131,072 bytes). 96 KiB leaves room for multi-byte slack and other flags.
+	coldArgvMaxBytes = 98304
+	// coldPreambleMaxToolResultBytes bounds one replayed tool result.
+	coldPreambleMaxToolResultBytes = 8192
 
-	coldPreambleTruncMark   = "…[truncated]"
-	coldPreambleOmittedLine = "[older turns omitted]\n\n"
+	coldPreambleTruncMark       = "…[truncated]"
+	coldPreambleOmittedLine     = "[older turns omitted]\n\n"
+	coldPreambleTurnTrimmedLine = "[earlier steps of this turn omitted]\n\n"
 )
 
-func charCount(s string) int { return utf8.RuneCountInString(s) }
+// ErrCLIMessageTooLarge: the new message alone does not fit a CLI argv string.
+// Sending it would make exec fail with E2BIG ("argument list too long").
+var ErrCLIMessageTooLarge = errors.New("message too large to send to the CLI")
 
-// truncateChars keeps the first max characters of s and marks the cut.
-func truncateChars(s string, max int) string {
-	if max < 0 {
-		max = 0
+// coldSeedUserMsg returns userMsg prefixed with the cold-session preamble, the
+// two together within coldArgvMaxBytes when they travel through argv. A message
+// that is over the limit by itself is refused with ErrCLIMessageTooLarge (the
+// error carries sizes only, never the content). viaArgv=false (the message goes
+// over stdin) lifts the limit on the message, but the preamble stays bounded.
+func coldSeedUserMsg(priorTurns []Message, userMsg string, viaArgv bool) (string, error) {
+	budget := coldArgvMaxBytes
+	if viaArgv {
+		if len(userMsg) > coldArgvMaxBytes {
+			return "", fmt.Errorf("%w (%d bytes, limit %d)", ErrCLIMessageTooLarge, len(userMsg), coldArgvMaxBytes)
+		}
+		budget = coldArgvMaxBytes - len(userMsg)
 	}
-	if charCount(s) <= max {
+	return buildColdSeedPreambleWithin(priorTurns, budget) + userMsg, nil
+}
+
+func turnBytes(turn []string) int {
+	n := 0
+	for _, e := range turn {
+		n += len(e)
+	}
+	return n
+}
+
+// trimTurn fits one over-long turn into budget bytes: its first message (the
+// user's) is kept (cut if needed), then the NEWEST entries that fit.
+func trimTurn(turn []string, budget int) []string {
+	budget -= len(coldPreambleTurnTrimmedLine)
+	if len(turn) == 0 || budget <= 0 {
+		return nil
+	}
+	first := strings.TrimSuffix(turn[0], "\n\n")
+	first = truncateBytes(first, min(len(first), budget/4)) + "\n\n"
+	budget -= len(first)
+	rest := turn[1:]
+	var tail []string
+	for i := len(rest) - 1; i >= 0; i-- {
+		if len(rest[i]) > budget {
+			if len(tail) == 0 && budget > len(coldPreambleTruncMark)+2 {
+				// Not even the newest entry fits: keep its head.
+				tail = []string{truncateBytes(strings.TrimSuffix(rest[i], "\n\n"), budget-2) + "\n\n"}
+			}
+			break
+		}
+		budget -= len(rest[i])
+		tail = append([]string{rest[i]}, tail...)
+	}
+	return append([]string{first, coldPreambleTurnTrimmedLine}, tail...)
+}
+
+// truncateBytes returns s unchanged when it is at most max bytes; otherwise
+// the longest rune-aligned prefix that, with the truncation mark, is at most
+// max bytes.
+func truncateBytes(s string, max int) string {
+	if len(s) <= max {
 		return s
 	}
-	return string([]rune(s)[:max]) + coldPreambleTruncMark
+	cut := max - len(coldPreambleTruncMark)
+	if cut < 0 {
+		cut = 0
+	}
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + coldPreambleTruncMark
 }
 
 // ResetCLISession deletes the Claude CLI session file and CLAUDE.md for a given session key.

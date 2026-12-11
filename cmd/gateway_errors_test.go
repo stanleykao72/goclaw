@@ -129,3 +129,23 @@ func TestMidTurnBudgetRefusalWithoutFallbackOnlyExplainsQuota(t *testing.T) {
 		t.Fatal("the two cases must differ")
 	}
 }
+
+// G18: a message too large for the CLI's argument limit must tell the user to
+// shorten it (resending the same text can never succeed), not the generic
+// "try again" text.
+func TestOversizedMessageTellsTheUserToShortenIt(t *testing.T) {
+	direct := fmt.Errorf("claude-cli: %w (200000 bytes, limit 98304)", providers.ErrCLIMessageTooLarge)
+	viaFailover := error(&providers.FailoverSummaryError{Attempts: []providers.FailoverAttempt{
+		{Classification: providers.FailoverClassification{Kind: "reason"}, Err: direct},
+	}})
+	for name, err := range map[string]error{"direct": direct, "via failover summary": viaFailover} {
+		got := formatAgentError(err)
+		low := strings.ToLower(got)
+		if !strings.HasPrefix(got, "⚠️") || !strings.Contains(low, "too long") || !strings.Contains(low, "shorten") {
+			t.Fatalf("%s: message = %q, want a 'too long, shorten it' message", name, got)
+		}
+		if strings.Contains(low, "try again") {
+			t.Fatalf("%s: message = %q must not suggest a plain retry", name, got)
+		}
+	}
+}

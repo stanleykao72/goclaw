@@ -38,8 +38,11 @@ func TestColdSeedToolResultLimitIsInBytesAndRuneSafe(t *testing.T) {
 	if !strings.Contains(at, cjk(wantToolResultMax)) || strings.Contains(at, "…[truncated]") {
 		t.Fatal("a tool result of exactly 8192 bytes must be kept whole and unmarked")
 	}
-	over := build(cjk(wantToolResultMax + 1))
-	if strings.Contains(over, cjk(wantToolResultMax+1)) || !strings.Contains(over, "…[truncated]") {
+	// A leading ASCII byte shifts the rune boundaries so that the byte-exact cut
+	// point falls inside a 3-byte character.
+	overContent := "a" + cjk(wantToolResultMax)
+	over := build(overContent)
+	if strings.Contains(over, overContent) || !strings.Contains(over, "…[truncated]") {
 		t.Fatal("a tool result of 8193 bytes must be cut and marked")
 	}
 	if !utf8.ValidString(over) {

@@ -40,9 +40,11 @@ func (p *ClaudeCLIProvider) Chat(ctx context.Context, req ChatRequest) (*ChatRes
 	// compacted prior turns as a text preamble; warm sessions keep last-msg-only
 	// + --resume (no double-replay). Fires exactly once per (re)spawn.
 	if !sessionFileExists(workDir, cliSessionID) {
-		if preamble := buildColdSeedPreamble(priorTurns); preamble != "" {
-			userMsg = preamble + userMsg
+		seeded, err := coldSeedUserMsg(priorTurns, userMsg, len(images) == 0)
+		if err != nil {
+			return nil, err
 		}
+		userMsg = seeded
 	}
 	disableTools := extractBoolOpt(req.Options, OptDisableTools)
 	bc := bridgeContextFromOpts(req.Options)
@@ -139,9 +141,11 @@ func (p *ClaudeCLIProvider) ChatStream(ctx context.Context, req ChatRequest, onC
 	// compacted prior turns as a text preamble; warm sessions keep last-msg-only
 	// + --resume (no double-replay). Fires exactly once per (re)spawn.
 	if !sessionFileExists(workDir, cliSessionID) {
-		if preamble := buildColdSeedPreamble(priorTurns); preamble != "" {
-			userMsg = preamble + userMsg
+		seeded, err := coldSeedUserMsg(priorTurns, userMsg, len(images) == 0)
+		if err != nil {
+			return nil, err
 		}
+		userMsg = seeded
 	}
 	disableTools := extractBoolOpt(req.Options, OptDisableTools)
 	bc := bridgeContextFromOpts(req.Options)

@@ -43,9 +43,11 @@ func (p *GrokCLIProvider) Chat(ctx context.Context, req ChatRequest) (*ChatRespo
 	// Cold subprocess (session dir absent): seed the loop's compacted prior turns
 	// as a text preamble so a respawn doesn't lose context. Mirrors claude_cli.
 	if !exists {
-		if preamble := buildColdSeedPreamble(priorTurns); preamble != "" {
-			userMsg = preamble + userMsg
+		seeded, err := coldSeedUserMsg(priorTurns, userMsg, true)
+		if err != nil {
+			return nil, err
 		}
+		userMsg = seeded
 	}
 
 	args := buildGrokArgs(model, userMsg, systemPrompt, p.permMode, "json", workDir, cliSessionID, exists)
@@ -90,9 +92,11 @@ func (p *GrokCLIProvider) ChatStream(ctx context.Context, req ChatRequest, onChu
 	cliSessionID := deriveSessionUUID(sessionKey)
 	exists := grokSessionExists(workDir, cliSessionID)
 	if !exists {
-		if preamble := buildColdSeedPreamble(priorTurns); preamble != "" {
-			userMsg = preamble + userMsg
+		seeded, err := coldSeedUserMsg(priorTurns, userMsg, true)
+		if err != nil {
+			return nil, err
 		}
+		userMsg = seeded
 	}
 
 	args := buildGrokArgs(model, userMsg, systemPrompt, p.permMode, "streaming-json", workDir, cliSessionID, exists)

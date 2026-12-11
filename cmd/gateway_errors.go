@@ -23,6 +23,10 @@ func formatAgentError(err error) string {
 		return "⚠️ This month's usage quota is used up, so this reply was not completed. " +
 			"Some actions may already have been carried out; please check them."
 	}
+	if errors.Is(err, providers.ErrCLIMessageTooLarge) {
+		// A resend of the same text cannot succeed; say what to change.
+		return "⚠️ Your message is too long to process. Please shorten it and send it again."
+	}
 	raw := err.Error()
 	lower := strings.ToLower(raw)
 
