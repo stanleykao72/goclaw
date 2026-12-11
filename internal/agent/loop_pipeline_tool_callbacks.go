@@ -77,10 +77,7 @@ func (l *Loop) makeExecuteToolCall(req *RunRequest, bridgeRS *runState) func(ctx
 		// BridgeTool leaked via shared registry).
 		// Prefer CredentialUserID (merged tenant_user identity) over raw
 		// resolveActorUserID so the cache key matches what getUserMCPTools used.
-		actorUserID := store.CredentialUserIDFromContext(ctx)
-		if actorUserID == "" {
-			actorUserID = resolveActorUserID(req.UserID, req.SenderID, req.PeerKind, req.ChannelType)
-		}
+		actorUserID := credentialActor(ctx, req.UserID, req.SenderID, req.PeerKind, req.ChannelType).UserID
 		result := l.executeToolForActor(ctx, registryName, tc.Arguments,
 			req.Channel, req.ChatID, req.PeerKind, req.SessionKey, actorUserID)
 		toolDuration := time.Since(toolStart)
@@ -153,10 +150,7 @@ func (l *Loop) makeExecuteToolRaw(req *RunRequest) func(ctx context.Context, tc 
 		// MCP tool isolation. Same rationale as makeExecuteToolCall above.
 		// Prefer CredentialUserID (merged tenant_user identity) over raw
 		// resolveActorUserID so the cache key matches what getUserMCPTools used.
-		actorUserID := store.CredentialUserIDFromContext(ctx)
-		if actorUserID == "" {
-			actorUserID = resolveActorUserID(req.UserID, req.SenderID, req.PeerKind, req.ChannelType)
-		}
+		actorUserID := credentialActor(ctx, req.UserID, req.SenderID, req.PeerKind, req.ChannelType).UserID
 		result := l.executeToolForActor(ctx, registryName, tc.Arguments,
 			req.Channel, req.ChatID, req.PeerKind, req.SessionKey, actorUserID)
 		dur := time.Since(start)

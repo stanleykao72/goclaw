@@ -257,16 +257,15 @@ func (l *Loop) makeBuildFilteredTools(req *RunRequest) func(state *pipeline.RunS
 		// tenant_user UUID. Fall back to resolveActorUserID for channels without
 		// merge resolution (backward compat). See resolveActorUserID docstring
 		// for the group-rewrite recovery rationale.
-		actorUserID := store.CredentialUserIDFromContext(state.Ctx)
-		if actorUserID == "" {
-			actorUserID = resolveActorUserID(
-				state.Input.UserID,
-				state.Input.SenderID,
-				state.Input.PeerKind,
-				state.Input.ChannelType,
-			)
-		}
-		userTools := l.getUserMCPTools(state.Ctx, actorUserID)
+		// LINE WORKS / LINE use the sender identity instead (credentialActor).
+		actor := credentialActor(state.Ctx,
+			state.Input.UserID,
+			state.Input.SenderID,
+			state.Input.PeerKind,
+			state.Input.ChannelType,
+		)
+		actorUserID := actor.UserID
+		userTools := l.getUserMCPToolsAs(state.Ctx, actor)
 		slog.Debug("mcp.user_tools_context",
 			"peer_kind", state.Input.PeerKind,
 			"input_user_id", state.Input.UserID,
