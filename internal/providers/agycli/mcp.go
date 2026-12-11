@@ -108,7 +108,7 @@ func BuildAgyBridgeServers(bridgeURL, gatewayToken string) map[string]any {
 // This library stays decoupled from package providers: it does NOT build the
 // "goclaw-bridge" server entry or sign X-* bridge headers. The CALLER assembles
 // the servers map (including any bridge entry and HMAC-signed headers via
-// providers.SignBridgeContext) before passing it here.
+// providers.SignBridgeFields) before passing it here.
 func MergeAgyMCPConfig(servers map[string]any) (string, error) {
 	path := AgyMCPConfigPath()
 

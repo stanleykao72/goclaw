@@ -163,10 +163,10 @@ func (p *ClaudeCLIProvider) buildArgs(model, workDir, mcpConfigPath string, cliS
 	}
 
 	// --disallowedTools is always computed, regardless of whether an MCP config
-	// path was resolved: when disableTools is set (e.g. summoner), no native
-	// tools are permitted; otherwise the agent's policy-filtered allowed tool
-	// set determines which native CLI tools (with a GoClaw equivalent) may run.
-	// This must never be skipped — omitting it previously let the CLI
+	// path was resolved. Every native CLI tool is blocked on every run (agent
+	// policy does not re-enable them): the agent's tools are reached through the
+	// bridge, where policy and sender checks apply. disallowedCLITools ignores
+	// its argument for that reason. This must never be skipped — omitting it previously let the CLI
 	// subprocess run with its full native toolset unrestricted whenever no MCP
 	// config was resolved.
 	var blockedTools []string

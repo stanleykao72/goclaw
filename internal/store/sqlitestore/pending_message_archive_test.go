@@ -216,3 +216,39 @@ func TestListArchivedByKeyIsTenantScoped(t *testing.T) {
 		t.Fatalf("other tenant sees %d archived rows, want 0", len(archived))
 	}
 }
+
+// Group-memory curation trims already-curated rows with DeleteByIDs; the raw
+// messages must still land in the archive (reason consumed), and only the
+// named rows may leave the live buffer.
+func TestDeleteByIDsArchivesMessages(t *testing.T) {
+	pending, ctx, _, msgs := newPendingFixture(t, "t-archive-ids", 3)
+
+	if err := pending.DeleteByIDs(ctx, []uuid.UUID{msgs[0].ID, msgs[1].ID}); err != nil {
+		t.Fatalf("DeleteByIDs: %v", err)
+	}
+
+	live, err := pending.ListByKey(ctx, "zalo-main", "group-1")
+	if err != nil {
+		t.Fatalf("ListByKey: %v", err)
+	}
+	if len(live) != 1 || live[0].ID != msgs[2].ID {
+		t.Fatalf("live buffer = %d rows, want only the untouched third message", len(live))
+	}
+
+	archived, err := pending.ListArchivedByKey(ctx, "zalo-main", "group-1", time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("ListArchivedByKey: %v", err)
+	}
+	if len(archived) != 2 {
+		t.Fatalf("archived %d rows, want 2", len(archived))
+	}
+	got := archivedBodies(t, archived)
+	for _, m := range msgs[:2] {
+		if reason, ok := got[m.Body]; !ok || reason != store.ArchiveReasonConsumed {
+			t.Fatalf("message %q archive entry = %q (present=%v), want reason %q", m.Body, reason, ok, store.ArchiveReasonConsumed)
+		}
+	}
+	if _, leaked := got[msgs[2].Body]; leaked {
+		t.Fatal("a row that was not deleted must not be archived")
+	}
+}

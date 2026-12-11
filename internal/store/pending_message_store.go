@@ -81,8 +81,9 @@ type PendingMessageStore interface {
 	// DeleteByIDs removes the given pending messages by ID without inserting any
 	// summary row. Used by group-memory curation to trim already-curated
 	// messages after their content has been persisted to the vault (the deletion
-	// itself is the watermark — no summary placeholder is left behind). A no-op
-	// when ids is empty.
+	// itself is the watermark — no summary placeholder is left behind). The rows
+	// are copied to the archive (reason consumed) in the same transaction before
+	// they are deleted. A no-op when ids is empty.
 	DeleteByIDs(ctx context.Context, ids []uuid.UUID) error
 
 	// DeleteStale removes messages older than the given duration for inactive groups.

@@ -227,7 +227,8 @@ func (s *SQLitePendingMessageStore) Compact(ctx context.Context, deleteIDs []uui
 }
 
 // DeleteByIDs deletes the given pending messages by ID, without inserting any
-// summary row. Used by group-memory curation to trim already-curated messages.
+// summary row, after copying them to the archive (reason consumed) in the same
+// transaction. Used by group-memory curation to trim already-curated messages.
 func (s *SQLitePendingMessageStore) DeleteByIDs(ctx context.Context, ids []uuid.UUID) error {
 	if len(ids) == 0 {
 		return nil
