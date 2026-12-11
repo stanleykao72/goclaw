@@ -238,3 +238,35 @@ func TestStickyIsPerTenantForSameAgentKey(t *testing.T) {
 		t.Fatalf("tenant B: resp=%v err=%v primary calls=%d, want its own primary to answer", resp, err, primaryB.calls)
 	}
 }
+
+// G11: when the cap-exempt candidate itself fails after a budget refusal (or
+// during the sticky month), say so with a Warn naming tenant, agent, month and
+// reason, so "quota exhausted and the CLI is broken" is visible to operators.
+func TestExemptCandidateFailureAfterBudgetRefusalLogsWarn(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+
+	agent := testAgentKey()
+	primary := &scriptedProvider{name: "api", errs: []error{errTestCap}}
+	cli := &scriptedProvider{name: "cli", errs: []error{errors.New("cli exploded: exit 1")}}
+	p := stickyProvider(agent, primary, scriptedExempt{cli}, dec(5))
+	if _, err := p.Chat(context.Background(), smallReq()); err == nil {
+		t.Fatal("expected an error: primary refused and the cli failed")
+	}
+	if _, err := p.Chat(context.Background(), smallReq()); err == nil { // sticky month
+		t.Fatal("expected an error in the sticky month too")
+	}
+	n := 0
+	for _, ln := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(ln, "level=WARN") && strings.Contains(ln, "model_fallback.cap_exempt_candidate_failed") &&
+			strings.Contains(ln, agent) && strings.Contains(ln, "tenant=t") && strings.Contains(ln, "2026-12") &&
+			strings.Contains(ln, "cli exploded") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("Warn lines = %d, want 2 (one per failed request); log:\n%s", n, buf.String())
+	}
+}
