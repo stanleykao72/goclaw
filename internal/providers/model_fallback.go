@@ -131,6 +131,34 @@ func hasToolRoundInCurrentTurn(msgs []Message) bool {
 	return false
 }
 
+// capSessionResetter is implemented by cap-exempt candidates that keep their own
+// conversation (claude-cli --resume).
+type capSessionResetter interface {
+	ResetCapFallbackSession(sessionKey, suffix string) error
+}
+
+// resetCapFallbackSessions drops this month's capfb session of every candidate
+// that keeps one, after a mid-turn stop: a warm session would resume without
+// the turn the API side just ran, so the next degraded turn must start cold
+// and replay the loop history. A failure only logs a Warn.
+func (p *ModelFallbackProvider) resetCapFallbackSessions(req ChatRequest) {
+	key, _ := req.Options[OptSessionKey].(string)
+	if key == "" {
+		return
+	}
+	suffix := p.capFallbackSuffix()
+	for _, f := range p.fallbacks {
+		r, ok := f.Provider.(capSessionResetter)
+		if !ok {
+			continue
+		}
+		if err := r.ResetCapFallbackSession(key, suffix); err != nil {
+			slog.Warn("model_fallback.capfb_session_reset_failed", "tenant", p.tenantID, "agent", p.agentKey,
+				"provider", f.ProviderName, "suffix", suffix, "error", err.Error())
+		}
+	}
+}
+
 // usageCapExempt is implemented by providers that the usage-cap service never
 // enforces (claude-cli), so a cap refusal of an earlier candidate may fall
 // through to them.
@@ -363,6 +391,7 @@ func (p *ModelFallbackProvider) runOrdered(
 				// Tools already ran this turn. A cap-exempt candidate (claude-cli
 				// --resume sees only the last user message) could run the same
 				// write tools again, so end the turn instead of switching source.
+				p.resetCapFallbackSessions(req)
 				return nil, &MidTurnBudgetError{Err: err, CanDegrade: p.hasCapExemptFallback()}
 			}
 			budgetRefused = true

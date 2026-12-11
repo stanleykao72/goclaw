@@ -439,6 +439,19 @@ func buildColdSeedPreamble(priorTurns []Message) string {
 			sb.WriteString(m.Role + ": ")
 		}
 		sb.WriteString(strings.TrimSpace(m.Content))
+		// Name the tools an assistant turn called so the CLI knows what already
+		// ran (their results follow as "tool:" lines). Names only: arguments can
+		// be large and carry credential-like fields.
+		if len(m.ToolCalls) > 0 {
+			names := make([]string, 0, len(m.ToolCalls))
+			for _, tc := range m.ToolCalls {
+				names = append(names, tc.Name)
+			}
+			if strings.TrimSpace(m.Content) != "" {
+				sb.WriteString(" ")
+			}
+			sb.WriteString("[called tools: " + strings.Join(names, ", ") + "]")
+		}
 		sb.WriteString("\n\n")
 	}
 	sb.WriteString("[End of replayed history. Now respond to the new message below.]\n\n")
@@ -469,7 +482,15 @@ func ResetCLISession(baseWorkDir, sessionKey string) {
 	}
 }
 
-func resetOneCLISession(baseWorkDir, sessionKey string) {
+// resetOneCLISession removes one session's .jsonl and CLAUDE.md. It returns the
+// first removal error other than "does not exist" (callers may ignore it).
+func resetOneCLISession(baseWorkDir, sessionKey string) error {
+	var firstErr error
+	note := func(err error) {
+		if err != nil && !os.IsNotExist(err) && firstErr == nil {
+			firstErr = err
+		}
+	}
 	safe := sanitizePathSegment(sessionKey)
 	workDir := filepath.Join(baseWorkDir, safe)
 	sessionID := deriveSessionUUID(sessionKey)
@@ -483,16 +504,28 @@ func resetOneCLISession(baseWorkDir, sessionKey string) {
 		}
 		encoded := claudeProjectPathEncoder.ReplaceAllString(resolved, "-")
 		sessionFile := filepath.Join(home, ".claude", "projects", encoded, sessionID.String()+".jsonl")
-		if err := os.Remove(sessionFile); err == nil {
+		rmErr := os.Remove(sessionFile)
+		if rmErr == nil {
 			slog.Info("claude-cli: deleted session file on /reset", "path", sessionFile)
 		}
+		note(rmErr)
 	}
 
 	// Delete CLAUDE.md from workdir so it regenerates fresh
 	claudeMD := filepath.Join(workDir, "CLAUDE.md")
-	if err := os.Remove(claudeMD); err == nil {
+	mdErr := os.Remove(claudeMD)
+	if mdErr == nil {
 		slog.Info("claude-cli: deleted CLAUDE.md on /reset", "path", claudeMD)
 	}
+	note(mdErr)
+	return firstErr
+}
+
+// ResetCapFallbackSession drops this provider's cap-fallback CLI session for
+// sessionKey+suffix, so the next call is cold and replays the loop history. The
+// fallback provider calls it when a turn is stopped mid-way by the usage cap.
+func (p *ClaudeCLIProvider) ResetCapFallbackSession(sessionKey, suffix string) error {
+	return resetOneCLISession(p.baseWorkDir, sessionKey+suffix)
 }
 
 // filterCLIEnv removes CLAUDE* env vars to prevent nested session conflicts.
