@@ -99,7 +99,8 @@ func credentialActor(ctx context.Context, userID, senderID, peerKind, channelTyp
 		// LINE WORKS senders reaching the agent passed the autobind gate, so a
 		// "lineworks:<uid>" sender is a bound staff identity. LINE official
 		// account senders are the public and stay unbound for logging.
-		if channelType == credChannelLineWorks && strings.HasPrefix(senderID, "lineworks:") && actor.UserID == senderID {
+		if uid, ok := strings.CutPrefix(senderID, "lineworks:"); channelType == credChannelLineWorks && ok &&
+			strings.TrimSpace(uid) != "" && actor.UserID == senderID {
 			actor.BoundSender = true
 			actor.Kind = "lineworks_sender"
 		}
