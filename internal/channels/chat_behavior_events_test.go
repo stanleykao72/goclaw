@@ -588,3 +588,56 @@ func (g captureDeliveryGenerator) GenerateDeliveryMessage(_ context.Context, req
 	}
 	return g.content, nil
 }
+
+// Spec gateway-native-reply-delivery > "No extra intermediate messages after the
+// switch". A native-loop turn emits block.reply for the text of every tool
+// round. With gateway block_reply / intermediate_replies unset (the production
+// state of the two switched agents) the resolved behavior has intermediate
+// replies off, so a three-round turn delivers nothing intermediate.
+func TestNativeMultiToolTurnSendsNoIntermediateMessagesByDefault(t *testing.T) {
+	for _, name := range []string{"lineworks-hub", "line-esmith"} {
+		t.Run(name, func(t *testing.T) {
+			mb := bus.New()
+			mgr := NewManager(mb)
+			mgr.RegisterChannel(name, &chatBehaviorTestChannel{name: name})
+
+			// Same resolution as cmd/gateway_consumer_normal.go with nothing configured.
+			workspace := ChatBehaviorConfigWithIntermediateDefault(nil, nil)
+			behavior := mgr.ResolveChatBehaviorWithAgent(name, workspace, nil)
+			blockReply := behavior.IntermediateReplies.Enabled
+			if blockReply {
+				t.Fatal("intermediate replies resolve to enabled with nothing configured")
+			}
+
+			mgr.RegisterRunWithBehavior("run-1", name, "chat-1", "msg-1", nil, uuid.Nil, false, blockReply, true, behavior)
+			for round := 1; round <= 3; round++ {
+				mgr.HandleAgentEvent(protocol.AgentEventBlockReply, "run-1", map[string]any{"content": "let me check round"})
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			if got, ok := mb.SubscribeOutbound(ctx); ok {
+				t.Fatalf("intermediate message delivered: %+v", got)
+			}
+		})
+	}
+}
+
+// Control for the test above: the same events DO deliver when intermediate
+// replies are enabled, so the default-off result is not vacuous.
+func TestBlockReplyDeliversWhenIntermediateRepliesEnabled(t *testing.T) {
+	mb := bus.New()
+	mgr := NewManager(mb)
+	mgr.RegisterChannel("lineworks-hub", &chatBehaviorTestChannel{name: "lineworks-hub"})
+	on := true
+	workspace := ChatBehaviorConfigWithIntermediateDefault(nil, &on)
+	behavior := mgr.ResolveChatBehaviorWithAgent("lineworks-hub", workspace, nil)
+	mgr.RegisterRunWithBehavior("run-1", "lineworks-hub", "chat-1", "msg-1", nil, uuid.Nil, false, behavior.IntermediateReplies.Enabled, true, behavior)
+	mgr.HandleAgentEvent(protocol.AgentEventBlockReply, "run-1", map[string]any{"content": "round text", "source": protocol.BlockReplySourceToolAnnouncement})
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, ok := mb.SubscribeOutbound(ctx); !ok {
+		t.Fatal("enabled intermediate replies did not deliver a block reply")
+	}
+}
