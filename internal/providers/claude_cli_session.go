@@ -450,6 +450,24 @@ func ResetCLISession(baseWorkDir, sessionKey string) {
 	if baseWorkDir == "" {
 		baseWorkDir = defaultCLIWorkDir()
 	}
+	resetOneCLISession(baseWorkDir, sessionKey)
+	// Cap-fallback sessions (":capfb-YYYY-MM", see capFallbackSessionKey) hold the
+	// same conversation under their own CLI session; clear every month's.
+	prefix := sanitizePathSegment(sessionKey + capFallbackMarker)
+	entries, err := os.ReadDir(baseWorkDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		month, ok := strings.CutPrefix(e.Name(), prefix)
+		if !e.IsDir() || !ok || !capFallbackMonthRe.MatchString(month) {
+			continue
+		}
+		resetOneCLISession(baseWorkDir, sessionKey+capFallbackMarker+month)
+	}
+}
+
+func resetOneCLISession(baseWorkDir, sessionKey string) {
 	safe := sanitizePathSegment(sessionKey)
 	workDir := filepath.Join(baseWorkDir, safe)
 	sessionID := deriveSessionUUID(sessionKey)

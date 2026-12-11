@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"log/slog"
+	"regexp"
 	"time"
 )
 
@@ -33,6 +34,12 @@ type ModelFallbackProvider struct {
 	now             func() time.Time // test seam; nil = time.Now
 }
 
+// capFallbackMarker joins a session key and its cap-fallback month; reset code
+// (ResetCLISession) enumerates sessions by it.
+const capFallbackMarker = ":capfb-"
+
+var capFallbackMonthRe = regexp.MustCompile(`^\d{4}-\d{2}$`)
+
 // capFallbackSessionKey names the claude-cli session used after a cap refusal.
 // Its first turn is cold, so the loop's history is replayed as a preamble;
 // later turns resume it. UTC month, matching the monthly usage-cap window.
@@ -41,7 +48,7 @@ func (p *ModelFallbackProvider) capFallbackSessionKey(key string) string {
 	if p.now != nil {
 		now = p.now
 	}
-	return key + ":capfb-" + now().UTC().Format("2006-01")
+	return key + capFallbackMarker + now().UTC().Format("2006-01")
 }
 
 // SetBudgetRefusal lets a cap refusal reach the next fallback candidate.
