@@ -85,3 +85,21 @@ func TestCapFallbackFailureReachesLineChannelsWithExplicitMessage(t *testing.T) 
 		})
 	}
 }
+
+// G3: a cap refusal in the middle of a turn ends the turn with a plain
+// "quota just ran out, please resend" message (not the generic failure line).
+func TestMidTurnBudgetRefusalMessageAsksToResend(t *testing.T) {
+	err := fmt.Errorf("run: %w", &providers.MidTurnBudgetError{Err: caps.ErrCapExceeded})
+	got := formatAgentError(err)
+	if !strings.HasPrefix(got, "⚠️") || !strings.Contains(strings.ToLower(got), "send") {
+		t.Fatalf("message = %q, want a ⚠️ line asking the user to send again", got)
+	}
+	for _, leak := range []string{"claude", "cap exceeded", "stderr", "anthropic"} {
+		if strings.Contains(strings.ToLower(got), leak) {
+			t.Fatalf("message leaks %q: %q", leak, got)
+		}
+	}
+	if got == formatAgentError(errors.New("boom")) {
+		t.Fatal("must differ from the generic failure message")
+	}
+}
