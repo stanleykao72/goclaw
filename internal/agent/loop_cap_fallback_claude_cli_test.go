@@ -430,3 +430,53 @@ var testAgentSeq atomic.Int64
 // testAgentKey returns a unique agent key so the process-wide monthly sticky
 // degrade state of one test cannot leak into another.
 func testAgentKey() string { return fmt.Sprintf("finance-agent-%d", testAgentSeq.Add(1)) }
+
+// G9: the loop tells the provider that tools already ran this turn. Scanning
+// message roles is not enough: after tool rounds the loop itself appends
+// role=user messages inside the same turn (tool-loop warning, read-only streak
+// warning, user follow-up, last-iteration nudge), which made the tail look like
+// a turn start and let the cap-exempt claude-cli re-run write tools.
+func TestCapFallbackAfterToolsRanStaysOffClaudeCLIEvenWithInjectedUserMessage(t *testing.T) {
+	base := []providers.Message{
+		{Role: "system", Content: "s"},
+		{Role: "user", Content: "log 2h on X"},
+		{Role: "assistant", ToolCalls: []providers.ToolCall{{ID: "t1", Name: "mcp_odoo_create_timesheet"}}},
+		{Role: "tool", ToolCallID: "t1", Content: "created"},
+	}
+	for name, injected := range map[string]string{
+		"tool_loop_warning":        "[System] You appear to be repeating the same tool call.",
+		"read_only_streak_warning": "[System] Several read-only calls in a row; act or answer.",
+		"user_follow_up":           "also add a note",
+		"last_iteration_nudge":     "[System] This is your final iteration; answer now.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cli := newFakeCLI(t)
+			l, fb := fallbackLoop(t, cli, &cappedProvider{})
+			msgs := append(append([]providers.Message{}, base...), providers.Message{Role: "user", Content: injected})
+			_, err := tryFallbackTurnAfterTools(l, fb, lwTurn{sender: "lineworks:U1"}, msgs, 1)
+			var mid *providers.MidTurnBudgetError
+			if !errors.As(err, &mid) {
+				t.Fatalf("error = %v, want *MidTurnBudgetError", err)
+			}
+			if _, statErr := os.Stat(filepath.Join(cli.dir, "args-0")); statErr == nil {
+				t.Fatal("claude-cli ran although tools had already executed this turn")
+			}
+		})
+	}
+}
+
+func tryFallbackTurnAfterTools(l *Loop, fb *providers.ModelFallbackProvider, turn lwTurn, msgs []providers.Message, toolCalls int) (*providers.ChatResponse, error) {
+	req := &RunRequest{
+		SessionKey: "agent:finance-agent:lineworks-hub:group:C1", Channel: "lineworks-hub", ChannelType: "lineworks",
+		ChatID: "C1", PeerKind: "group", UserID: "group:lineworks-hub:C1", SenderID: turn.sender,
+		RunID: "run-" + uuid.NewString(),
+	}
+	ctx := store.WithTenantID(context.Background(), uuid.New())
+	state := &pipeline.RunState{
+		Provider: fb, Model: "claude-sonnet-5-5", Ctx: ctx,
+		Input: &pipeline.RunInput{}, Messages: pipeline.NewMessageBuffer(providers.Message{Role: "system", Content: "sys"}),
+	}
+	state.Tool.AllowedTools = map[string]bool{"read_file": true, "mcp_odoo_search": true}
+	state.Tool.TotalToolCalls = toolCalls
+	return l.makeCallLLM(req, func(AgentEvent) {})(ctx, state, providers.ChatRequest{Messages: msgs, Model: "claude-sonnet-5-5"})
+}

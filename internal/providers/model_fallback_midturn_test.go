@@ -93,3 +93,39 @@ func TestCapFallbackAttemptsAreIdentifiableThroughHook(t *testing.T) {
 		t.Fatalf("hook attempts = %+v, want %+v", got, want)
 	}
 }
+
+// G9: the explicit flag from the loop decides the turn boundary; a trailing
+// role=user message (a loop-injected warning or a follow-up) must not make a
+// mid-turn request look like a turn start, for the fallback and for the sticky
+// degrade alike.
+func injectedUserReq() ChatRequest {
+	r := toolRoundReq()
+	r.Messages = append(r.Messages, Message{Role: "user", Content: "[System] repeating the same tool call"})
+	r.Options[OptToolsExecutedThisTurn] = true
+	return r
+}
+
+func TestToolsExecutedFlagBlocksFallbackDespiteTrailingUserMessage(t *testing.T) {
+	p, primary, cli := capfbProvider(errTestCap, "claude-cli", fixedNow)
+	_, err := p.Chat(context.Background(), injectedUserReq())
+	var mid *MidTurnBudgetError
+	if !errors.As(err, &mid) {
+		t.Fatalf("error = %v, want *MidTurnBudgetError", err)
+	}
+	if len(primary.keys) != 1 || len(cli.keys) != 0 {
+		t.Fatalf("primary calls=%d claude-cli calls=%d, want 1 and 0", len(primary.keys), len(cli.keys))
+	}
+}
+
+func TestToolsExecutedFlagBeatsStickyDegrade(t *testing.T) {
+	primary := &scriptedProvider{name: "api", errs: []error{errTestCap, nil}}
+	cli := &scriptedProvider{name: "cli", errs: []error{nil}}
+	p := stickyProvider(testAgentKey(), primary, scriptedExempt{cli}, dec(5))
+	if _, err := p.Chat(context.Background(), smallReq()); err != nil { // sticks
+		t.Fatal(err)
+	}
+	resp, err := p.Chat(context.Background(), injectedUserReq())
+	if err != nil || resp.Content != "api" {
+		t.Fatalf("resp=%v err=%v, want the primary to finish a turn that already ran tools", resp, err)
+	}
+}
