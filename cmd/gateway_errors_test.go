@@ -1,9 +1,14 @@
 package cmd
 
 import (
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/nextlevelbuilder/goclaw/internal/channels"
+	"github.com/nextlevelbuilder/goclaw/internal/providers"
+	"github.com/nextlevelbuilder/goclaw/internal/usage/caps"
 )
 
 // TestIsExternalChannel ensures the whitelist matches actual channel type
@@ -44,6 +49,38 @@ func TestIsExternalChannel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := isExternalChannel(tc.channelType); got != tc.want {
 				t.Fatalf("isExternalChannel(%q) = %v, want %v", tc.channelType, got, tc.want)
+			}
+		})
+	}
+}
+
+// Spec gateway-api-cost-controls "Fallback fails": when the cap refused the
+// primary and claude-cli fails too, LINE WORKS and LINE users get an explicit
+// failure message (not silence) that does not leak provider internals.
+func TestCapFallbackFailureReachesLineChannelsWithExplicitMessage(t *testing.T) {
+	for _, ct := range []string{channels.TypeLineWorks, channels.TypeLine} {
+		if isExternalChannel(ct) {
+			t.Fatalf("%s is treated as external: its failure text would be suppressed", ct)
+		}
+	}
+	capErr := fmt.Errorf("reserve usage: %w", caps.ErrCapExceeded)
+	for name, cliErr := range map[string]error{
+		"cli_server_error": &providers.HTTPError{Status: 500, Body: "cli down"},
+		"cli_exec_error":   errors.New("claude-cli: exit status 1 (stderr: boom)"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			sum := &providers.FailoverSummaryError{Attempts: []providers.FailoverAttempt{
+				{Candidate: providers.ModelCandidate{Provider: "anthropic-api", Model: "claude-sonnet-5-5"}, Err: capErr},
+				{Candidate: providers.ModelCandidate{Provider: "claude-cli", Model: "sonnet"}, Err: cliErr},
+			}}
+			msg := formatAgentError(sum)
+			if !strings.HasPrefix(msg, "⚠️") || len(msg) < 10 {
+				t.Fatalf("message = %q, want an explicit failure notice", msg)
+			}
+			for _, leak := range []string{"anthropic-api", "usage cap", "claude-cli", "stderr"} {
+				if strings.Contains(msg, leak) {
+					t.Fatalf("message leaks %q: %s", leak, msg)
+				}
 			}
 		})
 	}

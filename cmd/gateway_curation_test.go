@@ -1,8 +1,11 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +19,7 @@ import (
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
 	"github.com/nextlevelbuilder/goclaw/internal/scheduler"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
+	"github.com/nextlevelbuilder/goclaw/internal/usage/caps"
 )
 
 // --- fakes ---
@@ -504,4 +508,36 @@ func writeTempLongterm(t *testing.T, vaultDir, scope, content string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "LONGTERM.md"), []byte(content), 0o644)
+}
+
+// Spec gateway-api-cost-controls: curation carries a ModelOverride, bypasses
+// the model fallback, and is refused when the monthly cap is used up. The
+// refusal must keep the pending messages (retry next cadence) and be logged at
+// Warn with the cap reason.
+func TestCurateGroup_CapRefusalKeepsPendingAndLogsWarn(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(prev)
+
+	cfg := newTestCfg()
+	pending := &fakePendingStore{byKey: map[string][]store.PendingMessage{keyOf("lineworks", "g1"): mkMsgs("g1", 10)}}
+	refusal := fmt.Errorf("reserve usage: %w", caps.ErrCapExceeded)
+	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Err: refusal}}
+	s := newTestSweeper(cfg, pending, sched)
+
+	s.curateGroup(context.Background(), "lineworks", "g1")
+
+	if len(pending.deleted) != 0 || len(pending.byKey[keyOf("lineworks", "g1")]) != 10 {
+		t.Fatalf("pending must stay intact when the cap refuses curation")
+	}
+	var hit string
+	for _, ln := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(ln, "level=WARN") && strings.Contains(ln, "group curation") && strings.Contains(ln, "usage cap exceeded") {
+			hit = ln
+		}
+	}
+	if hit == "" {
+		t.Fatalf("no Warn carrying the cap reason; log:\n%s", buf.String())
+	}
 }
