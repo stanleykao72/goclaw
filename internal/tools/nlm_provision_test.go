@@ -1,8 +1,11 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -298,5 +301,61 @@ func TestExtractNotebookID(t *testing.T) {
 		if got := extractNotebookID(c.in); got != c.want {
 			t.Fatalf("extractNotebookID(%q)=%q want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// remember_shared / remember_agent share the provisioner with the ingest worker,
+// so a rejected nlm login must fail soft AND leave no blank Doc for either tool,
+// no matter how often the agent retries.
+func TestNotebookRemember_NotebookCreateFailureCreatesNoDoc(t *testing.T) {
+	for _, kind := range []string{store.ScopeKindShared, store.ScopeKindAgent} {
+		docs := &curateDocs{}
+		runner := &curateRunner{createErr: fmt.Errorf("exit status 1: Authentication expired")}
+		tool := newRememberTool(kind, docs, runner)
+		ctx := store.WithMemoryMode(identityCtx(), store.MemoryModeNotebook)
+		for i := 0; i < 3; i++ {
+			res := tool.Execute(ctx, map[string]any{"content": "x"})
+			if res.IsError || res.ForLLM != rememberFailSoft {
+				t.Fatalf("%s: want fail-soft, got err=%v msg=%q", kind, res.IsError, res.ForLLM)
+			}
+		}
+		if docs.creates != 0 {
+			t.Fatalf("%s: CreateDoc calls = %d, want 0", kind, docs.creates)
+		}
+		if len(docs.appendCalls()) != 0 {
+			t.Fatalf("%s: unexpected append", kind)
+		}
+	}
+}
+
+// An auth-looking nlm failure must surface as an explicit ERROR (not just WARN)
+// so a dead login is visible in the logs; a non-auth failure must not.
+func TestGetOrCreate_AuthFailureLogsErrorLine(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+
+	run := func(createErr error, addErr error) string {
+		buf.Reset()
+		p := newProvisioner(newFakePointerStore(), &fakeDocLibrary{}, &fakeNotebookRunner{createErr: createErr, addErr: addErr})
+		_, _, err := p.GetOrCreateScopeNotebook(dmCtx(), testTenant(), store.ScopeKindUser, "user-777", "")
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		return buf.String()
+	}
+
+	out := run(fmt.Errorf("nlm notebook create: exit status 1: Authentication expired"), nil)
+	if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "nlm auth rejected") {
+		t.Fatalf("create: want ERROR 'nlm auth rejected', got: %s", out)
+	}
+	out = run(nil, fmt.Errorf("nlm source add: exit status 1: cookies have expired"))
+	if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "nlm auth rejected") {
+		t.Fatalf("add source: want ERROR 'nlm auth rejected', got: %s", out)
+	}
+	out = run(fmt.Errorf("nlm notebook create: exit status 1: quota exceeded"), nil)
+	if strings.Contains(out, "nlm auth rejected") {
+		t.Fatalf("non-auth failure must not claim auth rejection: %s", out)
 	}
 }

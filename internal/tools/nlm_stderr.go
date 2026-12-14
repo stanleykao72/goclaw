@@ -2,6 +2,7 @@ package tools
 
 import (
 	"errors"
+	"log/slog"
 	"regexp"
 	"strings"
 )
@@ -37,6 +38,17 @@ func sanitizeNLMStderr(b []byte) string {
 		s = s[:nlmStderrMaxLen] + "…(truncated)"
 	}
 	return s
+}
+
+// logNLMAuthRejected emits an explicit ERROR when a provisioning step failed
+// because nlm's login was rejected, so a dead login is not buried in WARN
+// lines. No-op for any other failure. err is already stderr-sanitized.
+func logNLMAuthRejected(step, scopeKind, scopeID string, err error) {
+	if !isNLMAuthError(err) {
+		return
+	}
+	slog.Error("nlm auth rejected — re-login required (nlm login / auth refresh)",
+		"step", step, "scope_kind", scopeKind, "scope_id", scopeID, "error", err)
 }
 
 // http401Re matches a standalone "401" (not a fragment of an id).

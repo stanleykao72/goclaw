@@ -27,6 +27,7 @@ type curateDocs struct {
 	mu        sync.Mutex
 	appends   []docAppendCall
 	appendErr error
+	creates   int
 }
 
 type docAppendCall struct {
@@ -39,6 +40,9 @@ func (f *curateDocs) EnsureFolder(ctx context.Context, path []string) (string, e
 }
 
 func (f *curateDocs) CreateDoc(ctx context.Context, folderID, title, initialText string) (string, error) {
+	f.mu.Lock()
+	f.creates++
+	f.mu.Unlock()
 	return "doc-" + title, nil
 }
 

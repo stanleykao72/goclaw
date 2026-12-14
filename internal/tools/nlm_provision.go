@@ -199,6 +199,7 @@ func (p *NotebookProvisioner) GetOrCreateScopeNotebook(ctx context.Context, tena
 	// failure — ~2,600 blank Docs/day per failing scope).
 	nbID, err := p.notebook.CreateNotebook(ctx, title)
 	if err != nil {
+		logNLMAuthRejected("create notebook", scopeKind, scopeID, err)
 		return "", "", fmt.Errorf("create notebook: %w", err)
 	}
 
@@ -215,6 +216,7 @@ func (p *NotebookProvisioner) GetOrCreateScopeNotebook(ctx context.Context, tena
 	if err := p.notebook.AddDriveSource(ctx, nbID, docID); err != nil {
 		// Our notebook is unusable without its source; clean it up before
 		// bailing so we do not leak an empty notebook.
+		logNLMAuthRejected("add drive source", scopeKind, scopeID, err)
 		p.cleanupNotebook(ctx, nbID)
 		return "", "", fmt.Errorf("add drive source: %w", err)
 	}
