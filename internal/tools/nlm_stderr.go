@@ -15,7 +15,10 @@ var (
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	// secretKVRe matches "key=value" / "key: value" for secret-looking keys,
 	// including Google cookie names (SID, HSID, SAPISID, __Secure-*PSID...).
-	secretKVRe = regexp.MustCompile(`(?i)\b((?:__secure-)?[a-z0-9_\-]*(?:token|secret|password|passwd|api[_-]?key|apikey|cookie|authorization|sid|psid|psidts|sapisid|hsid|ssid|apisid)[a-z0-9_\-]*)\b(\s*[=:]\s*)(?:bearer\s+)?[^\s;,'"]+`)
+	// The key may itself be quoted (JSON), and the value may be a quoted string
+	// (spaces allowed) or an unquoted run. "at" is the NotebookLM XSRF token
+	// parameter (at=...).
+	secretKVRe = regexp.MustCompile(`(?i)(["']?)\b((?:__secure-)?[a-z0-9_\-]*(?:token|secret|password|passwd|api[_-]?key|apikey|cookie|authorization|sid|psid|psidts|sapisid|hsid|ssid|apisid)[a-z0-9_\-]*|at)\b(["']?)(\s*[=:]\s*)(?:bearer\s+)?("[^"]*"|'[^']*'|[^\s;,'"&]+)`)
 	// bearerRe matches "Bearer <token>" appearing without a key prefix.
 	bearerRe = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._\-+/=]+`)
 	// longTokenRe matches any long opaque token-looking run (>= 24 chars) that
@@ -30,12 +33,13 @@ var (
 func sanitizeNLMStderr(b []byte) string {
 	s := string(b)
 	s = bearerRe.ReplaceAllString(s, "[REDACTED]")
-	s = secretKVRe.ReplaceAllString(s, "${1}${2}[REDACTED]")
+	s = secretKVRe.ReplaceAllString(s, "${1}${2}${3}${4}[REDACTED]")
 	s = emailRe.ReplaceAllString(s, "[EMAIL]")
 	s = longTokenRe.ReplaceAllString(s, "[REDACTED]")
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > nlmStderrMaxLen {
-		s = s[:nlmStderrMaxLen] + "…(truncated)"
+	// Truncate by rune: a byte cut can split a multibyte character.
+	if r := []rune(s); len(r) > nlmStderrMaxLen {
+		s = string(r[:nlmStderrMaxLen]) + "…(truncated)"
 	}
 	return s
 }

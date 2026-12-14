@@ -188,6 +188,54 @@ func TestGetOrCreate_AddSourceFailureCleansUp(t *testing.T) {
 // A notebook-create failure (e.g. rejected nlm auth) must NOT leave any Drive
 // Doc behind: the notebook is created before the Doc, so every failed round
 // of a broken nlm login costs zero Docs (was: one blank Doc per round).
+// ctxDeleteRunner records whether DeleteNotebook saw an already-cancelled ctx.
+type ctxDeleteRunner struct {
+	fakeNotebookRunner
+	deleteCtxErr error
+	hasDeadline  bool
+}
+
+func (r *ctxDeleteRunner) DeleteNotebook(ctx context.Context, notebookID string) error {
+	r.deleteCtxErr = ctx.Err()
+	_, r.hasDeadline = ctx.Deadline()
+	return r.fakeNotebookRunner.DeleteNotebook(ctx, notebookID)
+}
+
+// cancellingDocs cancels the caller's ctx inside CreateDoc (a timeout/shutdown
+// during the Drive call) and fails.
+type cancellingDocs struct {
+	fakeDocLibrary
+	cancel context.CancelFunc
+}
+
+func (d *cancellingDocs) CreateDoc(ctx context.Context, folderID, title, initialText string) (string, error) {
+	d.cancel()
+	return "", ctx.Err()
+}
+
+// MINOR-7: the notebook cleanup after a CreateDoc failure must not reuse the
+// (now cancelled) request ctx, or the delete fails and the notebook leaks.
+func TestGetOrCreate_CreateDocFailureDeletesNotebookWithFreshContext(t *testing.T) {
+	st := newFakePointerStore()
+	ctx, cancel := context.WithCancel(dmCtx())
+	docs := &cancellingDocs{cancel: cancel}
+	nb := &ctxDeleteRunner{}
+	p := NewNotebookProvisioner(st, docs, nb, "goclaw-memory-test")
+
+	if _, _, err := p.GetOrCreateScopeNotebook(ctx, testTenant(), store.ScopeKindUser, "user-777", ""); err == nil {
+		t.Fatal("expected error when CreateDoc fails")
+	}
+	if atomic.LoadInt32(&nb.deleteCalls) != 1 {
+		t.Fatalf("DeleteNotebook calls = %d, want 1", nb.deleteCalls)
+	}
+	if nb.deleteCtxErr != nil {
+		t.Fatalf("DeleteNotebook got a dead ctx (%v): the notebook would leak", nb.deleteCtxErr)
+	}
+	if !nb.hasDeadline {
+		t.Fatal("cleanup ctx must carry its own short timeout")
+	}
+}
+
 func TestGetOrCreate_NotebookCreateFailureLeavesNoDoc(t *testing.T) {
 	st := newFakePointerStore()
 	docs := &fakeDocLibrary{}

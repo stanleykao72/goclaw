@@ -3,6 +3,7 @@ package nlmdoc
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -152,6 +153,21 @@ func TestParseRcloneToken(t *testing.T) {
 func TestParseRcloneToken_NoTokenLine(t *testing.T) {
 	if _, err := parseRcloneToken([]byte("[gdrive]\ntype = drive\n")); err == nil {
 		t.Fatal("expected error when no token line present")
+	}
+}
+
+// MINOR-5: if rclone's format changes and the value is a raw token, the error
+// must not echo it.
+func TestParseRcloneToken_NotJSONErrorDoesNotEchoValue(t *testing.T) {
+	_, err := parseRcloneToken([]byte("token = ya29.SECRETRAWTOKENVALUE\n"))
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), "SECRETRAWTOKENVALUE") || strings.Contains(err.Error(), "ya29") {
+		t.Fatalf("error leaks the token value: %v", err)
+	}
+	if !strings.Contains(err.Error(), "len=") {
+		t.Fatalf("error should carry the length for diagnosis: %v", err)
 	}
 }
 

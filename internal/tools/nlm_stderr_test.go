@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestSanitizeNLMStderr_RedactsSecretsAndEmail(t *testing.T) {
@@ -21,6 +22,38 @@ func TestSanitizeNLMStderr_RedactsSecretsAndEmail(t *testing.T) {
 	}
 	if !strings.Contains(got, "Authentication expired") {
 		t.Fatalf("diagnostic text lost: %s", got)
+	}
+}
+
+// MINOR-8: known-hit cases that earlier slipped through.
+func TestSanitizeNLMStderr_QuotedJSONAndPercentEncodedSecrets(t *testing.T) {
+	cases := map[string]string{
+		"double-quoted value":      `failed: token="abc def secretvalue1" next`,
+		"single-quoted value":      `failed: password='hunter2 hunter3' next`,
+		"json key/value":           `{"access_token": "ya29.SECRETSECRET", "x": 1}`,
+		"json cookie":              `{"cookie":"SID=SECRETSECRET; HSID=SECRETTWO"}`,
+		"at= key":                  `request failed at=AF1QipSECRETSECRETSECRET&other=1`,
+		"at colon key":             `params: at: SECRETATVALUE`,
+		"percent-encoded token":    `token=ya29.a0%2FSECRETSECRET%3D%3D rest`,
+		"percent in bearer":        `Authorization: Bearer ya29.a0%2FSECRETSECRET`,
+		"cookie header with space": `Cookie: SID=SECRETONE; HSID=SECRETTWO; SSID=SECRETTHREE`,
+	}
+	for name, in := range cases {
+		got := sanitizeNLMStderr([]byte(in))
+		if strings.Contains(got, "SECRET") || strings.Contains(got, "hunter") || strings.Contains(got, "abc def") {
+			t.Errorf("%s: leaked: %q", name, got)
+		}
+	}
+}
+
+func TestSanitizeNLMStderr_TruncatesByRune(t *testing.T) {
+	// Multibyte text longer than the cap: the cut must land on a rune boundary.
+	got := sanitizeNLMStderr([]byte(strings.Repeat("認證過期 ", 200)))
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncation split a multibyte rune: %q", got)
+	}
+	if n := utf8.RuneCountInString(strings.TrimSuffix(got, "…(truncated)")); n > nlmStderrMaxLen {
+		t.Fatalf("kept %d runes, want <= %d", n, nlmStderrMaxLen)
 	}
 }
 

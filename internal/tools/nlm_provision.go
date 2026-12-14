@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -248,6 +249,9 @@ func (p *NotebookProvisioner) GetOrCreateScopeNotebook(ctx context.Context, tena
 	return winner.NotebookID, winner.DriveDocID, nil
 }
 
+// nlmCleanupTimeout bounds the best-effort notebook delete.
+const nlmCleanupTimeout = 20 * time.Second
+
 // cleanupNotebook best-effort deletes a notebook we created but no longer own
 // (lost race or failed pointer insert). Failures are logged, not returned —
 // the caller already has the authoritative result.
@@ -255,7 +259,12 @@ func (p *NotebookProvisioner) cleanupNotebook(ctx context.Context, notebookID st
 	if notebookID == "" {
 		return
 	}
-	if err := p.notebook.DeleteNotebook(ctx, notebookID); err != nil {
+	// The request ctx may already be cancelled or timed out (that is often WHY
+	// we are cleaning up); a delete on it would fail and leak the notebook. Use
+	// an independent short-timeout ctx that keeps the request's values.
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nlmCleanupTimeout)
+	defer cancel()
+	if err := p.notebook.DeleteNotebook(cctx, notebookID); err != nil {
 		slog.Warn("nlm_provision.cleanup_failed", "notebook_id", notebookID, "error", err)
 	}
 }
