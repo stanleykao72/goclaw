@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -71,7 +72,16 @@ type nlmRunner func(ctx context.Context, binary string, args []string) ([]byte, 
 // defaultNLMRunner shells out to the nlm binary with a hard context timeout.
 func defaultNLMRunner(ctx context.Context, binary string, args []string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, binary, args...)
-	return cmd.Output()
+	out, err := cmd.Output()
+	if err != nil {
+		// cmd.Output captures stderr into ExitError.Stderr. Carry a sanitized
+		// excerpt so the log says WHY nlm failed, not just "exit status 1".
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			return out, fmt.Errorf("%w: %s", err, sanitizeNLMStderr(ee.Stderr))
+		}
+	}
+	return out, err
 }
 
 // nlmResponse is the JSON shape returned by `nlm query notebook ...`.
