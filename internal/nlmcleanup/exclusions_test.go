@@ -42,6 +42,34 @@ func TestDBPointers_ReferencedQueriesOneID(t *testing.T) {
 	}
 }
 
+func TestDBPointers_UserPointerCountCountsOnlyUserKind(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, stmt := range []string{
+		`CREATE TABLE nlm_notebooks (tenant_id TEXT, scope_kind TEXT, scope_id TEXT, notebook_id TEXT, drive_doc_id TEXT, display_name TEXT)`,
+		`INSERT INTO nlm_notebooks VALUES ('t','user','u1','nb1','doc-1','n')`,
+		`INSERT INTO nlm_notebooks VALUES ('t','user','u2','nb2','doc-2','n')`,
+		`INSERT INTO nlm_notebooks VALUES ('t','group','g1','nb3','doc-3','n')`,
+		`INSERT INTO nlm_notebooks VALUES ('t','shared','','nb4','doc-4','n')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("setup %q: %v", stmt, err)
+		}
+	}
+	p := DBPointers{DB: db}
+	n, err := p.UserPointerCount(context.Background())
+	if err != nil || n != 2 {
+		t.Fatalf("UserPointerCount = %d err=%v, want 2", n, err)
+	}
+	db.Close()
+	if _, err := p.UserPointerCount(context.Background()); err == nil {
+		t.Fatal("a query error must be returned")
+	}
+}
+
 func TestLoadExclusions_ReadsOnlyDriveDocIDs(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

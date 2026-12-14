@@ -77,6 +77,8 @@ type Pointers interface {
 	Referenced(ctx context.Context, driveDocID string) (bool, error)
 	// All returns every referenced drive_doc_id.
 	All(ctx context.Context) (map[string]struct{}, error)
+	// UserPointerCount returns the number of user-kind pointers in the database.
+	UserPointerCount(ctx context.Context) (int, error)
 }
 
 // unmodifiedTolerance: a doc whose modifiedTime is within this of createdTime
@@ -171,6 +173,73 @@ type SkipStat struct {
 	Shapes  map[string]int
 }
 
+// keptClassSamples is how many docs of each kept class the dry-run exports.
+const keptClassSamples = 20
+
+// SkipSampleStat is the result of exporting a sample of one kept class: only
+// byte-length buckets and blank / not blank, never content.
+type SkipSampleStat struct {
+	Checked  int
+	Blank    int
+	NotBlank int
+	Errors   int
+	Lens     map[string]int
+}
+
+// sampleKept exports up to keptClassSamples docs of each kept class (evenly
+// spread over the listing) in dry-run only. Failures are counted, never fatal;
+// ten consecutive failures stop that class.
+func (c *Cleaner) sampleKept(ctx context.Context, kept map[string][]File, rep *Report) {
+	for _, reason := range []string{SkipNameNoDash, SkipModified} {
+		files := kept[reason]
+		if len(files) == 0 {
+			continue
+		}
+		n := keptClassSamples
+		if len(files) < n {
+			n = len(files)
+		}
+		st := &SkipSampleStat{Lens: map[string]int{}}
+		if rep.SkipSample == nil {
+			rep.SkipSample = map[string]*SkipSampleStat{}
+		}
+		rep.SkipSample[reason] = st
+		streak := 0
+		for i := 0; i < n; i++ {
+			if ctx.Err() != nil || c.cfg.Wait(ctx) != nil {
+				return
+			}
+			f := files[i*len(files)/n]
+			st.Checked++
+			text, err := c.drive.ExportText(ctx, f.ID)
+			if err != nil {
+				st.Errors++
+				if errors.Is(err, ErrQuotaExhausted) {
+					return
+				}
+				if streak++; streak >= defaultMaxConsecutiveErrors {
+					break
+				}
+				continue
+			}
+			st.Lens[lenBucket(len(text))]++
+			if len(text) == 0 {
+				st.Errors++
+				if streak++; streak >= defaultMaxConsecutiveErrors {
+					break
+				}
+				continue
+			}
+			streak = 0
+			if isBlank(text) {
+				st.Blank++
+			} else {
+				st.NotBlank++
+			}
+		}
+	}
+}
+
 func (r *Report) noteSkip(reason string, f File, referenced bool) {
 	if r.SkipDetail == nil {
 		r.SkipDetail = map[string]*SkipStat{}
@@ -208,12 +277,18 @@ type Report struct {
 	// PointerDocsListed counts listed docs referenced by nlm_notebooks whatever
 	// their scope (pointer docs of non-target scopes are never candidates).
 	PointerDocsListed int
-	SampleChecked     int
-	SampleNonEmpty    int
-	Trashed           int
-	Batches           int
-	Interrupted       bool
-	Estimate          Estimate
+	// UserPointers is the number of user-kind pointers in the database; apply
+	// requires PointerDocsListed to equal it.
+	UserPointers int
+	// SkipSample is the dry-run export sample of the classes the tool keeps
+	// (name_no_dash, modified_after_create): informational, never changes their fate.
+	SkipSample     map[string]*SkipSampleStat
+	SampleChecked  int
+	SampleNonEmpty int
+	Trashed        int
+	Batches        int
+	Interrupted    bool
+	Estimate       Estimate
 	// Conflicts lists trashed ids found in nlm_notebooks by the post-run check.
 	Conflicts []string
 	// ConflictsFile is the ids file written next to the batch logs when
@@ -386,6 +461,7 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 	// Classify (read-only).
 	var cands []candidate
 	oldest := oldestPerTitle(listed)
+	kept := map[string][]File{} // classes the dry-run samples (never trashed)
 	for _, f := range listed {
 		if _, ref := cfg.Exclude[f.ID]; ref {
 			rep.PointerDocsListed++
@@ -394,6 +470,9 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 			rep.Skipped[reason]++
 			_, ref := cfg.Exclude[f.ID]
 			rep.noteSkip(reason, f, ref)
+			if reason == SkipNameNoDash || reason == SkipModified {
+				kept[reason] = append(kept[reason], f)
+			}
 			if reason == SkipOldestOfTitle {
 				rep.KeptOldest++
 			}
@@ -406,12 +485,33 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 	}
 	rep.Estimate = estimate(rep.Listed, rep.Matched, cfg.PageSize, cfg.ContentCheck, cfg.RPS)
 
-	if !cfg.Apply {
-		return rep, c.sample(ctx, cands, &rep)
+	if cfg.Pointers != nil {
+		n, err := cfg.Pointers.UserPointerCount(ctx)
+		if err != nil {
+			return rep, fmt.Errorf("count user pointers: %w", err)
+		}
+		rep.UserPointers = n
 	}
-	if rep.Skipped[SkipExcluded] == 0 && !cfg.AllowNoPointerOverlap {
-		return rep, errors.New("nlmcleanup: apply refused: no listed file is referenced by nlm_notebooks " +
-			"(wrong database or folder? pass the explicit override only if that is expected)")
+	if !cfg.Apply {
+		err := c.sample(ctx, cands, &rep)
+		if err == nil && cfg.ContentCheck == ContentSample {
+			c.sampleKept(ctx, kept, &rep)
+		}
+		return rep, err
+	}
+	// Strict gate: every user-kind pointer in the database must show up as a
+	// pointer doc in this folder listing, and nothing else may. A mismatch means
+	// the wrong database or folder, or a pointer doc that went missing.
+	if !cfg.AllowNoPointerOverlap {
+		if rep.UserPointers == 0 {
+			return rep, errors.New("nlmcleanup: apply refused: the database holds no user-kind pointers " +
+				"(wrong database? pass the explicit override only if that is expected)")
+		}
+		if rep.PointerDocsListed != rep.UserPointers {
+			return rep, fmt.Errorf("nlmcleanup: apply refused: pointer docs found in the listing = %d but user-kind pointers in the database = %d "+
+				"(wrong database or folder, or a pointer doc is missing; pass the explicit override only if that is expected)",
+				rep.PointerDocsListed, rep.UserPointers)
+		}
 	}
 	runErr := c.apply(ctx, cands, &rep)
 	if verr := c.verifyNoConflicts(ctx, &rep); verr != nil {

@@ -68,6 +68,9 @@ type fakePointers struct {
 	ids   map[string]struct{}
 	err   error
 	onRef func(id string) // optional trace hook for Referenced calls
+
+	userCount    int
+	userCountSet bool
 }
 
 func newFakePointers(ids ...string) *fakePointers {
@@ -76,6 +79,20 @@ func newFakePointers(ids ...string) *fakePointers {
 		p.ids[id] = struct{}{}
 	}
 	return p
+}
+
+// UserPointerCount is the number of user-kind pointers; unless a test sets
+// userCount, every fake pointer counts as a user pointer.
+func (p *fakePointers) UserPointerCount(ctx context.Context) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return 0, p.err
+	}
+	if p.userCountSet {
+		return p.userCount, nil
+	}
+	return len(p.ids), nil
 }
 
 func (p *fakePointers) add(id string) {
@@ -278,8 +295,9 @@ func TestDryRun_ReportsDistributionAndWritesNothing(t *testing.T) {
 			t.Fatalf("Skipped[%s] = %d, want %d (all: %v)", reason, rep.Skipped[reason], want, rep.Skipped)
 		}
 	}
-	// sample mode: at most SamplePerScope exports per scope, never all.
-	if len(d.exports) > 2*len(cfg.ScopeID8s) {
+	// sample mode: at most SamplePerScope exports per scope, never all; plus the
+	// bounded sample of the two kept classes (one doc each here).
+	if len(d.exports) > 2*len(cfg.ScopeID8s)+2 {
 		t.Fatalf("sample mode exported %d files", len(d.exports))
 	}
 	if rep.Trashed != 0 || rep.Estimate.TrashCalls != 5 {
@@ -838,6 +856,163 @@ func TestDryRun_SkipDetailReportsShapesRangeAndPointers(t *testing.T) {
 				t.Fatalf("shape %q contains a display name", shape)
 			}
 		}
+	}
+}
+
+// ---- strict pointer gate: pointer docs listed == user pointers in the database ----
+
+func TestApply_PointerGateEqualCountsProceed(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t) // 4 pointer docs listed, 4 user pointers
+	cfg.Apply = true
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("equal counts must proceed: %v", err)
+	}
+	if rep.PointerDocsListed != 4 || rep.UserPointers != 4 || len(d.trashedIDs()) == 0 {
+		t.Fatalf("listed=%d user=%d trashed=%v", rep.PointerDocsListed, rep.UserPointers, d.trashedIDs())
+	}
+}
+
+func TestApply_PointerGateOneMissingFromListingRefuses(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	cfg.Pointers = newFakePointers("keep-1", "keep-2", "keep-3", "keep-4", "gone-5") // 5 in DB, 4 listed
+	_, err := New(d, cfg).Run(context.Background())
+	if err == nil {
+		t.Fatal("a pointer doc missing from the listing must refuse apply")
+	}
+	if !strings.Contains(err.Error(), "4") || !strings.Contains(err.Error(), "5") {
+		t.Fatalf("error must print both numbers: %v", err)
+	}
+	if len(d.trashedIDs()) != 0 {
+		t.Fatalf("refused run trashed %v", d.trashedIDs())
+	}
+	cfg.AllowNoPointerOverlap = true
+	if _, err := New(d, cfg).Run(context.Background()); err != nil {
+		t.Fatalf("explicit override must be accepted: %v", err)
+	}
+}
+
+func TestApply_PointerGateMoreListedThanUserPointersRefuses(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	p := newFakePointers("keep-1", "keep-2", "keep-3", "keep-4")
+	p.userCount, p.userCountSet = 3, true // e.g. one listed doc is a group pointer
+	cfg.Pointers = p
+	if _, err := New(d, cfg).Run(context.Background()); err == nil {
+		t.Fatal("unequal counts (either direction) must refuse apply")
+	}
+}
+
+func TestApply_PointerGateZeroUserPointersRefusesUnlessOverridden(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	cfg.Exclude = map[string]struct{}{"unrelated": {}} // nothing listed is a pointer doc: 0 listed, 0 in the database
+	p := newFakePointers()
+	p.userCount, p.userCountSet = 0, true
+	cfg.Pointers = p
+	if _, err := New(d, cfg).Run(context.Background()); err == nil {
+		t.Fatal("zero user pointers in the database must refuse apply (wrong database?)")
+	}
+	if len(d.trashedIDs()) != 0 {
+		t.Fatalf("refused run trashed %v", d.trashedIDs())
+	}
+	cfg.AllowNoPointerOverlap = true
+	if _, err := New(d, cfg).Run(context.Background()); err != nil {
+		t.Fatalf("override: %v", err)
+	}
+}
+
+func TestRun_UserPointerCountErrorAborts(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	cfg.Pointers.(*fakePointers).err = errors.New("db down")
+	if _, err := New(d, cfg).Run(context.Background()); err == nil || len(d.trashedIDs()) != 0 {
+		t.Fatalf("err=%v trashed=%v", err, d.trashedIDs())
+	}
+}
+
+func TestDryRun_ReportsPointerCounts(t *testing.T) {
+	cfg := baseConfig(t)
+	cfg.ContentCheck = ContentSample
+	rep, err := New(standardDrive(), cfg).Run(context.Background())
+	if err != nil || rep.UserPointers != 4 || rep.PointerDocsListed != 4 {
+		t.Fatalf("rep user=%d listed=%d err=%v", rep.UserPointers, rep.PointerDocsListed, err)
+	}
+}
+
+// ---- dry-run sampling of the classes the tool keeps (name_no_dash, modified_after_create) ----
+
+func TestDryRun_SamplesKeptClassesWithoutChangingTheirFate(t *testing.T) {
+	d := standardDrive()
+	d.content["mod-1"] = "someone wrote this" // modified doc with real content
+	cfg := baseConfig(t)
+	cfg.ContentCheck = ContentSample
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	nd, md := rep.SkipSample[SkipNameNoDash], rep.SkipSample[SkipModified]
+	if nd == nil || nd.Checked != 1 || nd.Blank != 1 || nd.NotBlank != 0 || nd.Lens["3"] != 1 {
+		t.Fatalf("name_no_dash sample = %+v", nd)
+	}
+	if md == nil || md.Checked != 1 || md.NotBlank != 1 || md.Blank != 0 {
+		t.Fatalf("modified sample = %+v", md)
+	}
+	// Fate unchanged: still skipped, still counted, never a candidate.
+	if rep.Skipped[SkipNameNoDash] != 1 || rep.Skipped[SkipModified] != 1 || len(d.trashedIDs()) != 0 {
+		t.Fatalf("skipped=%v trashed=%v", rep.Skipped, d.trashedIDs())
+	}
+	// The scope sample counters are not polluted by the extra sampling.
+	if rep.SampleChecked == 0 || rep.SampleChecked > 4 {
+		t.Fatalf("SampleChecked = %d", rep.SampleChecked)
+	}
+}
+
+func TestApply_NeverExportsKeptClasses(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	if _, err := New(d, cfg).Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, id := range d.exports {
+		if id == "nodash-1" || id == "mod-1" {
+			t.Fatalf("apply exported a kept-class doc %s", id)
+		}
+	}
+}
+
+func TestDryRun_KeptClassSamplingIsBoundedAndSpread(t *testing.T) {
+	d := &fakeDrive{folderFound: true}
+	for i := 0; i < 100; i++ {
+		d.files = append(d.files, blankDoc(fmt.Sprintf("nd-%03d", i), "user-"+scopeA, i%9))
+	}
+	d.files = append(d.files, blankDoc("keep-1", "user-"+scopeA+"-x", -5))
+	cfg := baseConfig(t)
+	cfg.ContentCheck = ContentSample
+	cfg.Exclude = map[string]struct{}{"keep-1": {}}
+	cfg.Pointers = newFakePointers("keep-1")
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := rep.SkipSample[SkipNameNoDash]; got == nil || got.Checked != keptClassSamples {
+		t.Fatalf("sample = %+v, want exactly %d checked", got, keptClassSamples)
+	}
+	var picked []string
+	for _, id := range d.exports {
+		if strings.HasPrefix(id, "nd-") {
+			picked = append(picked, id)
+		}
+	}
+	if len(picked) != keptClassSamples || picked[0] == picked[1] || picked[len(picked)-1] < "nd-050" {
+		t.Fatalf("sample not spread across the listing: %v", picked)
 	}
 }
 

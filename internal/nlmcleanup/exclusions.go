@@ -29,6 +29,16 @@ func (p DBPointers) Referenced(ctx context.Context, driveDocID string) (bool, er
 	return true, nil
 }
 
+// UserPointerCount returns how many user-kind pointers nlm_notebooks holds
+// (all tenants). Only a count is read.
+func (p DBPointers) UserPointerCount(ctx context.Context) (int, error) {
+	var n int
+	if err := p.DB.QueryRowContext(ctx, `SELECT count(*) FROM nlm_notebooks WHERE scope_kind = 'user'`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count user pointers: %w", err)
+	}
+	return n, nil
+}
+
 // All returns every referenced drive_doc_id (see LoadExclusions).
 func (p DBPointers) All(ctx context.Context) (map[string]struct{}, error) {
 	return LoadExclusions(ctx, p.DB)

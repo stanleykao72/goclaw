@@ -231,7 +231,7 @@ func nlmCleanupCmd() *cobra.Command {
 	f.BoolVar(&o.InspectPointers, "inspect-pointers", false, "read-only: look up each nlm_notebooks doc on Drive (GET only) and report status, folder and title shape; needs --tenant-slug to say whether it sits in the listed user folder")
 	f.StringVar(&o.OnlyIDsFile, "only-ids-file", "", "with --untrash-from-log: restore only the ids listed in this file (one per line) that also have a trashed line in the logs; --verify-log writes such a file (conflicts-*.txt) when it finds conflicts")
 	f.StringVar(&o.UntrashFromLog, "untrash-from-log", "", "restore mode: batch-log directory; moves the ids this tool trashed back out of the Drive trash (dry-run unless --apply)")
-	f.BoolVar(&o.AllowNoPointerOverlap, "allow-no-pointer-overlap", false, "apply even if no listed doc is referenced by nlm_notebooks (normally means the wrong DB or folder)")
+	f.BoolVar(&o.AllowNoPointerOverlap, "allow-no-pointer-overlap", false, "skip the strict pointer gate (apply normally requires: pointer docs found in the listing == user-kind pointers in nlm_notebooks, and both non-zero); a mismatch normally means the wrong DB or folder, or a missing pointer doc. Do not use it unless that is understood")
 	return cmd
 }
 
@@ -434,7 +434,16 @@ func printCleanupReport(r nlmcleanup.Report, o *nlmCleanupOpts) {
 	for _, k := range sortedKeys(r.Skipped) {
 		fmt.Printf("  %-24s %d\n", k, r.Skipped[k])
 	}
-	fmt.Printf("pointer docs found in the listing (any scope): %d\n", r.PointerDocsListed)
+	fmt.Printf("pointer docs found in the listing (any scope): %d | user-kind pointers in the database: %d (apply requires these to be equal and non-zero)\n", r.PointerDocsListed, r.UserPointers)
+	for _, k := range []string{nlmcleanup.SkipNameNoDash, nlmcleanup.SkipModified} {
+		if s := r.SkipSample[k]; s != nil {
+			fmt.Printf("  kept-class sample %-22s checked %d | blank %d | NOT blank %d | errors %d | byte lengths:", k, s.Checked, s.Blank, s.NotBlank, s.Errors)
+			for _, l := range sortedKeys(s.Lens) {
+				fmt.Printf(" %s=%d", l, s.Lens[l])
+			}
+			fmt.Println("  (never trashed; informational)")
+		}
+	}
 	for _, k := range sortedKeys(r.Skipped) {
 		d := r.SkipDetail[k]
 		if d == nil {
