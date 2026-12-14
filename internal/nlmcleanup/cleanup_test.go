@@ -32,6 +32,7 @@ type fakeDrive struct {
 	exports     []string
 	onTrash     func(id string) // hook (e.g. cancel ctx)
 	trashErr    error
+	exportAll   error // returned by every ExportText when set
 }
 
 func (d *fakeDrive) FindFolderPath(ctx context.Context, path []string) (string, bool, error) {
@@ -73,6 +74,9 @@ func (d *fakeDrive) ExportText(ctx context.Context, id string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.exports = append(d.exports, id)
+	if d.exportAll != nil {
+		return "", d.exportAll
+	}
 	if err := d.exportErr[id]; err != nil {
 		return "", err
 	}
@@ -357,6 +361,42 @@ func TestApply_TrashErrorStopsAndReports(t *testing.T) {
 	}
 	if rep.Trashed != 0 {
 		t.Fatalf("Trashed = %d", rep.Trashed)
+	}
+}
+
+// MINOR-4: quota exhaustion in ANY stage stops the run with an error instead
+// of spinning through every remaining candidate.
+func TestRun_QuotaExhaustedStopsInSampleAndApply(t *testing.T) {
+	for _, apply := range []bool{false, true} {
+		d := standardDrive()
+		d.exportAll = fmt.Errorf("export: %w", ErrQuotaExhausted)
+		cfg := baseConfig(t)
+		cfg.Apply = apply
+		if !apply {
+			cfg.ContentCheck = ContentSample
+		}
+		_, err := New(d, cfg).Run(context.Background())
+		if !errors.Is(err, ErrQuotaExhausted) {
+			t.Fatalf("apply=%v: err = %v, want ErrQuotaExhausted", apply, err)
+		}
+		if len(d.exports) != 1 {
+			t.Fatalf("apply=%v: %d exports after quota error, want 1 (stop at once)", apply, len(d.exports))
+		}
+	}
+}
+
+func TestApply_ConsecutiveExportErrorsAbort(t *testing.T) {
+	d := standardDrive()
+	d.exportAll = errors.New("export 500")
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	cfg.MaxConsecutiveErrors = 2
+	_, err := New(d, cfg).Run(context.Background())
+	if err == nil {
+		t.Fatal("repeated export errors must abort the run with an error")
+	}
+	if len(d.exports) != 2 {
+		t.Fatalf("exports = %d, want 2 (abort at the threshold)", len(d.exports))
 	}
 }
 

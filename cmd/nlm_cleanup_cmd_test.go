@@ -20,6 +20,8 @@ func TestNLMCleanupOpts_Validate(t *testing.T) {
 		"bad content-check":       func(o *nlmCleanupOpts) { o.ContentCheck = "none" },
 		"apply needs content all": func(o *nlmCleanupOpts) { o.Apply = true; o.ContentCheck = "sample" },
 		"apply needs log dir":     func(o *nlmCleanupOpts) { o.Apply = true; o.ContentCheck = "all"; o.LogDir = "" },
+		"rps above cap":           func(o *nlmCleanupOpts) { o.RPS = 11 },
+		"rps negative":            func(o *nlmCleanupOpts) { o.RPS = -1 },
 	}
 	for name, mutate := range cases {
 		o := ok()

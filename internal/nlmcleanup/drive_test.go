@@ -2,6 +2,7 @@ package nlmcleanup
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -34,7 +35,8 @@ func (f *fakeDoer) Do(req *http.Request) (*http.Response, error) {
 }
 
 func resp(status int, body string) *http.Response {
-	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}
+	// ContentLength -1 = unknown, as net/http reports for chunked bodies.
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), ContentLength: -1}
 }
 
 func newTestClient(d *fakeDoer) *DriveClient {
@@ -149,6 +151,69 @@ func TestDoer_RetriesRateLimitThenSucceeds(t *testing.T) {
 	}
 	if calls != 3 {
 		t.Fatalf("calls = %d, want 3", calls)
+	}
+}
+
+// errReader yields some bytes, then fails like a connection reset mid-body.
+type errReader struct {
+	data []byte
+	done bool
+}
+
+func (r *errReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, io.ErrUnexpectedEOF
+	}
+	r.done = true
+	return copy(p, r.data), nil
+}
+
+// MAJOR-2: a 200 whose body read fails midway must be an ERROR, never an empty
+// (hence "blank") export.
+func TestExportText_BodyReadErrorIsError(t *testing.T) {
+	for name, body := range map[string][]byte{"partial": []byte("hel"), "zero bytes": nil} {
+		d := &fakeDoer{handler: func(req *http.Request, _ string) *http.Response {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(&errReader{data: body}), Header: make(http.Header), ContentLength: -1}
+		}}
+		text, err := newTestClient(d).ExportText(context.Background(), "F")
+		if err == nil {
+			t.Fatalf("%s: read failure swallowed, got text %q", name, text)
+		}
+	}
+}
+
+func TestExportText_ContentLengthMismatchIsError(t *testing.T) {
+	d := &fakeDoer{handler: func(req *http.Request, _ string) *http.Response {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header), ContentLength: 3}
+	}}
+	if text, err := newTestClient(d).ExportText(context.Background(), "F"); err == nil {
+		t.Fatalf("truncated body (declared 3, got 0) accepted as %q", text)
+	}
+}
+
+func TestDoer_QuotaExhaustedIsSentinelAndNotRetried(t *testing.T) {
+	for _, reason := range []string{"dailyLimitExceeded", "quotaExceeded"} {
+		d := &fakeDoer{handler: func(req *http.Request, _ string) *http.Response {
+			return resp(403, `{"error":{"code":403,"errors":[{"reason":"`+reason+`"}]}}`)
+		}}
+		_, err := newTestClient(d).ExportText(context.Background(), "F")
+		if !errors.Is(err, ErrQuotaExhausted) {
+			t.Fatalf("%s: err = %v, want ErrQuotaExhausted", reason, err)
+		}
+		if len(d.reqs) != 1 {
+			t.Fatalf("%s: %d requests, want 1 (no retry)", reason, len(d.reqs))
+		}
+	}
+}
+
+func TestNewDriveClient_DefaultHTTPClientHasTimeout(t *testing.T) {
+	c := NewDriveClient(staticToken{}, nil)
+	hc, ok := c.http.(*http.Client)
+	if !ok || hc.Timeout <= 0 {
+		t.Fatalf("default client = %#v, want *http.Client with a Timeout", c.http)
+	}
+	if hc == http.DefaultClient {
+		t.Fatal("must not use http.DefaultClient (no timeout)")
 	}
 }
 

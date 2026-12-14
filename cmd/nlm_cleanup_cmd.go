@@ -18,6 +18,9 @@ import (
 	"github.com/nextlevelbuilder/goclaw/internal/nlmdoc"
 )
 
+// nlmCleanupMaxRPS caps --rps: the rclone GCP project's Drive quota is shared.
+const nlmCleanupMaxRPS = 10
+
 // nlmCleanupOpts are the parsed flags of `goclaw nlm-cleanup`.
 type nlmCleanupOpts struct {
 	TenantSlug     string
@@ -52,6 +55,9 @@ func (o *nlmCleanupOpts) validate() error {
 	}
 	if o.Apply && o.ContentCheck != nlmcleanup.ContentAll {
 		return fmt.Errorf("--apply requires --content-check=all")
+	}
+	if o.RPS < 0 || o.RPS > nlmCleanupMaxRPS {
+		return fmt.Errorf("--rps must be between 0 and %d (the Drive quota is shared with other rclone users)", nlmCleanupMaxRPS)
 	}
 	if o.Apply && strings.TrimSpace(o.LogDir) == "" {
 		return fmt.Errorf("--apply requires --log-dir")

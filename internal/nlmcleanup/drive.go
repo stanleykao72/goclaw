@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ const (
 	mimeFolder = "application/vnd.google-apps.folder"
 	mimeText   = "text/plain"
 
+	httpTimeout  = 60 * time.Second
 	listPageSize = 1000
 	maxRetries   = 6
 	retryMax     = 20 * time.Second
@@ -46,7 +48,9 @@ type DriveClient struct {
 // NewDriveClient builds a client. A nil http client uses http.DefaultClient.
 func NewDriveClient(tokens TokenSource, client httpDoer) *DriveClient {
 	if client == nil {
-		client = http.DefaultClient
+		// Never http.DefaultClient: it has no timeout, so a stalled connection
+		// would block the run forever.
+		client = &http.Client{Timeout: httpTimeout}
 	}
 	return &DriveClient{tokens: tokens, http: client, retryBase: 2 * time.Second}
 }
@@ -64,6 +68,29 @@ type driveErrBody struct {
 			Reason string `json:"reason"`
 		} `json:"errors"`
 	} `json:"error"`
+}
+
+// ErrQuotaExhausted marks a Drive quota that retrying cannot fix (daily limit,
+// project quota). Callers must stop the run on it.
+var ErrQuotaExhausted = errors.New("drive quota exhausted")
+
+// isQuotaExhausted detects the non-retriable quota 403s (distinct from the
+// per-minute rate limit handled by isRateLimited).
+func isQuotaExhausted(status int, body []byte) bool {
+	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
+		return false
+	}
+	var e driveErrBody
+	if json.Unmarshal(body, &e) != nil {
+		return false
+	}
+	for _, s := range e.Error.Errors {
+		switch s.Reason {
+		case "dailyLimitExceeded", "dailyLimitExceededUnreg", "quotaExceeded", "teamDriveFileLimitExceeded":
+			return true
+		}
+	}
+	return false
 }
 
 func isRateLimited(status int, body []byte) bool {
@@ -115,10 +142,21 @@ func (c *DriveClient) do(ctx context.Context, method, rawURL string, body []byte
 			}
 			continue
 		}
-		b, _ := io.ReadAll(resp.Body)
+		b, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			// A body read that fails (connection reset mid-stream) or comes up
+			// short must never look like a successful, possibly-empty export.
+			if readErr != nil {
+				return nil, fmt.Errorf("drive %s: read body: %w", method, readErr)
+			}
+			if resp.ContentLength >= 0 && int64(len(b)) != resp.ContentLength {
+				return nil, fmt.Errorf("drive %s: body length %d != Content-Length %d", method, len(b), resp.ContentLength)
+			}
 			return b, nil
+		}
+		if isQuotaExhausted(resp.StatusCode, b) {
+			return nil, fmt.Errorf("drive %s: status %d: %w", method, resp.StatusCode, ErrQuotaExhausted)
 		}
 		if resp.StatusCode == http.StatusUnauthorized && !reauthed {
 			reauthed = true

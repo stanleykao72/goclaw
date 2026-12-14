@@ -61,6 +61,8 @@ const (
 // has never been appended to (appends are update-media calls that bump it).
 const unmodifiedTolerance = 5 * time.Second
 
+const defaultMaxConsecutiveErrors = 10
+
 // File is the Drive metadata the cleaner needs.
 type File struct {
 	ID       string
@@ -97,6 +99,9 @@ type Config struct {
 	BatchSize int
 	// MaxTrash stops after this many trashes (0 = no cap).
 	MaxTrash int
+	// MaxConsecutiveErrors aborts after this many export failures in a row
+	// (default 10).
+	MaxConsecutiveErrors int
 	// RPS is the Drive request rate used by the default limiter and the estimate.
 	RPS float64
 	// PageSize is the list page size assumed by the estimate (default 1000).
@@ -248,8 +253,7 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 	rep.Estimate = estimate(rep.Listed, rep.Matched, cfg.PageSize, cfg.ContentCheck, cfg.RPS)
 
 	if !cfg.Apply {
-		c.sample(ctx, cands, &rep)
-		return rep, nil
+		return rep, c.sample(ctx, cands, &rep)
 	}
 	return rep, c.apply(ctx, cands, &rep)
 }
@@ -286,29 +290,53 @@ func (c *Cleaner) classify(f File) (candidate, string) {
 
 // sample exports up to SamplePerScope candidates per scope (dry-run only) so
 // the "blank docs are really blank" assumption is checked without 240k exports.
-func (c *Cleaner) sample(ctx context.Context, cands []candidate, rep *Report) {
+func (c *Cleaner) sample(ctx context.Context, cands []candidate, rep *Report) error {
 	if c.cfg.ContentCheck != ContentSample {
-		return
+		return nil
 	}
 	perScope := map[string]int{}
+	errStreak := 0
 	for _, cand := range cands {
 		if perScope[cand.scope] >= c.cfg.SamplePerScope {
 			continue
 		}
 		if ctx.Err() != nil || c.cfg.Wait(ctx) != nil {
-			return
+			return nil
 		}
 		perScope[cand.scope]++
 		rep.SampleChecked++
 		text, err := c.drive.ExportText(ctx, cand.ID)
 		if err != nil {
 			rep.Skipped[SkipContentCheckError]++
+			if abort := c.exportFailure(err, &errStreak); abort != nil {
+				return abort
+			}
 			continue
 		}
+		errStreak = 0
 		if !isBlank(text) {
 			rep.SampleNonEmpty++
 		}
 	}
+	return nil
+}
+
+// exportFailure decides whether a failed export must stop the run: a quota
+// error always does, and so do MaxConsecutiveErrors failures in a row (a broken
+// network or auth would otherwise burn through every remaining candidate).
+func (c *Cleaner) exportFailure(err error, streak *int) error {
+	if errors.Is(err, ErrQuotaExhausted) {
+		return fmt.Errorf("export: %w", err)
+	}
+	*streak++
+	limit := c.cfg.MaxConsecutiveErrors
+	if limit <= 0 {
+		limit = defaultMaxConsecutiveErrors
+	}
+	if *streak >= limit {
+		return fmt.Errorf("export failed %d times in a row, aborting: %w", *streak, err)
+	}
+	return nil
 }
 
 // isBlank reports whether exported text has no content (BOM and whitespace only).
@@ -326,6 +354,7 @@ type logLine struct {
 func (c *Cleaner) apply(ctx context.Context, cands []candidate, rep *Report) error {
 	cfg := c.cfg
 	var batch []candidate
+	errStreak := 0
 	flush := func() error {
 		if len(batch) == 0 {
 			return nil
@@ -354,8 +383,15 @@ func (c *Cleaner) apply(ctx context.Context, cands []candidate, rep *Report) err
 				return nil
 			}
 			rep.Skipped[SkipContentCheckError]++
+			if abort := c.exportFailure(err, &errStreak); abort != nil {
+				if ferr := flush(); ferr != nil {
+					return ferr
+				}
+				return abort
+			}
 			continue
 		}
+		errStreak = 0
 		if !isBlank(text) {
 			rep.Skipped[SkipContentNonEmpty]++
 			continue
