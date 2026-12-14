@@ -56,6 +56,22 @@ func TestDefaultNLMRunner_StderrInError(t *testing.T) {
 	}
 }
 
+// End to end: a fake cookie / token printed by the subprocess must not reach
+// the returned error (hence never the log line built from it).
+func TestDefaultNLMRunner_FakeCookieNeverInError(t *testing.T) {
+	_, err := defaultNLMRunner(context.Background(), "sh", []string{"-c",
+		"echo 'Cookie: SID=FAKESIDVALUE0123456789abcdef; __Secure-1PSIDTS=FAKEPSIDTS9876543210zyxwvu' >&2; " +
+			"echo 'token=FAKETOKEN123456 Authorization: Bearer FAKEBEARER0123456789abcdefghij' >&2; exit 1"})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	for _, leak := range []string{"FAKESIDVALUE", "FAKEPSIDTS", "FAKETOKEN", "FAKEBEARER"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("secret %q leaked into error: %s", leak, err.Error())
+		}
+	}
+}
+
 func TestIsNLMAuthError(t *testing.T) {
 	yes := []string{
 		"exit status 1: Authentication expired. Run 'nlm login'",
