@@ -149,8 +149,10 @@ func NewNotebookProvisioner(ptrStore store.NotebookPointerStore, docs nlmdoc.Doc
 //
 // LAZY-CREATE ORDER (on a pointer miss):
 //  1. EnsureFolder  goclaw-memory/<tenantSlug>/<scopeKind>/   (idempotent)
-//  2. CreateDoc     "<scopeKind>-<id8>-<displayName>"          (Drive Doc)
-//  3. nlm notebook create  → notebookID
+//  2. nlm notebook create  → notebookID   (before the Doc: auth failures
+//     surface here and must not cost a Drive Doc)
+//  3. CreateDoc     "<scopeKind>-<id8>-<displayName>"          (Drive Doc,
+//     name-idempotent: reuses an existing Doc with the same title)
 //  4. nlm source add --drive <docID> --type doc
 //  5. store.Create  (INSERT ... ON CONFLICT DO NOTHING + re-SELECT)
 //
@@ -159,8 +161,8 @@ func NewNotebookProvisioner(ptrStore store.NotebookPointerStore, docs nlmdoc.Doc
 // 1-4, but step 5 is arbitrated by the UNIQUE(tenant,kind,scope_id) constraint:
 // store.Create returns the single winning row. If the returned row's
 // notebook_id differs from the one WE just created, a racer won — we delete our
-// orphaned notebook (and leave the Doc; folder/Doc creation is idempotent and a
-// stray Doc is harmless and human-inspectable) and return the winner's pair.
+// orphaned notebook (the Doc is shared: CreateDoc reuses the same-titled Doc,
+// so racers normally converge on one) and return the winner's pair.
 // This keeps the operation idempotent without needing a DB advisory lock,
 // preserving the db-less injectable test design.
 //
@@ -189,17 +191,24 @@ func (p *NotebookProvisioner) GetOrCreateScopeNotebook(ctx context.Context, tena
 		return "", "", fmt.Errorf("ensure folder: %w", err)
 	}
 
-	// 2. Drive Doc.
 	title := nlmdoc.DocName(scopeKind, scopeID, displayName)
-	docID, err := p.docs.CreateDoc(ctx, folderID, title, "")
-	if err != nil {
-		return "", "", fmt.Errorf("create doc: %w", err)
-	}
 
-	// 3. NotebookLM notebook.
+	// 2. NotebookLM notebook FIRST. It is the step that fails when the nlm
+	// login is rejected; doing it before the Doc means a broken login costs no
+	// Drive Doc per round (the Doc used to be created first and dropped on
+	// failure — ~2,600 blank Docs/day per failing scope).
 	nbID, err := p.notebook.CreateNotebook(ctx, title)
 	if err != nil {
 		return "", "", fmt.Errorf("create notebook: %w", err)
+	}
+
+	// 3. Drive Doc. CreateDoc is name-idempotent (reuses an existing Doc with
+	// the same title in the folder), so a failure in step 4/5 leaves at most
+	// one Doc per scope that the next attempt picks up again.
+	docID, err := p.docs.CreateDoc(ctx, folderID, title, "")
+	if err != nil {
+		p.cleanupNotebook(ctx, nbID)
+		return "", "", fmt.Errorf("create doc: %w", err)
 	}
 
 	// 4. Add the Doc as a --drive source.

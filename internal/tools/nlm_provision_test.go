@@ -55,6 +55,7 @@ type fakeNotebookRunner struct {
 	deleteCalls int32
 	nbCounter   int32
 	addErr      error
+	createErr   error
 }
 
 func (r *fakeNotebookRunner) CreateNotebook(ctx context.Context, title string) (string, error) {
@@ -62,6 +63,9 @@ func (r *fakeNotebookRunner) CreateNotebook(ctx context.Context, title string) (
 	r.mu.Lock()
 	r.ops = append(r.ops, "nbcreate:"+title)
 	r.mu.Unlock()
+	if r.createErr != nil {
+		return "", r.createErr
+	}
 	return fmt.Sprintf("nb-%d", n), nil
 }
 
@@ -175,6 +179,63 @@ func TestGetOrCreate_AddSourceFailureCleansUp(t *testing.T) {
 	// No pointer persisted.
 	if _, ok, _ := st.Get(context.Background(), testTenant(), store.ScopeKindUser, "user-777"); ok {
 		t.Fatal("pointer must not persist when source add fails")
+	}
+}
+
+// A notebook-create failure (e.g. rejected nlm auth) must NOT leave any Drive
+// Doc behind: the notebook is created before the Doc, so every failed round
+// of a broken nlm login costs zero Docs (was: one blank Doc per round).
+func TestGetOrCreate_NotebookCreateFailureLeavesNoDoc(t *testing.T) {
+	st := newFakePointerStore()
+	docs := &fakeDocLibrary{}
+	nb := &fakeNotebookRunner{createErr: fmt.Errorf("nlm auth expired")}
+	p := newProvisioner(st, docs, nb)
+
+	for i := 0; i < 3; i++ {
+		if _, _, err := p.GetOrCreateScopeNotebook(dmCtx(), testTenant(), store.ScopeKindUser, "user-777", ""); err == nil {
+			t.Fatal("expected error when notebook create fails")
+		}
+	}
+	if docs.createCalls != 0 {
+		t.Fatalf("CreateDoc calls = %d, want 0 (no Doc may be created before the notebook exists)", docs.createCalls)
+	}
+	if _, ok, _ := st.Get(context.Background(), testTenant(), store.ScopeKindUser, "user-777"); ok {
+		t.Fatal("pointer must not persist when notebook create fails")
+	}
+}
+
+// When the Doc was created but a later step fails, the notebook is cleaned up
+// and the retry reuses the same Doc (CreateDoc is name-idempotent), so the
+// failure never accumulates Docs. The fake models that idempotency.
+type idempotentDocLibrary struct{ fakeDocLibrary }
+
+func (f *idempotentDocLibrary) CreateDoc(ctx context.Context, folderID, title, initialText string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.docCounter == 0 {
+		f.docCounter++
+		f.createCalls++
+	}
+	f.ops = append(f.ops, "createdoc:"+title)
+	return "doc-1", nil
+}
+
+func TestGetOrCreate_AddSourceFailureDoesNotAccumulateDocs(t *testing.T) {
+	st := newFakePointerStore()
+	docs := &idempotentDocLibrary{}
+	nb := &fakeNotebookRunner{addErr: fmt.Errorf("nlm down")}
+	p := NewNotebookProvisioner(st, docs, nb, "goclaw-memory-test")
+
+	for i := 0; i < 3; i++ {
+		if _, _, err := p.GetOrCreateScopeNotebook(dmCtx(), testTenant(), store.ScopeKindUser, "user-777", ""); err == nil {
+			t.Fatal("expected error when source add fails")
+		}
+	}
+	if docs.createCalls != 1 {
+		t.Fatalf("distinct Docs = %d, want 1 across 3 failed rounds", docs.createCalls)
+	}
+	if nb.deleteCalls != 3 {
+		t.Fatalf("notebook deletes = %d, want 3 (one cleanup per failed round)", nb.deleteCalls)
 	}
 }
 
