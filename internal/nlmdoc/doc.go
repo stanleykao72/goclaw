@@ -329,9 +329,20 @@ func (l *DriveDocLibrary) createFolder(ctx context.Context, name, parent string)
 // multipart upload (metadata + text/plain body, converted to a Doc). The Doc
 // is placed in the folder in one shot via parents in the metadata — no
 // separate move call. Returns the file id.
+//
+// IDEMPOTENT BY NAME: before creating, the folder is searched for a non-trashed
+// Google Doc with the same title; if one exists its id is returned and nothing
+// is created (initialText is NOT applied to a reused Doc). Not atomic: two
+// concurrent first calls for the same title may each create one — the
+// provisioner's pointer UNIQUE constraint arbitrates which Doc is kept.
 func (l *DriveDocLibrary) CreateDoc(ctx context.Context, folderID, title, initialText string) (string, error) {
 	if title == "" {
 		return "", fmt.Errorf("CreateDoc: empty title")
+	}
+	if existing, err := l.findDoc(ctx, folderID, title); err != nil {
+		return "", err
+	} else if existing != "" {
+		return existing, nil
 	}
 	meta := map[string]any{"name": title, "mimeType": mimeGoogleDoc}
 	if folderID != "" {
@@ -375,6 +386,33 @@ func (l *DriveDocLibrary) CreateDoc(ctx context.Context, folderID, title, initia
 		return "", fmt.Errorf("CreateDoc %q: empty id in response", title)
 	}
 	return created.ID, nil
+}
+
+// findDoc returns the id of the oldest non-trashed Google Doc named title in
+// folderID (My Drive root when folderID==""), or "" if none exists.
+func (l *DriveDocLibrary) findDoc(ctx context.Context, folderID, title string) (string, error) {
+	q := fmt.Sprintf("name = %s and mimeType = %s and trashed = false",
+		driveQuote(title), driveQuote(mimeGoogleDoc))
+	if folderID != "" {
+		q += fmt.Sprintf(" and %s in parents", driveQuote(folderID))
+	} else {
+		q += " and 'root' in parents"
+	}
+	u := driveFilesURL + "?" + url.Values{
+		"q":        {q},
+		"fields":   {"files(id,name)"},
+		"orderBy":  {"createdTime"},
+		"pageSize": {"1"},
+	}.Encode()
+
+	var list driveFileList
+	if err := l.doJSON(ctx, http.MethodGet, u, nil, &list); err != nil {
+		return "", err
+	}
+	if len(list.Files) == 0 {
+		return "", nil
+	}
+	return list.Files[0].ID, nil
 }
 
 // AppendText appends text to a Google Doc via read-modify-write: export the

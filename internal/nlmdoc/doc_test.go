@@ -153,7 +153,8 @@ func TestCreateDoc_MultipartRelated(t *testing.T) {
 		t.Fatalf("doc id = %q, want doc123", id)
 	}
 
-	r := doer.reqs[0]
+	// reqs[0] is the by-name lookup (GET); the create POST follows.
+	r := doer.reqs[len(doer.reqs)-1]
 	if r.Method != http.MethodPost {
 		t.Fatalf("method = %s", r.Method)
 	}
@@ -316,5 +317,77 @@ func TestIsRateLimited(t *testing.T) {
 				t.Fatalf("isRateLimited(%d) = %v, want %v", tc.status, got, tc.want)
 			}
 		})
+	}
+}
+
+// fakeDriveDocs is a tiny in-memory Drive: files.list by name returns the docs
+// created so far; upload POST creates one. Lets tests assert CreateDoc is
+// idempotent without a network.
+func fakeDriveDocs(created *[]string, creates *int) func(req *http.Request, body string) (*http.Response, error) {
+	return func(req *http.Request, body string) (*http.Response, error) {
+		if req.Method == http.MethodGet {
+			q := req.URL.Query().Get("q")
+			var files []string
+			for _, name := range *created {
+				if strings.Contains(q, "name = '"+name+"'") {
+					files = append(files, `{"id":"doc-`+name+`","name":"`+name+`"}`)
+				}
+			}
+			return jsonResp(200, `{"files":[`+strings.Join(files, ",")+`]}`), nil
+		}
+		*creates++
+		// name is in the JSON metadata part of the multipart body
+		name := "x"
+		if i := strings.Index(body, `"name":"`); i >= 0 {
+			rest := body[i+len(`"name":"`):]
+			name = rest[:strings.Index(rest, `"`)]
+		}
+		*created = append(*created, name)
+		return jsonResp(200, `{"id":"doc-`+name+`"}`), nil
+	}
+}
+
+func TestCreateDoc_IdempotentByName(t *testing.T) {
+	var created []string
+	var creates int
+	doer := &fakeDoer{handler: fakeDriveDocs(&created, &creates)}
+	lib := newLib(doer)
+
+	id1, err := lib.CreateDoc(context.Background(), "folderA", "user-12345678-a", "")
+	if err != nil {
+		t.Fatalf("first CreateDoc: %v", err)
+	}
+	id2, err := lib.CreateDoc(context.Background(), "folderA", "user-12345678-a", "")
+	if err != nil {
+		t.Fatalf("second CreateDoc: %v", err)
+	}
+	if id1 != id2 {
+		t.Fatalf("ids differ: %q vs %q — second call must reuse the first Doc", id1, id2)
+	}
+	if creates != 1 {
+		t.Fatalf("create POSTs = %d, want exactly 1 across two calls", creates)
+	}
+	// A different title in the same folder still creates a new Doc.
+	if _, err := lib.CreateDoc(context.Background(), "folderA", "user-12345678-b", ""); err != nil {
+		t.Fatalf("third CreateDoc: %v", err)
+	}
+	if creates != 2 {
+		t.Fatalf("create POSTs = %d, want 2 after a distinct title", creates)
+	}
+}
+
+func TestCreateDoc_LookupScopedToFolderAndNotTrashed(t *testing.T) {
+	var created []string
+	var creates int
+	doer := &fakeDoer{handler: fakeDriveDocs(&created, &creates)}
+	lib := newLib(doer)
+	if _, err := lib.CreateDoc(context.Background(), "folderA", "t", ""); err != nil {
+		t.Fatalf("CreateDoc: %v", err)
+	}
+	q := doer.reqs[0].URL
+	for _, want := range []string{"folderA", "trashed", "document"} {
+		if !strings.Contains(q, want) {
+			t.Fatalf("lookup query missing %q: %s", want, q)
+		}
 	}
 }
