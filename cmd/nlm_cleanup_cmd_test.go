@@ -46,6 +46,34 @@ func TestNLMCleanupOpts_Validate(t *testing.T) {
 	}
 }
 
+func TestNLMCleanupOpts_ValidateUntrashMode(t *testing.T) {
+	// Untrash needs only the log dir (no tenant, scopes or database).
+	o := &nlmCleanupOpts{UntrashFromLog: "/tmp/logs", ContentCheck: "sample"}
+	if err := o.validate(); err != nil {
+		t.Fatalf("dry-run untrash rejected: %v", err)
+	}
+	o.Apply = true
+	if err := o.validate(); err != nil {
+		t.Fatalf("apply untrash rejected (no content-check/created-before needed): %v", err)
+	}
+	o.RPS = 11
+	if err := o.validate(); err == nil {
+		t.Fatal("rps cap must also apply to untrash")
+	}
+	// Mixing the trashing selectors with untrash is refused (two modes at once).
+	for name, mutate := range map[string]func(*nlmCleanupOpts){
+		"scope":          func(o *nlmCleanupOpts) { o.ScopeID8s = []string{"b8009f3f"} },
+		"created-before": func(o *nlmCleanupOpts) { o.CreatedBefore = "2026-12-14" },
+		"max-trash":      func(o *nlmCleanupOpts) { o.MaxTrash = 5 },
+	} {
+		m := &nlmCleanupOpts{UntrashFromLog: "/tmp/logs", ContentCheck: "sample"}
+		mutate(m)
+		if err := m.validate(); err == nil {
+			t.Errorf("%s with --untrash-from-log must be refused", name)
+		}
+	}
+}
+
 // The DB target is printed so a wrong database is visible, without credentials.
 func TestDescribeDSN_HidesCredentials(t *testing.T) {
 	for _, dsn := range []string{

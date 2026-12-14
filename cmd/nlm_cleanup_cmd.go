@@ -38,6 +38,8 @@ type nlmCleanupOpts struct {
 	// CreatedBefore is an RFC3339 timestamp or YYYY-MM-DD (UTC); required with --apply.
 	CreatedBefore         string
 	AllowNoPointerOverlap bool
+	// UntrashFromLog is the batch-log directory to restore from (restore mode).
+	UntrashFromLog string
 }
 
 // parseCreatedBefore accepts RFC3339 or a bare UTC date.
@@ -83,6 +85,16 @@ func describeDSN(dsn string) string {
 
 // validate rejects unsafe or incomplete combinations before any I/O.
 func (o *nlmCleanupOpts) validate() error {
+	if o.RPS < 0 || o.RPS > nlmCleanupMaxRPS {
+		return fmt.Errorf("--rps must be between 0 and %d (the Drive quota is shared with other rclone users)", nlmCleanupMaxRPS)
+	}
+	if strings.TrimSpace(o.UntrashFromLog) != "" {
+		// Restore mode: reads batch logs only; no tenant, scopes or database.
+		if len(o.ScopeID8s) > 0 || strings.TrimSpace(o.CreatedBefore) != "" || o.MaxTrash != 0 {
+			return fmt.Errorf("--untrash-from-log cannot be combined with --scope-id8, --created-before or --max-trash")
+		}
+		return nil
+	}
 	if strings.TrimSpace(o.TenantSlug) == "" {
 		return fmt.Errorf("--tenant-slug is required")
 	}
@@ -101,9 +113,6 @@ func (o *nlmCleanupOpts) validate() error {
 	}
 	if o.Apply && o.ContentCheck != nlmcleanup.ContentAll {
 		return fmt.Errorf("--apply requires --content-check=all")
-	}
-	if o.RPS < 0 || o.RPS > nlmCleanupMaxRPS {
-		return fmt.Errorf("--rps must be between 0 and %d (the Drive quota is shared with other rclone users)", nlmCleanupMaxRPS)
 	}
 	if o.Apply && strings.TrimSpace(o.LogDir) == "" {
 		return fmt.Errorf("--apply requires --log-dir")
@@ -128,7 +137,9 @@ func nlmCleanupCmd() *cobra.Command {
 			"user-<id8>- for the given scope id8s, excluding every doc still referenced by nlm_notebooks.\n\n" +
 			"DRY-RUN BY DEFAULT: nothing is written to Drive or disk. With --apply the matching docs are\n" +
 			"moved to the Drive TRASH (recoverable ~30 days; never permanently deleted), in logged batches.\n" +
-			"Re-run after an interrupt: trashed docs drop out of the listing, so it resumes.\n\n" +
+			"Re-run after an interrupt: trashed docs drop out of the listing, so it resumes.\n" +
+			"--untrash-from-log <dir> restores what this tool trashed (ids with a trashed line in its own\n" +
+			"batch logs; dry-run unless --apply; writes restore-NNNNN.jsonl and resumes).\n\n" +
 			"Example (dry-run):\n" +
 			"  goclaw nlm-cleanup --tenant-slug esmith --scope-id8 b8009f3f --scope-id8 83afedce\n",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -153,11 +164,40 @@ func nlmCleanupCmd() *cobra.Command {
 	f.Float64Var(&o.RPS, "rps", 3, "Drive requests per second (also drives the time estimate)")
 	f.StringVar(&o.LogDir, "log-dir", "", "directory for batch-NNNNN.jsonl logs (required with --apply)")
 	f.StringVar(&o.CreatedBefore, "created-before", "", "only docs created before this (RFC3339 or YYYY-MM-DD, UTC); required with --apply")
+	f.StringVar(&o.UntrashFromLog, "untrash-from-log", "", "restore mode: batch-log directory; moves the ids this tool trashed back out of the Drive trash (dry-run unless --apply)")
 	f.BoolVar(&o.AllowNoPointerOverlap, "allow-no-pointer-overlap", false, "apply even if no listed doc is referenced by nlm_notebooks (normally means the wrong DB or folder)")
 	return cmd
 }
 
+// runNLMUntrash restores the ids listed (state "trashed") in this tool's batch
+// logs. It needs no database: only the log directory and Drive access.
+func runNLMUntrash(ctx context.Context, o *nlmCleanupOpts) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	tokens := nlmdoc.NewRcloneTokenSource(strings.TrimSpace(os.Getenv("GOCLAW_NLM_RCLONE_REMOTE")))
+	drive := nlmcleanup.NewDriveClient(tokens, nil)
+	mode := "DRY-RUN (no writes)"
+	if o.Apply {
+		mode = "APPLY (move out of trash)"
+	}
+	fmt.Printf("nlm-cleanup untrash %s | log dir %s | rps %.1f\n", mode, o.UntrashFromLog, o.RPS)
+	rep, err := nlmcleanup.Untrash(ctx, drive, nlmcleanup.UntrashConfig{
+		LogDir: o.UntrashFromLog,
+		Apply:  o.Apply,
+		RPS:    o.RPS,
+	})
+	fmt.Printf("candidates (trashed lines) %d | planned-only (NOT touched) %d | already restored %d | restored %d | failed %d | interrupted %v\n",
+		rep.Candidates, rep.PlannedOnly, rep.AlreadyRestored, rep.Restored, rep.Failed, rep.Interrupted)
+	if rep.PlannedOnly > 0 {
+		fmt.Println("planned-only ids have no trashed line: check them in the Drive trash by hand; the tool does not touch them.")
+	}
+	return err
+}
+
 func runNLMCleanup(ctx context.Context, o *nlmCleanupOpts) error {
+	if strings.TrimSpace(o.UntrashFromLog) != "" {
+		return runNLMUntrash(ctx, o)
+	}
 	cfg, err := config.Load(resolveConfigPath())
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)

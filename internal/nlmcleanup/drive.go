@@ -295,6 +295,14 @@ func (c *DriveClient) ExportText(ctx context.Context, fileID string) (string, er
 	return string(b), nil
 }
 
+// Untrash moves a file back out of the Drive trash. It sends exactly
+// {"trashed":false} and nothing else.
+func (c *DriveClient) Untrash(ctx context.Context, fileID string) error {
+	u := driveFilesURL + "/" + url.PathEscape(fileID) + "?" + url.Values{"fields": {"id"}}.Encode()
+	_, err := c.do(ctx, http.MethodPatch, u, []byte(`{"trashed":false}`), "application/json")
+	return err
+}
+
 // Trash moves a file to the Drive trash (recoverable). It sends exactly
 // {"trashed":true} and nothing else.
 func (c *DriveClient) Trash(ctx context.Context, fileID string) error {
