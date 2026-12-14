@@ -47,6 +47,9 @@ type nlmCleanupOpts struct {
 	// VerifyLog is the batch-log directory to check against nlm_notebooks
 	// (verify mode: database only, never Drive).
 	VerifyLog string
+	// InspectPointers looks up every nlm_notebooks doc on Drive (GET only) and
+	// reports where it lives; no listing, no export, no writes.
+	InspectPointers bool
 }
 
 // parseCreatedBefore accepts RFC3339 or a bare UTC date.
@@ -114,6 +117,16 @@ func (o *nlmCleanupOpts) validate() error {
 	}
 	if strings.TrimSpace(o.OnlyIDsFile) != "" && strings.TrimSpace(o.UntrashFromLog) == "" {
 		return fmt.Errorf("--only-ids-file is only valid together with --untrash-from-log")
+	}
+	if o.InspectPointers {
+		if o.Apply || strings.TrimSpace(o.UntrashFromLog) != "" || strings.TrimSpace(o.VerifyLog) != "" ||
+			len(o.ScopeID8s) > 0 || strings.TrimSpace(o.CreatedBefore) != "" || o.MaxTrash != 0 || strings.TrimSpace(o.OnlyIDsFile) != "" {
+			return fmt.Errorf("--inspect-pointers cannot be combined with --apply, --untrash-from-log, --verify-log, --scope-id8, --created-before, --max-trash or --only-ids-file")
+		}
+		if strings.TrimSpace(o.TenantSlug) == "" {
+			return fmt.Errorf("--inspect-pointers needs --tenant-slug")
+		}
+		return nil
 	}
 	if strings.TrimSpace(o.VerifyLog) != "" {
 		// Verify mode: batch logs vs nlm_notebooks; never touches Drive.
@@ -215,6 +228,7 @@ func nlmCleanupCmd() *cobra.Command {
 	f.StringVar(&o.LogDir, "log-dir", "", "directory for batch-NNNNN.jsonl logs (required with --apply)")
 	f.StringVar(&o.CreatedBefore, "created-before", "", "only docs created before this (RFC3339 or YYYY-MM-DD, UTC); required with --apply")
 	f.StringVar(&o.VerifyLog, "verify-log", "", "verify mode: compare the ids in the batch logs of this directory with the current nlm_notebooks (database only, never Drive); exits non-zero on any overlap")
+	f.BoolVar(&o.InspectPointers, "inspect-pointers", false, "read-only: look up each nlm_notebooks doc on Drive (GET only) and report status, folder and title shape; needs --tenant-slug to say whether it sits in the listed user folder")
 	f.StringVar(&o.OnlyIDsFile, "only-ids-file", "", "with --untrash-from-log: restore only the ids listed in this file (one per line) that also have a trashed line in the logs; --verify-log writes such a file (conflicts-*.txt) when it finds conflicts")
 	f.StringVar(&o.UntrashFromLog, "untrash-from-log", "", "restore mode: batch-log directory; moves the ids this tool trashed back out of the Drive trash (dry-run unless --apply)")
 	f.BoolVar(&o.AllowNoPointerOverlap, "allow-no-pointer-overlap", false, "apply even if no listed doc is referenced by nlm_notebooks (normally means the wrong DB or folder)")
@@ -283,7 +297,55 @@ func runNLMVerifyLog(ctx context.Context, o *nlmCleanupOpts) error {
 	return err
 }
 
+// runNLMInspect reports where each nlm_notebooks doc lives. Drive access is
+// GET-only (GetInfo, FindFolderPath); nothing is listed, exported or written.
+func runNLMInspect(ctx context.Context, o *nlmCleanupOpts) error {
+	cfg, err := config.Load(resolveConfigPath())
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	if cfg.Database.PostgresDSN == "" {
+		return fmt.Errorf("postgres DSN not configured; set GOCLAW_POSTGRES_DSN")
+	}
+	db, err := sql.Open("pgx", cfg.Database.PostgresDSN)
+	if err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	defer db.Close()
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	root := strings.TrimSpace(o.Root)
+	if root == "" {
+		root = strings.TrimSpace(os.Getenv("GOCLAW_NLM_DRIVE_ROOT"))
+	}
+	if root == "" {
+		root = "goclaw-memory"
+	}
+	fmt.Printf("nlm-cleanup inspect-pointers (GET only) | database: %s | root %s | tenant folder %s | rps %.1f\n",
+		describeDSN(cfg.Database.PostgresDSN), root, nlmdoc.SanitizePathSegment(o.TenantSlug), o.RPS)
+	rows, err := nlmcleanup.ListPointerRows(ctx, db)
+	if err != nil {
+		return err
+	}
+	drive := nlmcleanup.NewDriveClient(nlmdoc.NewRcloneTokenSource(strings.TrimSpace(os.Getenv("GOCLAW_NLM_RCLONE_REMOTE"))), nil)
+	listed, found, err := drive.FindFolderPath(ctx, []string{root, nlmdoc.SanitizePathSegment(o.TenantSlug), "user"})
+	if err != nil {
+		return err
+	}
+	if !found {
+		fmt.Println("listed user folder: not found (every doc is reported as outside it)")
+		listed = ""
+	}
+	res := nlmcleanup.InspectPointers(ctx, nlmcleanup.RateLimitedInspector(drive, o.RPS), rows, listed)
+	fmt.Print(nlmcleanup.FormatInspect(res))
+	return ctx.Err()
+}
+
 func runNLMCleanup(ctx context.Context, o *nlmCleanupOpts) error {
+	if o.InspectPointers {
+		return runNLMInspect(ctx, o)
+	}
 	if strings.TrimSpace(o.VerifyLog) != "" {
 		return runNLMVerifyLog(ctx, o)
 	}

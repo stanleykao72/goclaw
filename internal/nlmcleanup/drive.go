@@ -171,12 +171,27 @@ func (c *DriveClient) do(ctx context.Context, method, rawURL string, body []byte
 			continue
 		}
 		// Do not echo the response body into the error: it may carry request echo.
-		return nil, fmt.Errorf("drive %s: status %d", method, resp.StatusCode)
+		return nil, &StatusError{Method: method, Status: resp.StatusCode}
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("drive request exhausted retries")
 	}
 	return nil, lastErr
+}
+
+// StatusError is a non-retryable HTTP failure from Drive. It carries only the
+// method and status (never the response body).
+type StatusError struct {
+	Method string
+	Status int
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("drive %s: status %d", e.Method, e.Status) }
+
+// IsNotFound reports whether err is a Drive 404.
+func IsNotFound(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Status == http.StatusNotFound
 }
 
 func (c *DriveClient) sleep(ctx context.Context, attempt int) bool {

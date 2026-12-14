@@ -90,6 +90,25 @@ func TestNLMCleanupOpts_OnlyIDsFileNeedsUntrashMode(t *testing.T) {
 	}
 }
 
+func TestNLMCleanupOpts_InspectPointersMode(t *testing.T) {
+	ok := &nlmCleanupOpts{InspectPointers: true, TenantSlug: "t", ContentCheck: "sample"}
+	if err := ok.validate(); err != nil {
+		t.Fatalf("inspect-pointers with a tenant rejected: %v", err)
+	}
+	for name, o := range map[string]*nlmCleanupOpts{
+		"no tenant":      {InspectPointers: true, ContentCheck: "sample"},
+		"with apply":     {InspectPointers: true, TenantSlug: "t", Apply: true, ContentCheck: "all", LogDir: "/x", CreatedBefore: "2026-01-01"},
+		"with scope":     {InspectPointers: true, TenantSlug: "t", ScopeID8s: []string{"aaaaaaaa"}, ContentCheck: "sample"},
+		"with untrash":   {InspectPointers: true, TenantSlug: "t", UntrashFromLog: "/x", ContentCheck: "sample"},
+		"with verify":    {InspectPointers: true, TenantSlug: "t", VerifyLog: "/x", ContentCheck: "sample"},
+		"with max-trash": {InspectPointers: true, TenantSlug: "t", MaxTrash: 5, ContentCheck: "sample"},
+	} {
+		if err := o.validate(); err == nil {
+			t.Errorf("%s: --inspect-pointers must be refused", name)
+		}
+	}
+}
+
 func TestNLMCleanupOpts_ValidateVerifyLogMode(t *testing.T) {
 	// Verify needs only the log dir (and the database, loaded at run time).
 	o := &nlmCleanupOpts{VerifyLog: "/tmp/logs", ContentCheck: "sample"}
