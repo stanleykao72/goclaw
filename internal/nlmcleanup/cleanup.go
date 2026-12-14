@@ -59,6 +59,11 @@ const (
 	SkipTooNew            = "created_after_cutoff"
 	SkipReferencedLate    = "referenced_late" // a pointer appeared after the initial snapshot
 	SkipTrashedMeanwhile  = "trashed_meanwhile"
+	// SkipOldestOfTitle: the service's findDoc adopts the OLDEST same-titled doc,
+	// so that one (all of them on a timestamp tie) is never touched: the
+	// adoption window (doc chosen, pointer and content not yet written) cannot
+	// be closed by any check made from outside.
+	SkipOldestOfTitle = "oldest_of_title"
 )
 
 // ErrPointerConflict means a file this tool trashed is referenced by
@@ -80,6 +85,9 @@ type Pointers interface {
 const unmodifiedTolerance = 5 * time.Second
 
 const defaultMaxConsecutiveErrors = 10
+
+// errZeroByteExport marks an export that returned no bytes at all.
+var errZeroByteExport = errors.New("export returned 0 bytes (a blank Doc exports at least a BOM)")
 
 // File is the Drive metadata the cleaner needs.
 type File struct {
@@ -140,6 +148,8 @@ type Config struct {
 	// Wait blocks until the next Drive request may be sent. Nil → rate limiter
 	// from RPS (tests inject a no-op).
 	Wait func(context.Context) error
+	// Now is the clock used to refuse a CreatedBefore in the future (nil → time.Now).
+	Now func() time.Time
 }
 
 // Estimate is the projected Drive call budget for the matched files.
@@ -168,6 +178,39 @@ type Report struct {
 	Estimate       Estimate
 	// Conflicts lists trashed ids found in nlm_notebooks by the post-run check.
 	Conflicts []string
+	// KeptOldest counts candidates kept because they are the oldest doc of
+	// their title (see SkipOldestOfTitle).
+	KeptOldest int
+	// ExportLen is the distribution of exported byte lengths (bucket → count).
+	// Only lengths are recorded, never content.
+	ExportLen map[string]int
+}
+
+// lenBucket maps an exported byte length to a coarse bucket label. "0" and "3"
+// are exact on purpose: 0 bytes is not what a blank Doc exports, and 3 is the
+// BOM alone.
+func lenBucket(n int) string {
+	switch {
+	case n == 0:
+		return "0"
+	case n < 3:
+		return "1-2"
+	case n == 3:
+		return "3"
+	case n <= 8:
+		return "4-8"
+	case n <= 64:
+		return "9-64"
+	default:
+		return "65+"
+	}
+}
+
+func (r *Report) noteLen(n int) {
+	if r.ExportLen == nil {
+		r.ExportLen = map[string]int{}
+	}
+	r.ExportLen[lenBucket(n)]++
 }
 
 // EstimateFor projects the call budget for n files (all listed and matched).
@@ -257,6 +300,14 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 	if len(cfg.ScopeID8s) == 0 {
 		return rep, errors.New("nlmcleanup: no scope id8s configured")
 	}
+	now := time.Now
+	if cfg.Now != nil {
+		now = cfg.Now
+	}
+	if !cfg.CreatedBefore.IsZero() && cfg.CreatedBefore.After(now()) {
+		return rep, fmt.Errorf("nlmcleanup: CreatedBefore %s is in the future; use the time ingest was disabled or earlier",
+			cfg.CreatedBefore.UTC().Format(time.RFC3339))
+	}
 
 	// Every Drive call goes through the limiter, the folder lookup included.
 	if err := cfg.Wait(ctx); err != nil {
@@ -271,8 +322,9 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 		return rep, fmt.Errorf("folder %s not found (this tool never creates folders)", strings.Join(cfg.FolderPath, "/"))
 	}
 
-	// Phase 1: list + classify (read-only).
-	var cands []candidate
+	// Phase 1: list everything first (read-only). The oldest doc per title must
+	// be known before any file can be classified.
+	var listed []File
 	token := ""
 	for {
 		if err := cfg.Wait(ctx); err != nil {
@@ -283,21 +335,28 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 		if err != nil {
 			return rep, fmt.Errorf("list folder: %w", err)
 		}
-		for _, f := range files {
-			rep.Listed++
-			if cand, reason := c.classify(f); reason != "" {
-				rep.Skipped[reason]++
-			} else {
-				cands = append(cands, cand)
-				rep.Matched++
-				rep.ByScope[cand.scope]++
-				rep.ByDay[cand.Created.UTC().Format("2006-01-02")]++
-			}
-		}
+		listed = append(listed, files...)
+		rep.Listed += len(files)
 		if next == "" {
 			break
 		}
 		token = next
+	}
+	// Classify (read-only).
+	var cands []candidate
+	oldest := oldestPerTitle(listed)
+	for _, f := range listed {
+		if cand, reason := c.classify(f, oldest); reason != "" {
+			rep.Skipped[reason]++
+			if reason == SkipOldestOfTitle {
+				rep.KeptOldest++
+			}
+		} else {
+			cands = append(cands, cand)
+			rep.Matched++
+			rep.ByScope[cand.scope]++
+			rep.ByDay[cand.Created.UTC().Format("2006-01-02")]++
+		}
 	}
 	rep.Estimate = estimate(rep.Listed, rep.Matched, cfg.PageSize, cfg.ContentCheck, cfg.RPS)
 
@@ -366,8 +425,33 @@ func loggedIDs(dir string) (map[string]struct{}, error) {
 	return ids, nil
 }
 
+// titleAge is the earliest createdTime among the Google Docs of one title.
+type titleAge struct {
+	earliest time.Time
+	unknown  bool // some doc of the title has no usable createdTime
+}
+
+// oldestPerTitle computes, over ALL listed Google Docs (not just candidates),
+// the earliest createdTime of each exact Name: that is the doc findDoc adopts.
+func oldestPerTitle(files []File) map[string]titleAge {
+	m := map[string]titleAge{}
+	for _, f := range files {
+		if f.MimeType != mimeGoogleDoc {
+			continue
+		}
+		a := m[f.Name]
+		if f.Created.IsZero() {
+			a.unknown = true
+		} else if a.earliest.IsZero() || f.Created.Before(a.earliest) {
+			a.earliest = f.Created
+		}
+		m[f.Name] = a
+	}
+	return m
+}
+
 // classify returns the candidate, or a skip reason.
-func (c *Cleaner) classify(f File) (candidate, string) {
+func (c *Cleaner) classify(f File, oldest map[string]titleAge) (candidate, string) {
 	if f.MimeType != mimeGoogleDoc {
 		return candidate{}, SkipNotGoogleDoc
 	}
@@ -396,6 +480,11 @@ func (c *Cleaner) classify(f File) (candidate, string) {
 	if !c.cfg.CreatedBefore.IsZero() && !f.Created.Before(c.cfg.CreatedBefore) {
 		return candidate{}, SkipTooNew
 	}
+	// Keep the oldest doc of the title (all of them on a tie, and every doc of a
+	// title whose age cannot be established).
+	if a := oldest[f.Name]; a.unknown || !f.Created.After(a.earliest) {
+		return candidate{}, SkipOldestOfTitle
+	}
 	return candidate{File: f, scope: scope}, ""
 }
 
@@ -420,6 +509,14 @@ func (c *Cleaner) sample(ctx context.Context, cands []candidate, rep *Report) er
 		if err != nil {
 			rep.Skipped[SkipContentCheckError]++
 			if abort := c.exportFailure(err, &errStreak); abort != nil {
+				return abort
+			}
+			continue
+		}
+		rep.noteLen(len(text))
+		if len(text) == 0 {
+			rep.Skipped[SkipContentCheckError]++
+			if abort := c.exportFailure(errZeroByteExport, &errStreak); abort != nil {
 				return abort
 			}
 			continue
@@ -588,13 +685,27 @@ func (c *Cleaner) apply(ctx context.Context, cands []candidate, rep *Report) (er
 			}
 			continue
 		}
+		rep.noteLen(len(text))
+		if len(text) == 0 {
+			// A blank Doc exports at least a BOM; 0 bytes means something else
+			// (truncated or empty response) and is never treated as blank.
+			if abort := fail(errZeroByteExport); abort != nil {
+				return abort
+			}
+			continue
+		}
 		errStreak = 0
 		if !isBlank(text) {
 			rep.Skipped[SkipContentNonEmpty]++
 			continue
 		}
 
-		// Last check, immediately before the write.
+		// Take the limiter slot BEFORE the last pointer check so nothing waits
+		// between that check and the PATCH.
+		if werr := cfg.Wait(ctx); werr != nil {
+			rep.Interrupted = true
+			return nil
+		}
 		ref, perr = cfg.Pointers.Referenced(ctx, cand.ID)
 		if perr != nil {
 			if ctx.Err() != nil {
@@ -606,10 +717,6 @@ func (c *Cleaner) apply(ctx context.Context, cands []candidate, rep *Report) (er
 		if ref {
 			rep.Skipped[SkipReferencedLate]++
 			continue
-		}
-		if werr := cfg.Wait(ctx); werr != nil {
-			rep.Interrupted = true
-			return nil
 		}
 		// Write-ahead: a planned line without a trashed line was NOT trashed
 		// (or its Trash call did not return); either way Drive's trash is the

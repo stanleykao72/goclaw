@@ -280,6 +280,13 @@ func printCleanupReport(r nlmcleanup.Report, o *nlmCleanupOpts) {
 	for _, k := range sortedKeys(r.Skipped) {
 		fmt.Printf("  %-24s %d\n", k, r.Skipped[k])
 	}
+	fmt.Printf("kept as the oldest doc of their title (never touched; the service adopts these): %d\n", r.KeptOldest)
+	if len(r.ExportLen) > 0 {
+		fmt.Println("export byte-length distribution (lengths only; 0 bytes is treated as an error, a blank Doc is at least a 3-byte BOM):")
+		for _, k := range sortedKeys(r.ExportLen) {
+			fmt.Printf("  %-6s %d\n", k, r.ExportLen[k])
+		}
+	}
 	if len(r.Conflicts) > 0 {
 		fmt.Printf("CONFLICT: %d trashed doc(s) are referenced by nlm_notebooks: %s\n", len(r.Conflicts), strings.Join(r.Conflicts, ","))
 		fmt.Println("  restore them from the Drive trash by id (see the batch logs).")

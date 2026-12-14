@@ -64,9 +64,10 @@ func (d *fakeDrive) GetMeta(ctx context.Context, id string) (File, error) {
 
 // fakePointers is a mutable stand-in for nlm_notebooks.drive_doc_id.
 type fakePointers struct {
-	mu  sync.Mutex
-	ids map[string]struct{}
-	err error
+	mu    sync.Mutex
+	ids   map[string]struct{}
+	err   error
+	onRef func(id string) // optional trace hook for Referenced calls
 }
 
 func newFakePointers(ids ...string) *fakePointers {
@@ -84,6 +85,9 @@ func (p *fakePointers) add(id string) {
 }
 
 func (p *fakePointers) Referenced(ctx context.Context, id string) (bool, error) {
+	if p.onRef != nil {
+		p.onRef(id)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.err != nil {
@@ -161,7 +165,12 @@ func (d *fakeDrive) ExportText(ctx context.Context, id string) (string, error) {
 	if err := d.exportErr[id]; err != nil {
 		return "", err
 	}
-	return d.content[id], nil
+	// Drive's text export of a blank Doc is at least a BOM; an id with no explicit
+	// content behaves like that. A test sets content[id]="" to model 0 bytes.
+	if c, ok := d.content[id]; ok {
+		return c, nil
+	}
+	return utf8BOM, nil
 }
 
 func (d *fakeDrive) Trash(ctx context.Context, id string) error {
@@ -195,9 +204,10 @@ func baseConfig(t *testing.T) Config {
 	return Config{
 		FolderPath:     []string{"goclaw-memory", "esmith", "user"},
 		ScopeID8s:      []string{scopeA, scopeB},
-		Exclude:        map[string]struct{}{"keep-1": {}},
-		Pointers:       newFakePointers("keep-1"),
-		CreatedBefore:  t0.AddDate(0, 1, 0),
+		Exclude:        map[string]struct{}{"keep-1": {}, "keep-2": {}, "keep-3": {}, "keep-4": {}},
+		Pointers:       newFakePointers("keep-1", "keep-2", "keep-3", "keep-4"),
+		Now:            func() time.Time { return t0.AddDate(0, 0, 30) },
+		CreatedBefore:  t0.AddDate(0, 0, 10),
 		ContentCheck:   ContentAll,
 		SamplePerScope: 2,
 		BatchSize:      2,
@@ -214,13 +224,19 @@ func standardDrive() *fakeDrive {
 			blankDoc("a1", "user-"+scopeA+"-王小明", 0),
 			blankDoc("a2", "user-"+scopeA+"-王小明", 0),
 			blankDoc("b1", "user-"+scopeB+"-李大華", 1),
-			blankDoc("keep-1", "user-"+scopeA+"-王小明", 0), // excluded (in nlm_notebooks)
-			blankDoc("other-1", "user-ffffffff-別人", 0),   // not a failing scope
-			blankDoc("nodash-1", "user-"+scopeA, 0),      // exact name, no dash → uncertain
+			// keep-N are the OLDEST doc of each title (the one the service would
+			// adopt) and are referenced by nlm_notebooks, so the newer duplicates
+			// above are fair game under the keep-oldest-per-title rule.
+			blankDoc("keep-1", "user-"+scopeA+"-王小明", -1), // excluded (in nlm_notebooks)
+			blankDoc("other-1", "user-ffffffff-別人", 0),    // not a failing scope
+			blankDoc("nodash-1", "user-"+scopeA, 0),       // exact name, no dash → uncertain
 			{ID: "folder-x", Name: "user-" + scopeA + "-x", MimeType: "application/vnd.google-apps.folder", Created: t0, Modified: t0},
 			{ID: "mod-1", Name: "user-" + scopeA + "-被改過", MimeType: mimeGoogleDoc, Created: t0, Modified: t0.Add(time.Hour)},
 			blankDoc("nonempty-1", "user-"+scopeA+"-有內文", 0),
 			blankDoc("bom-1", "user-"+scopeB+"-只有BOM", 2),
+			blankDoc("keep-2", "user-"+scopeB+"-李大華", 0),
+			blankDoc("keep-3", "user-"+scopeB+"-只有BOM", 0),
+			blankDoc("keep-4", "user-"+scopeA+"-有內文", -1),
 		},
 	}
 }
@@ -241,8 +257,8 @@ func TestDryRun_ReportsDistributionAndWritesNothing(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("dry-run wrote %d files into LogDir", len(entries))
 	}
-	if rep.Listed != 10 {
-		t.Fatalf("Listed = %d, want 10", rep.Listed)
+	if rep.Listed != 13 {
+		t.Fatalf("Listed = %d, want 13", rep.Listed)
 	}
 	// Candidates: a1 a2 b1 nonempty-1 bom-1 (metadata-level: right doc, right prefix,
 	// unmodified, not excluded). nonempty-1 is only caught by the content check.
@@ -256,7 +272,7 @@ func TestDryRun_ReportsDistributionAndWritesNothing(t *testing.T) {
 		t.Fatalf("ByDay = %v", rep.ByDay)
 	}
 	for reason, want := range map[string]int{
-		SkipExcluded: 1, SkipNameNoDash: 1, SkipNotGoogleDoc: 1, SkipModified: 1, SkipNameNoMatch: 1,
+		SkipExcluded: 4, SkipNameNoDash: 1, SkipNotGoogleDoc: 1, SkipModified: 1, SkipNameNoMatch: 1,
 	} {
 		if rep.Skipped[reason] != want {
 			t.Fatalf("Skipped[%s] = %d, want %d (all: %v)", reason, rep.Skipped[reason], want, rep.Skipped)
@@ -689,6 +705,190 @@ func TestApply_PointerQueryErrorAborts(t *testing.T) {
 	}
 	if len(d.trashedIDs()) != 0 {
 		t.Fatalf("trashed %v with a broken pointer check", d.trashedIDs())
+	}
+}
+
+// ---- MAJOR-N1: the service adopts the OLDEST same-titled doc ----
+
+func TestApply_KeepsOldestDocPerTitle(t *testing.T) {
+	name := "user-" + scopeA + "-王小明"
+	d := &fakeDrive{folderFound: true, files: []File{
+		blankDoc("n3", name, 3), blankDoc("n1", name, 1), blankDoc("n2", name, 2), // listing order is irrelevant
+		blankDoc("solo", "user-"+scopeB+"-李大華", 1), // alone → it IS the oldest → kept
+	}}
+	cfg := baseConfig(t)
+	cfg.Exclude = map[string]struct{}{"keep-1": {}}
+	cfg.Pointers = newFakePointers("keep-1")
+	cfg.AllowNoPointerOverlap = true // these tiny drives hold no referenced doc
+	cfg.Apply = true
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	got := trashedSet(d)
+	if got["n1"] || got["solo"] {
+		t.Fatalf("trashed %v: the oldest doc of each title must stay (the service adopts it)", d.trashedIDs())
+	}
+	if !got["n2"] || !got["n3"] {
+		t.Fatalf("trashed %v: the newer duplicates n2,n3 must go", d.trashedIDs())
+	}
+	if rep.Skipped[SkipOldestOfTitle] != 2 || rep.KeptOldest != 2 {
+		t.Fatalf("Skipped=%v KeptOldest=%d, want 2 kept (n1 and solo)", rep.Skipped, rep.KeptOldest)
+	}
+}
+
+func TestApply_SameTimestampAllKept(t *testing.T) {
+	name := "user-" + scopeA + "-王小明"
+	d := &fakeDrive{folderFound: true, files: []File{
+		blankDoc("t1", name, 1), blankDoc("t2", name, 1), blankDoc("t3", name, 1), blankDoc("later", name, 2),
+	}}
+	cfg := baseConfig(t)
+	cfg.Exclude = map[string]struct{}{"keep-1": {}}
+	cfg.Pointers = newFakePointers("keep-1")
+	cfg.AllowNoPointerOverlap = true // these tiny drives hold no referenced doc
+	cfg.Apply = true
+	if _, err := New(d, cfg).Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := strings.Join(d.trashedIDs(), ","); got != "later" {
+		t.Fatalf("trashed = %s, want only 'later' (t1,t2,t3 share the oldest timestamp, so all stay)", got)
+	}
+}
+
+// The oldest doc counts even when it is not itself a candidate (here: modified),
+// because the service adopts by title and age, not by our candidate rules.
+func TestApply_OldestIsDeterminedAmongAllListedDocsOfTheTitle(t *testing.T) {
+	name := "user-" + scopeA + "-王小明"
+	oldMod := File{ID: "old-modified", Name: name, MimeType: mimeGoogleDoc, Created: t0, Modified: t0.Add(time.Hour)}
+	d := &fakeDrive{folderFound: true, files: []File{oldMod, blankDoc("new1", name, 1)}}
+	cfg := baseConfig(t)
+	cfg.Exclude = map[string]struct{}{"keep-1": {}}
+	cfg.Pointers = newFakePointers("keep-1")
+	cfg.AllowNoPointerOverlap = true // these tiny drives hold no referenced doc
+	cfg.Apply = true
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := strings.Join(d.trashedIDs(), ","); got != "new1" {
+		t.Fatalf("trashed = %s, want new1 (old-modified is older, hence the adoptable one, and is kept)", got)
+	}
+	if rep.Skipped[SkipOldestOfTitle] != 0 {
+		t.Fatalf("Skipped = %v: old-modified is skipped as modified, new1 is not the oldest", rep.Skipped)
+	}
+}
+
+func TestDryRun_ReportsKeptPerTitle(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.ContentCheck = ContentSample
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// In the standard drive every candidate title has an older excluded doc, so nothing is kept for age.
+	if rep.KeptOldest != 0 {
+		t.Fatalf("KeptOldest = %d, want 0", rep.KeptOldest)
+	}
+}
+
+// ---- 0-byte exports and the length distribution ----
+
+func TestApply_ZeroByteExportIsContentCheckErrorNotBlank(t *testing.T) {
+	d := standardDrive()
+	d.content["a1"] = "" // 0 bytes: not what a blank Doc exports (that is at least a BOM)
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if trashedSet(d)["a1"] {
+		t.Fatal("0-byte export must not be treated as blank")
+	}
+	if rep.Skipped[SkipContentCheckError] != 1 {
+		t.Fatalf("Skipped = %v, want content_check_error=1", rep.Skipped)
+	}
+	if rep.ExportLen["0"] != 1 {
+		t.Fatalf("ExportLen = %v, want one 0-byte export recorded", rep.ExportLen)
+	}
+}
+
+func TestDryRun_RecordsExportLengthDistributionOnly(t *testing.T) {
+	d := standardDrive()
+	d.content["a1"] = ""             // 0 bytes
+	d.content["a2"] = "\xEF\xBB\xBF" // exactly the BOM: 3 bytes
+	cfg := baseConfig(t)
+	cfg.ContentCheck = ContentSample
+	cfg.SamplePerScope = 10
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// a1 → 0 bytes; a2 and b1 → exactly the 3-byte BOM; bom-1 (BOM+spaces) and
+	// nonempty-1 ("hello") land in 4-8.
+	if rep.ExportLen["0"] != 1 || rep.ExportLen["3"] != 2 || rep.ExportLen["4-8"] != 2 {
+		t.Fatalf("ExportLen = %v, want 0:1 3:2 4-8:2", rep.ExportLen)
+	}
+	// The map holds counts keyed by a length bucket only, never content.
+	for k := range rep.ExportLen {
+		if strings.ContainsAny(k, "有內文hello") {
+			t.Fatalf("bucket key %q looks like content", k)
+		}
+	}
+}
+
+// ---- the cutoff must not be in the future ----
+
+func TestRun_CreatedBeforeInTheFutureIsRefused(t *testing.T) {
+	for _, apply := range []bool{false, true} {
+		d := standardDrive()
+		cfg := baseConfig(t)
+		cfg.Apply = apply
+		cfg.CreatedBefore = cfg.Now().Add(time.Hour)
+		if _, err := New(d, cfg).Run(context.Background()); err == nil {
+			t.Fatalf("apply=%v: a cutoff in the future must be refused", apply)
+		}
+		if len(d.trashedIDs()) != 0 || len(d.ops) != 0 {
+			t.Fatalf("apply=%v: refused run touched Drive: %v", apply, d.ops)
+		}
+	}
+}
+
+// ---- the limiter slot is taken BEFORE the last pointer check ----
+
+func TestApply_LastPointerCheckIsDirectlyBeforeTrash(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	ptr := cfg.Pointers.(*fakePointers)
+	ptr.onRef = func(id string) {
+		d.mu.Lock()
+		d.ops = append(d.ops, "ptr:"+id)
+		d.mu.Unlock()
+	}
+	cfg.Wait = func(context.Context) error {
+		d.mu.Lock()
+		d.ops = append(d.ops, "wait")
+		d.mu.Unlock()
+		return nil
+	}
+	if _, err := New(d, cfg).Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	checked := 0
+	for i, op := range d.ops {
+		if !strings.HasPrefix(op, "trash:") {
+			continue
+		}
+		checked++
+		id := strings.TrimPrefix(op, "trash:")
+		if i < 2 || d.ops[i-1] != "ptr:"+id || d.ops[i-2] != "wait" {
+			t.Fatalf("trash:%s must be preceded by wait then ptr:%s (nothing waits between the last check and the PATCH); ops=%v", id, id, d.ops)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("nothing was trashed")
 	}
 }
 
