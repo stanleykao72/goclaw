@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -40,6 +41,9 @@ type nlmCleanupOpts struct {
 	AllowNoPointerOverlap bool
 	// UntrashFromLog is the batch-log directory to restore from (restore mode).
 	UntrashFromLog string
+	// VerifyLog is the batch-log directory to check against nlm_notebooks
+	// (verify mode: database only, never Drive).
+	VerifyLog string
 }
 
 // parseCreatedBefore accepts RFC3339 or a bare UTC date.
@@ -57,13 +61,25 @@ func parseCreatedBefore(s string) (time.Time, error) {
 // describeDSN returns "host=… dbname=…" for the report, never credentials, and
 // never echoes input it cannot parse.
 func describeDSN(dsn string) string {
+	const fallback = "host=? dbname=?"
 	dsn = strings.TrimSpace(dsn)
 	host, db := "", ""
 	if strings.Contains(dsn, "://") {
-		if u, err := url.Parse(dsn); err == nil {
-			host, db = u.Host, strings.TrimPrefix(u.Path, "/")
+		u, err := url.Parse(dsn)
+		if err != nil {
+			return fallback
 		}
+		// An '@' that did not end up in userinfo means the authority was split
+		// in the wrong place (e.g. an unescaped '/' in the password).
+		if u.User == nil && strings.Contains(dsn, "@") {
+			return fallback
+		}
+		host, db = u.Host, strings.TrimPrefix(u.Path, "/")
 	} else {
+		// Quotes or escapes make the key=value split unreliable: never guess.
+		if strings.ContainsAny(dsn, `'"\`) {
+			return fallback
+		}
 		for _, kv := range strings.Fields(dsn) {
 			k, v, ok := strings.Cut(kv, "=")
 			if !ok {
@@ -77,16 +93,29 @@ func describeDSN(dsn string) string {
 			}
 		}
 	}
-	if host == "" && db == "" {
-		return "host=? dbname=? (unparseable DSN)"
+	if !dsnHostRe.MatchString(host) || !dsnDBNameRe.MatchString(db) {
+		return fallback
 	}
 	return fmt.Sprintf("host=%s dbname=%s", host, db)
 }
+
+var (
+	dsnHostRe   = regexp.MustCompile(`^(?:[A-Za-z0-9.\-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$`)
+	dsnDBNameRe = regexp.MustCompile(`^[A-Za-z0-9_.\-]+$`)
+)
 
 // validate rejects unsafe or incomplete combinations before any I/O.
 func (o *nlmCleanupOpts) validate() error {
 	if o.RPS < 0 || o.RPS > nlmCleanupMaxRPS {
 		return fmt.Errorf("--rps must be between 0 and %d (the Drive quota is shared with other rclone users)", nlmCleanupMaxRPS)
+	}
+	if strings.TrimSpace(o.VerifyLog) != "" {
+		// Verify mode: batch logs vs nlm_notebooks; never touches Drive.
+		if o.Apply || strings.TrimSpace(o.UntrashFromLog) != "" || len(o.ScopeID8s) > 0 ||
+			strings.TrimSpace(o.CreatedBefore) != "" || o.MaxTrash != 0 {
+			return fmt.Errorf("--verify-log cannot be combined with --apply, --untrash-from-log, --scope-id8, --created-before or --max-trash")
+		}
+		return nil
 	}
 	if strings.TrimSpace(o.UntrashFromLog) != "" {
 		// Restore mode: reads batch logs only; no tenant, scopes or database.
@@ -121,8 +150,12 @@ func (o *nlmCleanupOpts) validate() error {
 		return fmt.Errorf("--apply requires --created-before (cutoff earlier than the fixed version's deploy time)")
 	}
 	if strings.TrimSpace(o.CreatedBefore) != "" {
-		if _, err := parseCreatedBefore(o.CreatedBefore); err != nil {
+		cb, err := parseCreatedBefore(o.CreatedBefore)
+		if err != nil {
 			return err
+		}
+		if cb.After(time.Now()) {
+			return fmt.Errorf("--created-before %s is in the future; use the time ingest was disabled or earlier", cb.UTC().Format(time.RFC3339))
 		}
 	}
 	return nil
@@ -139,7 +172,18 @@ func nlmCleanupCmd() *cobra.Command {
 			"moved to the Drive TRASH (recoverable ~30 days; never permanently deleted), in logged batches.\n" +
 			"Re-run after an interrupt: trashed docs drop out of the listing, so it resumes.\n" +
 			"--untrash-from-log <dir> restores what this tool trashed (ids with a trashed line in its own\n" +
-			"batch logs; dry-run unless --apply; writes restore-NNNNN.jsonl and resumes).\n\n" +
+			"batch logs; dry-run unless --apply; writes restore-NNNNN.jsonl and resumes).\n" +
+			"--verify-log <dir> re-checks those logs against nlm_notebooks (database only, no Drive); run it\n" +
+			"again after the service is back, and treat a non-zero exit as a conflict to restore.\n\n" +
+			"BEFORE --apply:\n" +
+			"  * The service's nlm ingest worker must be disabled on EVERY gateway instance\n" +
+			"    (GOCLAW_NLM_INGEST_ENABLED=false, restart, wait for in-flight provisioning to finish) and stay\n" +
+			"    disabled until --verify-log is clean. A running worker can adopt a doc this tool is about to trash.\n" +
+			"  * --created-before must be the time ingest was disabled, or earlier (a future time is refused).\n" +
+			"  * Of every identical title the OLDEST doc (all of them on a timestamp tie) is never touched: it is\n" +
+			"    the one the service adopts. Expect one blank doc left per title.\n" +
+			"  * Use the same --log-dir for every run, start with --max-trash 100, and check the database host\n" +
+			"    printed on the first line.\n\n" +
 			"Example (dry-run):\n" +
 			"  goclaw nlm-cleanup --tenant-slug esmith --scope-id8 b8009f3f --scope-id8 83afedce\n",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -164,6 +208,7 @@ func nlmCleanupCmd() *cobra.Command {
 	f.Float64Var(&o.RPS, "rps", 3, "Drive requests per second (also drives the time estimate)")
 	f.StringVar(&o.LogDir, "log-dir", "", "directory for batch-NNNNN.jsonl logs (required with --apply)")
 	f.StringVar(&o.CreatedBefore, "created-before", "", "only docs created before this (RFC3339 or YYYY-MM-DD, UTC); required with --apply")
+	f.StringVar(&o.VerifyLog, "verify-log", "", "verify mode: compare the ids in the batch logs of this directory with the current nlm_notebooks (database only, never Drive); exits non-zero on any overlap")
 	f.StringVar(&o.UntrashFromLog, "untrash-from-log", "", "restore mode: batch-log directory; moves the ids this tool trashed back out of the Drive trash (dry-run unless --apply)")
 	f.BoolVar(&o.AllowNoPointerOverlap, "allow-no-pointer-overlap", false, "apply even if no listed doc is referenced by nlm_notebooks (normally means the wrong DB or folder)")
 	return cmd
@@ -194,7 +239,34 @@ func runNLMUntrash(ctx context.Context, o *nlmCleanupOpts) error {
 	return err
 }
 
+// runNLMVerifyLog checks the batch logs against nlm_notebooks. No Drive access:
+// the verifier only receives the database-backed Pointers.
+func runNLMVerifyLog(ctx context.Context, o *nlmCleanupOpts) error {
+	cfg, err := config.Load(resolveConfigPath())
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	if cfg.Database.PostgresDSN == "" {
+		return fmt.Errorf("postgres DSN not configured; set GOCLAW_POSTGRES_DSN")
+	}
+	db, err := sql.Open("pgx", cfg.Database.PostgresDSN)
+	if err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	defer db.Close()
+	fmt.Printf("nlm-cleanup verify-log | database: %s | log dir %s\n", describeDSN(cfg.Database.PostgresDSN), o.VerifyLog)
+	res, err := nlmcleanup.VerifyLog(ctx, nlmcleanup.DBPointers{DB: db}, o.VerifyLog)
+	fmt.Printf("ids in batch logs %d | referenced by nlm_notebooks %d\n", res.Scanned, len(res.Conflicts))
+	if len(res.Conflicts) > 0 {
+		fmt.Printf("CONFLICT: %s\n  restore them from the Drive trash (--untrash-from-log), the service points at them.\n", strings.Join(res.Conflicts, ","))
+	}
+	return err
+}
+
 func runNLMCleanup(ctx context.Context, o *nlmCleanupOpts) error {
+	if strings.TrimSpace(o.VerifyLog) != "" {
+		return runNLMVerifyLog(ctx, o)
+	}
 	if strings.TrimSpace(o.UntrashFromLog) != "" {
 		return runNLMUntrash(ctx, o)
 	}

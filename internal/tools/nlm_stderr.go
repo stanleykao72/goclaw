@@ -16,9 +16,12 @@ var (
 	// secretKVRe matches "key=value" / "key: value" for secret-looking keys,
 	// including Google cookie names (SID, HSID, SAPISID, __Secure-*PSID...).
 	// The key may itself be quoted (JSON), and the value may be a quoted string
-	// (spaces allowed) or an unquoted run. "at" is the NotebookLM XSRF token
-	// parameter (at=...).
-	secretKVRe = regexp.MustCompile(`(?i)(["']?)\b((?:__secure-)?[a-z0-9_\-]*(?:token|secret|password|passwd|api[_-]?key|apikey|cookie|authorization|sid|psid|psidts|sapisid|hsid|ssid|apisid)[a-z0-9_\-]*|at)\b(["']?)(\s*[=:]\s*)(?:bearer\s+)?("[^"]*"|'[^']*'|[^\s;,'"&]+)`)
+	// (spaces allowed) or an unquoted run.
+	secretKVRe = regexp.MustCompile(`(?i)(["']?)\b((?:__secure-)?[a-z0-9_\-]*(?:token|secret|password|passwd|api[_-]?key|apikey|cookie|authorization|sid|psid|psidts|sapisid|hsid|ssid|apisid)[a-z0-9_\-]*)\b(["']?)(\s*[=:]\s*)(?:bearer\s+)?("[^"]*"|'[^']*'|[^\s;,'"&]+)`)
+	// atParamRe is the NotebookLM XSRF token parameter, only in its URL/form
+	// shape (?at=… or &at=…, or at= at the very start), so ordinary English such
+	// as "failed at: step" is left alone.
+	atParamRe = regexp.MustCompile(`(?i)((?:^|[?&])at=)[^\s&;,'"]+`)
 	// bearerRe matches "Bearer <token>" appearing without a key prefix.
 	bearerRe = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._\-+/=]+`)
 	// longTokenRe matches any long opaque token-looking run (>= 24 chars) that
@@ -34,6 +37,7 @@ func sanitizeNLMStderr(b []byte) string {
 	s := string(b)
 	s = bearerRe.ReplaceAllString(s, "[REDACTED]")
 	s = secretKVRe.ReplaceAllString(s, "${1}${2}${3}${4}[REDACTED]")
+	s = atParamRe.ReplaceAllString(s, "${1}[REDACTED]")
 	s = emailRe.ReplaceAllString(s, "[EMAIL]")
 	s = longTokenRe.ReplaceAllString(s, "[REDACTED]")
 	s = strings.Join(strings.Fields(s), " ")

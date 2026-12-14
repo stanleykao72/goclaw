@@ -3,6 +3,7 @@ package cmd
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNLMCleanupOpts_Validate(t *testing.T) {
@@ -71,6 +72,72 @@ func TestNLMCleanupOpts_ValidateUntrashMode(t *testing.T) {
 		if err := m.validate(); err == nil {
 			t.Errorf("%s with --untrash-from-log must be refused", name)
 		}
+	}
+}
+
+func TestNLMCleanupOpts_ValidateVerifyLogMode(t *testing.T) {
+	// Verify needs only the log dir (and the database, loaded at run time).
+	o := &nlmCleanupOpts{VerifyLog: "/tmp/logs", ContentCheck: "sample"}
+	if err := o.validate(); err != nil {
+		t.Fatalf("verify-log rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*nlmCleanupOpts){
+		"apply":          func(o *nlmCleanupOpts) { o.Apply = true },
+		"untrash":        func(o *nlmCleanupOpts) { o.UntrashFromLog = "/tmp/logs" },
+		"scope":          func(o *nlmCleanupOpts) { o.ScopeID8s = []string{"b8009f3f"} },
+		"created-before": func(o *nlmCleanupOpts) { o.CreatedBefore = "2026-12-14" },
+		"max-trash":      func(o *nlmCleanupOpts) { o.MaxTrash = 5 },
+	} {
+		m := &nlmCleanupOpts{VerifyLog: "/tmp/logs", ContentCheck: "sample"}
+		mutate(m)
+		if err := m.validate(); err == nil {
+			t.Errorf("%s with --verify-log must be refused", name)
+		}
+	}
+}
+
+func TestNLMCleanupOpts_CreatedBeforeInTheFutureIsRefused(t *testing.T) {
+	o := &nlmCleanupOpts{TenantSlug: "esmith", ScopeID8s: []string{"b8009f3f"}, ContentCheck: "sample", LogDir: "/tmp/x"}
+	o.CreatedBefore = time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	if err := o.validate(); err == nil || !strings.Contains(err.Error(), "future") {
+		t.Fatalf("err = %v, want a 'future' refusal", err)
+	}
+	o.CreatedBefore = time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)
+	if err := o.validate(); err != nil {
+		t.Fatalf("a past cutoff must be accepted: %v", err)
+	}
+}
+
+// The operating prerequisite lives in the command help, not only in a runbook.
+func TestNLMCleanupCmd_HelpStatesIngestMustBeDisabled(t *testing.T) {
+	long := nlmCleanupCmd().Long
+	for _, want := range []string{"GOCLAW_NLM_INGEST_ENABLED=false", "--created-before", "--verify-log", "OLDEST"} {
+		if !strings.Contains(long, want) {
+			t.Errorf("help text must mention %q", want)
+		}
+	}
+}
+
+// Unparseable or odd DSNs never print a fragment of the input.
+func TestDescribeDSN_UnparseableNeverEchoes(t *testing.T) {
+	for _, dsn := range []string{
+		"postgres://user:p/ss@word@db.internal/goclaw",       // '/' in the password shifts the host
+		"postgres://user:SECRETPW@/goclaw",                   // no host
+		`host='db internal' password='SECRETPW' dbname=prod`, // quoted value with a space
+		"host=db.internal password=SECRETPW",                 // no dbname
+		"SECRETPW",
+		"",
+	} {
+		got := describeDSN(dsn)
+		if got != "host=? dbname=?" && !strings.HasPrefix(got, "host=db.internal") {
+			t.Errorf("describeDSN(%q) = %q, want the fixed fallback", dsn, got)
+		}
+		if strings.Contains(got, "SECRETPW") || strings.Contains(got, "ss@word") {
+			t.Errorf("describeDSN(%q) leaked: %q", dsn, got)
+		}
+	}
+	if got := describeDSN("postgres://u:pw@db.internal:5432/goclaw_prod"); got != "host=db.internal:5432 dbname=goclaw_prod" {
+		t.Errorf("well-formed DSN = %q", got)
 	}
 }
 

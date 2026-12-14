@@ -33,7 +33,8 @@ func TestSanitizeNLMStderr_QuotedJSONAndPercentEncodedSecrets(t *testing.T) {
 		"json key/value":           `{"access_token": "ya29.SECRETSECRET", "x": 1}`,
 		"json cookie":              `{"cookie":"SID=SECRETSECRET; HSID=SECRETTWO"}`,
 		"at= key":                  `request failed at=AF1QipSECRETSECRETSECRET&other=1`,
-		"at colon key":             `params: at: SECRETATVALUE`,
+		"at= after ampersand":      `f.req=x&at=AF1QipSECRETSECRET&other=1`,
+		"at= after question mark":  `https://x/y?at=SECRETSECRET&z=1`,
 		"percent-encoded token":    `token=ya29.a0%2FSECRETSECRET%3D%3D rest`,
 		"percent in bearer":        `Authorization: Bearer ya29.a0%2FSECRETSECRET`,
 		"cookie header with space": `Cookie: SID=SECRETONE; HSID=SECRETTWO; SSID=SECRETTHREE`,
@@ -42,6 +43,20 @@ func TestSanitizeNLMStderr_QuotedJSONAndPercentEncodedSecrets(t *testing.T) {
 		got := sanitizeNLMStderr([]byte(in))
 		if strings.Contains(got, "SECRET") || strings.Contains(got, "hunter") || strings.Contains(got, "abc def") {
 			t.Errorf("%s: leaked: %q", name, got)
+		}
+	}
+}
+
+// Ordinary English containing "at" must not be masked.
+func TestSanitizeNLMStderr_PlainAtIsNotMasked(t *testing.T) {
+	for _, in := range []string{
+		"failed at: /usr/bin/nlm line 3",
+		"error at = line 4",
+		"stopped at: step two",
+	} {
+		got := sanitizeNLMStderr([]byte(in))
+		if strings.Contains(got, "[REDACTED]") {
+			t.Errorf("%q was over-masked: %q", in, got)
 		}
 	}
 }

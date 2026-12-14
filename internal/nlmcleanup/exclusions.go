@@ -3,6 +3,7 @@ package nlmcleanup
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -12,14 +13,20 @@ type DBPointers struct{ DB *sql.DB }
 // Referenced reports whether any row points at driveDocID. A query error is
 // returned, never treated as "not referenced".
 func (p DBPointers) Referenced(ctx context.Context, driveDocID string) (bool, error) {
-	// nlm_notebooks holds one row per scope (hundreds), so re-reading the single
-	// column is cheap and keeps the SQL driver-neutral (no placeholder syntax).
-	all, err := p.All(ctx)
-	if err != nil {
-		return false, err
+	if driveDocID == "" {
+		return false, nil
 	}
-	_, ok := all[driveDocID]
-	return ok, nil
+	// One parameterized lookup per call; $1 is the pgx placeholder and is also
+	// bound positionally by the sqlite test driver.
+	var one int
+	err := p.DB.QueryRowContext(ctx, `SELECT 1 FROM nlm_notebooks WHERE drive_doc_id = $1 LIMIT 1`, driveDocID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check nlm_notebooks pointer: %w", err)
+	}
+	return true, nil
 }
 
 // All returns every referenced drive_doc_id (see LoadExclusions).

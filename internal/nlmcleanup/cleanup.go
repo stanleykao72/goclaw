@@ -26,7 +26,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
@@ -377,52 +376,15 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 // verifyNoConflicts compares every id in the batch logs (this and earlier runs)
 // with the CURRENT nlm_notebooks table.
 func (c *Cleaner) verifyNoConflicts(ctx context.Context, rep *Report) error {
-	ids, err := loggedIDs(c.cfg.LogDir)
-	if err != nil {
-		return fmt.Errorf("post-run verification: read batch logs: %w", err)
-	}
 	// Detached from ctx: this check must still run after Ctrl-C.
 	vctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	all, err := c.cfg.Pointers.All(vctx)
+	res, err := VerifyLog(vctx, c.cfg.Pointers, c.cfg.LogDir)
+	rep.Conflicts = res.Conflicts
 	if err != nil {
-		return fmt.Errorf("post-run verification: read nlm_notebooks: %w", err)
-	}
-	for id := range ids {
-		if _, ok := all[id]; ok {
-			rep.Conflicts = append(rep.Conflicts, id)
-		}
-	}
-	sort.Strings(rep.Conflicts)
-	if len(rep.Conflicts) > 0 {
-		return fmt.Errorf("%w: %s", ErrPointerConflict, strings.Join(rep.Conflicts, ","))
+		return fmt.Errorf("post-run verification: %w", err)
 	}
 	return nil
-}
-
-// loggedIDs returns every id named in any batch-*.jsonl of dir.
-func loggedIDs(dir string) (map[string]struct{}, error) {
-	paths, err := filepath.Glob(filepath.Join(dir, "batch-*.jsonl"))
-	if err != nil {
-		return nil, err
-	}
-	ids := map[string]struct{}{}
-	for _, p := range paths {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return nil, err
-		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			var l logLine
-			if json.Unmarshal([]byte(line), &l) == nil && l.ID != "" {
-				ids[l.ID] = struct{}{}
-			}
-		}
-	}
-	return ids, nil
 }
 
 // titleAge is the earliest createdTime among the Google Docs of one title.
