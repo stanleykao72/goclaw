@@ -1,0 +1,185 @@
+package cmd
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"os/signal"
+	"sort"
+	"strings"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/spf13/cobra"
+
+	"github.com/nextlevelbuilder/goclaw/internal/config"
+	"github.com/nextlevelbuilder/goclaw/internal/nlmcleanup"
+	"github.com/nextlevelbuilder/goclaw/internal/nlmdoc"
+)
+
+// nlmCleanupOpts are the parsed flags of `goclaw nlm-cleanup`.
+type nlmCleanupOpts struct {
+	TenantSlug     string
+	Root           string
+	ScopeID8s      []string
+	Apply          bool
+	ContentCheck   string
+	SamplePerScope int
+	BatchSize      int
+	MaxTrash       int
+	RPS            float64
+	LogDir         string
+}
+
+// validate rejects unsafe or incomplete combinations before any I/O.
+func (o *nlmCleanupOpts) validate() error {
+	if strings.TrimSpace(o.TenantSlug) == "" {
+		return fmt.Errorf("--tenant-slug is required")
+	}
+	if len(o.ScopeID8s) == 0 {
+		return fmt.Errorf("at least one --scope-id8 is required (no default: the target set must be explicit)")
+	}
+	for _, s := range o.ScopeID8s {
+		if len(s) != 8 {
+			return fmt.Errorf("--scope-id8 %q must be exactly 8 characters", s)
+		}
+	}
+	switch o.ContentCheck {
+	case nlmcleanup.ContentSample, nlmcleanup.ContentAll:
+	default:
+		return fmt.Errorf("--content-check must be %q or %q", nlmcleanup.ContentSample, nlmcleanup.ContentAll)
+	}
+	if o.Apply && o.ContentCheck != nlmcleanup.ContentAll {
+		return fmt.Errorf("--apply requires --content-check=all")
+	}
+	if o.Apply && strings.TrimSpace(o.LogDir) == "" {
+		return fmt.Errorf("--apply requires --log-dir")
+	}
+	return nil
+}
+
+func nlmCleanupCmd() *cobra.Command {
+	o := &nlmCleanupOpts{}
+	cmd := &cobra.Command{
+		Use:   "nlm-cleanup",
+		Short: "Find (dry-run) or trash blank NotebookLM memory Docs left by failed provisioning",
+		Long: "Lists goclaw-memory/<tenant>/user and reports the blank Google Docs whose title starts with\n" +
+			"user-<id8>- for the given scope id8s, excluding every doc still referenced by nlm_notebooks.\n\n" +
+			"DRY-RUN BY DEFAULT: nothing is written to Drive or disk. With --apply the matching docs are\n" +
+			"moved to the Drive TRASH (recoverable ~30 days; never permanently deleted), in logged batches.\n" +
+			"Re-run after an interrupt: trashed docs drop out of the listing, so it resumes.\n\n" +
+			"Example (dry-run):\n" +
+			"  goclaw nlm-cleanup --tenant-slug esmith --scope-id8 b8009f3f --scope-id8 83afedce\n",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("content-check") && o.Apply {
+				o.ContentCheck = nlmcleanup.ContentAll
+			}
+			if err := o.validate(); err != nil {
+				return err
+			}
+			return runNLMCleanup(cmd.Context(), o)
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&o.TenantSlug, "tenant-slug", "", "tenant slug (folder name under the Drive root); required")
+	f.StringVar(&o.Root, "root", "", "Drive root folder (default: $GOCLAW_NLM_DRIVE_ROOT or goclaw-memory)")
+	f.StringArrayVar(&o.ScopeID8s, "scope-id8", nil, "8-char scope id prefix whose blank docs may be trashed (repeatable); required")
+	f.BoolVar(&o.Apply, "apply", false, "move matching blank docs to the Drive trash (default: dry-run, no writes)")
+	f.StringVar(&o.ContentCheck, "content-check", nlmcleanup.ContentSample, "sample (dry-run default) or all (required by --apply; exports every candidate)")
+	f.IntVar(&o.SamplePerScope, "sample-per-scope", 20, "dry-run: candidates exported per scope when --content-check=sample")
+	f.IntVar(&o.BatchSize, "batch-size", 100, "trashes per batch log")
+	f.IntVar(&o.MaxTrash, "max-trash", 0, "stop after trashing this many docs (0 = no cap)")
+	f.Float64Var(&o.RPS, "rps", 3, "Drive requests per second (also drives the time estimate)")
+	f.StringVar(&o.LogDir, "log-dir", "", "directory for batch-NNNNN.jsonl logs (required with --apply)")
+	return cmd
+}
+
+func runNLMCleanup(ctx context.Context, o *nlmCleanupOpts) error {
+	cfg, err := config.Load(resolveConfigPath())
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	if cfg.Database.PostgresDSN == "" {
+		return fmt.Errorf("postgres DSN not configured; set GOCLAW_POSTGRES_DSN")
+	}
+	db, err := sql.Open("pgx", cfg.Database.PostgresDSN)
+	if err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	defer db.Close()
+
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+
+	exclude, err := nlmcleanup.LoadExclusions(ctx, db)
+	if err != nil {
+		return err
+	}
+
+	root := strings.TrimSpace(o.Root)
+	if root == "" {
+		root = strings.TrimSpace(os.Getenv("GOCLAW_NLM_DRIVE_ROOT"))
+	}
+	if root == "" {
+		root = "goclaw-memory"
+	}
+
+	tokens := nlmdoc.NewRcloneTokenSource(strings.TrimSpace(os.Getenv("GOCLAW_NLM_RCLONE_REMOTE")))
+	drive := nlmcleanup.NewDriveClient(tokens, nil)
+
+	mode := "DRY-RUN (no writes)"
+	if o.Apply {
+		mode = "APPLY (move to trash)"
+	}
+	fmt.Printf("nlm-cleanup %s | folder %s/%s/user | scopes %s | exclusions %d | content-check %s\n",
+		mode, root, nlmdoc.SanitizePathSegment(o.TenantSlug), strings.Join(o.ScopeID8s, ","), len(exclude), o.ContentCheck)
+
+	rep, runErr := nlmcleanup.New(drive, nlmcleanup.Config{
+		FolderPath:     []string{root, nlmdoc.SanitizePathSegment(o.TenantSlug), "user"},
+		ScopeID8s:      o.ScopeID8s,
+		Exclude:        exclude,
+		Apply:          o.Apply,
+		ContentCheck:   o.ContentCheck,
+		SamplePerScope: o.SamplePerScope,
+		BatchSize:      o.BatchSize,
+		MaxTrash:       o.MaxTrash,
+		RPS:            o.RPS,
+		LogDir:         o.LogDir,
+	}).Run(ctx)
+
+	printCleanupReport(rep, o)
+	return runErr
+}
+
+func printCleanupReport(r nlmcleanup.Report, o *nlmCleanupOpts) {
+	fmt.Printf("listed %d | matched %d | trashed %d | batches %d | interrupted %v\n",
+		r.Listed, r.Matched, r.Trashed, r.Batches, r.Interrupted)
+	fmt.Println("by scope:")
+	for _, k := range sortedKeys(r.ByScope) {
+		fmt.Printf("  %-10s %d\n", k, r.ByScope[k])
+	}
+	fmt.Println("by created day:")
+	for _, k := range sortedKeys(r.ByDay) {
+		fmt.Printf("  %s  %d\n", k, r.ByDay[k])
+	}
+	fmt.Println("skipped (kept) by reason:")
+	for _, k := range sortedKeys(r.Skipped) {
+		fmt.Printf("  %-24s %d\n", k, r.Skipped[k])
+	}
+	if !o.Apply {
+		fmt.Printf("sample content check: %d exported, %d NOT blank\n", r.SampleChecked, r.SampleNonEmpty)
+	}
+	e := r.Estimate
+	fmt.Printf("estimate at %.1f req/s: %d list + %d export + %d trash calls ≈ %s\n",
+		o.RPS, e.ListCalls, e.ExportCalls, e.TrashCalls, (time.Duration(e.Seconds) * time.Second).Round(time.Minute))
+}
+
+func sortedKeys(m map[string]int) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
