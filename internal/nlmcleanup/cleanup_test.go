@@ -797,6 +797,50 @@ func TestDryRun_ReportsKeptPerTitle(t *testing.T) {
 	}
 }
 
+// Every skip reason reports its count, created-day range, title shapes (never
+// names) and how many of those docs are referenced by a pointer.
+func TestDryRun_SkipDetailReportsShapesRangeAndPointers(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.ContentCheck = ContentSample
+	cfg.Exclude["other-1"] = struct{}{} // a pointer doc whose scope is not a target scope
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// keep-1..4 plus other-1: pointer docs found in the listing whatever their scope.
+	if rep.PointerDocsListed != 5 {
+		t.Fatalf("PointerDocsListed = %d, want 5", rep.PointerDocsListed)
+	}
+	nm := rep.SkipDetail[SkipNameNoMatch]
+	if nm == nil || nm.Count != 1 || nm.Pointer != 1 || nm.Shapes["user-<id8>-…"] != 1 {
+		t.Fatalf("name_no_match detail = %+v", nm)
+	}
+	nd := rep.SkipDetail[SkipNameNoDash]
+	if nd == nil || nd.Count != 1 || nd.Pointer != 0 || nd.Shapes["user-<id8>"] != 1 || nd.First.IsZero() || nd.First.After(nd.Last) {
+		t.Fatalf("name_no_dash detail = %+v", nd)
+	}
+	ex := rep.SkipDetail[SkipExcluded]
+	if ex == nil || ex.Count != rep.Skipped[SkipExcluded] || ex.Pointer != ex.Count {
+		t.Fatalf("excluded detail = %+v (skipped %d)", ex, rep.Skipped[SkipExcluded])
+	}
+	for reason, n := range rep.Skipped {
+		if reason == SkipOldestOfTitle && n == 0 {
+			continue
+		}
+		if det := rep.SkipDetail[reason]; det == nil || det.Count != n {
+			t.Errorf("reason %s: detail %+v does not match count %d", reason, det, n)
+		}
+	}
+	for _, det := range rep.SkipDetail {
+		for shape := range det.Shapes {
+			if strings.ContainsAny(shape, "王李別有") {
+				t.Fatalf("shape %q contains a display name", shape)
+			}
+		}
+	}
+}
+
 // ---- 0-byte exports and the length distribution ----
 
 func TestApply_ZeroByteExportIsContentCheckErrorNotBlank(t *testing.T) {

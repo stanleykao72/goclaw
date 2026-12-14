@@ -162,19 +162,58 @@ type Estimate struct {
 	Seconds     float64
 }
 
+// SkipStat describes the docs skipped for one reason.
+type SkipStat struct {
+	Count   int
+	Pointer int // of these, referenced by nlm_notebooks
+	First   time.Time
+	Last    time.Time
+	Shapes  map[string]int
+}
+
+func (r *Report) noteSkip(reason string, f File, referenced bool) {
+	if r.SkipDetail == nil {
+		r.SkipDetail = map[string]*SkipStat{}
+	}
+	s := r.SkipDetail[reason]
+	if s == nil {
+		s = &SkipStat{Shapes: map[string]int{}}
+		r.SkipDetail[reason] = s
+	}
+	s.Count++
+	if referenced {
+		s.Pointer++
+	}
+	s.Shapes[NameShape(f.Name)]++
+	if !f.Created.IsZero() {
+		if s.First.IsZero() || f.Created.Before(s.First) {
+			s.First = f.Created
+		}
+		if f.Created.After(s.Last) {
+			s.Last = f.Created
+		}
+	}
+}
+
 // Report is the outcome of a run.
 type Report struct {
-	Listed         int
-	Matched        int
-	ByScope        map[string]int
-	ByDay          map[string]int
-	Skipped        map[string]int
-	SampleChecked  int
-	SampleNonEmpty int
-	Trashed        int
-	Batches        int
-	Interrupted    bool
-	Estimate       Estimate
+	Listed  int
+	Matched int
+	ByScope map[string]int
+	ByDay   map[string]int
+	Skipped map[string]int
+	// SkipDetail breaks each initial skip reason down: created-day range, title
+	// shapes (never names) and how many docs are referenced by a pointer.
+	SkipDetail map[string]*SkipStat
+	// PointerDocsListed counts listed docs referenced by nlm_notebooks whatever
+	// their scope (pointer docs of non-target scopes are never candidates).
+	PointerDocsListed int
+	SampleChecked     int
+	SampleNonEmpty    int
+	Trashed           int
+	Batches           int
+	Interrupted       bool
+	Estimate          Estimate
 	// Conflicts lists trashed ids found in nlm_notebooks by the post-run check.
 	Conflicts []string
 	// ConflictsFile is the ids file written next to the batch logs when
@@ -348,8 +387,13 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 	var cands []candidate
 	oldest := oldestPerTitle(listed)
 	for _, f := range listed {
+		if _, ref := cfg.Exclude[f.ID]; ref {
+			rep.PointerDocsListed++
+		}
 		if cand, reason := c.classify(f, oldest); reason != "" {
 			rep.Skipped[reason]++
+			_, ref := cfg.Exclude[f.ID]
+			rep.noteSkip(reason, f, ref)
 			if reason == SkipOldestOfTitle {
 				rep.KeptOldest++
 			}

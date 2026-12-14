@@ -434,6 +434,18 @@ func printCleanupReport(r nlmcleanup.Report, o *nlmCleanupOpts) {
 	for _, k := range sortedKeys(r.Skipped) {
 		fmt.Printf("  %-24s %d\n", k, r.Skipped[k])
 	}
+	fmt.Printf("pointer docs found in the listing (any scope): %d\n", r.PointerDocsListed)
+	for _, k := range sortedKeys(r.Skipped) {
+		d := r.SkipDetail[k]
+		if d == nil {
+			continue
+		}
+		fmt.Printf("  %-22s %d | referenced by pointer %d | created %s .. %s | title shapes:", k, d.Count, d.Pointer, fmtDay(d.First), fmtDay(d.Last))
+		for _, s := range sortedKeys(d.Shapes) {
+			fmt.Printf(" %s=%d", s, d.Shapes[s])
+		}
+		fmt.Println()
+	}
 	fmt.Printf("kept as the oldest doc of their title (never touched; the service adopts these): %d\n", r.KeptOldest)
 	if len(r.ExportLen) > 0 {
 		fmt.Println("export byte-length distribution (lengths only; 0 bytes is treated as an error, a blank Doc is at least a 3-byte BOM):")
@@ -456,6 +468,13 @@ func printCleanupReport(r nlmcleanup.Report, o *nlmCleanupOpts) {
 	fmt.Printf("apply estimate at %.1f Drive req/s: %d find + %d list + %d files.get + %d export + %d trash calls ≈ %s (plus %d database pointer queries)\n",
 		o.RPS, e.FindCalls, e.ListCalls, e.MetaCalls, e.ExportCalls, e.TrashCalls,
 		(time.Duration(e.Seconds) * time.Second).Round(time.Minute), e.DBQueries)
+}
+
+func fmtDay(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format("2006-01-02")
 }
 
 func sortedKeys(m map[string]int) []string {
