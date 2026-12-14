@@ -675,6 +675,11 @@ func TestApply_PostRunVerificationFailsOnPointerOverlap(t *testing.T) {
 	if !strings.Contains(err.Error(), "b1") {
 		t.Fatalf("error must list the conflicting id: %v", err)
 	}
+	// The conflicting ids are also written as a file --only-ids-file can read.
+	ids, rerr := ReadIDsFile(rep.ConflictsFile)
+	if rerr != nil || strings.Join(ids, ",") != "b1" {
+		t.Fatalf("ConflictsFile %q = %v err=%v, want [b1]", rep.ConflictsFile, ids, rerr)
+	}
 }
 
 func TestApply_NoPointerOverlapIsRefusedUnlessOverridden(t *testing.T) {

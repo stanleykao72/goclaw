@@ -41,6 +41,9 @@ type nlmCleanupOpts struct {
 	AllowNoPointerOverlap bool
 	// UntrashFromLog is the batch-log directory to restore from (restore mode).
 	UntrashFromLog string
+	// OnlyIDsFile (restore mode only) limits --untrash-from-log to the ids in
+	// this file that also have a trashed line in the batch logs.
+	OnlyIDsFile string
 	// VerifyLog is the batch-log directory to check against nlm_notebooks
 	// (verify mode: database only, never Drive).
 	VerifyLog string
@@ -108,6 +111,9 @@ var (
 func (o *nlmCleanupOpts) validate() error {
 	if o.RPS < 0 || o.RPS > nlmCleanupMaxRPS {
 		return fmt.Errorf("--rps must be between 0 and %d (the Drive quota is shared with other rclone users)", nlmCleanupMaxRPS)
+	}
+	if strings.TrimSpace(o.OnlyIDsFile) != "" && strings.TrimSpace(o.UntrashFromLog) == "" {
+		return fmt.Errorf("--only-ids-file is only valid together with --untrash-from-log")
 	}
 	if strings.TrimSpace(o.VerifyLog) != "" {
 		// Verify mode: batch logs vs nlm_notebooks; never touches Drive.
@@ -209,6 +215,7 @@ func nlmCleanupCmd() *cobra.Command {
 	f.StringVar(&o.LogDir, "log-dir", "", "directory for batch-NNNNN.jsonl logs (required with --apply)")
 	f.StringVar(&o.CreatedBefore, "created-before", "", "only docs created before this (RFC3339 or YYYY-MM-DD, UTC); required with --apply")
 	f.StringVar(&o.VerifyLog, "verify-log", "", "verify mode: compare the ids in the batch logs of this directory with the current nlm_notebooks (database only, never Drive); exits non-zero on any overlap")
+	f.StringVar(&o.OnlyIDsFile, "only-ids-file", "", "with --untrash-from-log: restore only the ids listed in this file (one per line) that also have a trashed line in the logs; --verify-log writes such a file (conflicts-*.txt) when it finds conflicts")
 	f.StringVar(&o.UntrashFromLog, "untrash-from-log", "", "restore mode: batch-log directory; moves the ids this tool trashed back out of the Drive trash (dry-run unless --apply)")
 	f.BoolVar(&o.AllowNoPointerOverlap, "allow-no-pointer-overlap", false, "apply even if no listed doc is referenced by nlm_notebooks (normally means the wrong DB or folder)")
 	return cmd
@@ -226,13 +233,21 @@ func runNLMUntrash(ctx context.Context, o *nlmCleanupOpts) error {
 		mode = "APPLY (move out of trash)"
 	}
 	fmt.Printf("nlm-cleanup untrash %s | log dir %s | rps %.1f\n", mode, o.UntrashFromLog, o.RPS)
-	rep, err := nlmcleanup.Untrash(ctx, drive, nlmcleanup.UntrashConfig{
-		LogDir: o.UntrashFromLog,
-		Apply:  o.Apply,
-		RPS:    o.RPS,
-	})
-	fmt.Printf("candidates (trashed lines) %d | planned-only (NOT touched) %d | already restored %d | restored %d | failed %d | interrupted %v\n",
-		rep.Candidates, rep.PlannedOnly, rep.AlreadyRestored, rep.Restored, rep.Failed, rep.Interrupted)
+	ucfg := nlmcleanup.UntrashConfig{LogDir: o.UntrashFromLog, Apply: o.Apply, RPS: o.RPS}
+	if strings.TrimSpace(o.OnlyIDsFile) != "" {
+		listed, ierr := nlmcleanup.ReadIDsFile(o.OnlyIDsFile)
+		if ierr != nil {
+			return ierr
+		}
+		ucfg.OnlyIDs = make(map[string]struct{}, len(listed))
+		for _, id := range listed {
+			ucfg.OnlyIDs[id] = struct{}{}
+		}
+		fmt.Printf("restricted to %d ids from %s\n", len(ucfg.OnlyIDs), o.OnlyIDsFile)
+	}
+	rep, err := nlmcleanup.Untrash(ctx, drive, ucfg)
+	fmt.Printf("candidates (trashed lines) %d | planned-only (NOT touched) %d | listed but not in logs (NOT touched) %d | already restored %d | restored %d | failed %d | interrupted %v\n",
+		rep.Candidates, rep.PlannedOnly, rep.NotInLog, rep.AlreadyRestored, rep.Restored, rep.Failed, rep.Interrupted)
 	if rep.PlannedOnly > 0 {
 		fmt.Println("planned-only ids have no trashed line: check them in the Drive trash by hand; the tool does not touch them.")
 	}
@@ -259,6 +274,11 @@ func runNLMVerifyLog(ctx context.Context, o *nlmCleanupOpts) error {
 	fmt.Printf("ids in batch logs %d | referenced by nlm_notebooks %d\n", res.Scanned, len(res.Conflicts))
 	if len(res.Conflicts) > 0 {
 		fmt.Printf("CONFLICT: %s\n  restore them from the Drive trash (--untrash-from-log), the service points at them.\n", strings.Join(res.Conflicts, ","))
+		if p, werr := nlmcleanup.WriteConflictIDs(o.VerifyLog, res.Conflicts); werr != nil {
+			fmt.Printf("could not write the conflict ids file: %v\n", werr)
+		} else {
+			fmt.Printf("conflict ids written to %s\n  restore only these: --untrash-from-log %s --only-ids-file %s [--apply]\n", p, o.VerifyLog, p)
+		}
 	}
 	return err
 }
@@ -361,7 +381,11 @@ func printCleanupReport(r nlmcleanup.Report, o *nlmCleanupOpts) {
 	}
 	if len(r.Conflicts) > 0 {
 		fmt.Printf("CONFLICT: %d trashed doc(s) are referenced by nlm_notebooks: %s\n", len(r.Conflicts), strings.Join(r.Conflicts, ","))
-		fmt.Println("  restore them from the Drive trash by id (see the batch logs).")
+		if r.ConflictsFile != "" {
+			fmt.Printf("  ids written to %s; restore only these: --untrash-from-log %s --only-ids-file %s [--apply]\n", r.ConflictsFile, o.LogDir, r.ConflictsFile)
+		} else {
+			fmt.Println("  restore them from the Drive trash by id (see the batch logs).")
+		}
 	}
 	if !o.Apply {
 		fmt.Printf("sample content check: %d exported, %d NOT blank\n", r.SampleChecked, r.SampleNonEmpty)

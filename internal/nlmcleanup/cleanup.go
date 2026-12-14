@@ -177,6 +177,9 @@ type Report struct {
 	Estimate       Estimate
 	// Conflicts lists trashed ids found in nlm_notebooks by the post-run check.
 	Conflicts []string
+	// ConflictsFile is the ids file written next to the batch logs when
+	// Conflicts is non-empty (feed it to --only-ids-file).
+	ConflictsFile string
 	// KeptOldest counts candidates kept because they are the oldest doc of
 	// their title (see SkipOldestOfTitle).
 	KeptOldest int
@@ -381,6 +384,12 @@ func (c *Cleaner) verifyNoConflicts(ctx context.Context, rep *Report) error {
 	defer cancel()
 	res, err := VerifyLog(vctx, c.cfg.Pointers, c.cfg.LogDir)
 	rep.Conflicts = res.Conflicts
+	if len(res.Conflicts) > 0 {
+		// Best effort: a file --untrash-from-log --only-ids-file can read as is.
+		if p, werr := WriteConflictIDs(c.cfg.LogDir, res.Conflicts); werr == nil {
+			rep.ConflictsFile = p
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("post-run verification: %w", err)
 	}

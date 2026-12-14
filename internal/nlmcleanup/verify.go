@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // VerifyResult is the outcome of comparing batch-log ids with nlm_notebooks.
@@ -52,6 +53,48 @@ func VerifyLog(ctx context.Context, p Pointers, dir string) (VerifyResult, error
 		return res, fmt.Errorf("%w: %s", ErrPointerConflict, strings.Join(res.Conflicts, ","))
 	}
 	return res, nil
+}
+
+// WriteConflictIDs writes the conflicting ids, one per line, to a new
+// conflicts-<UTC time>[-N].txt file in dir (never overwriting) and returns its
+// path. The file can be fed to --only-ids-file as is.
+func WriteConflictIDs(dir string, ids []string) (string, error) {
+	if len(ids) == 0 {
+		return "", errors.New("nlmcleanup: no conflict ids to write")
+	}
+	for _, id := range ids {
+		if !validFileID.MatchString(id) {
+			return "", fmt.Errorf("nlmcleanup: refusing to write invalid id %q", id)
+		}
+	}
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	var body strings.Builder
+	body.WriteString("# ids referenced by nlm_notebooks although this tool trashed them; feed to --only-ids-file\n")
+	for _, id := range ids {
+		body.WriteString(id + "\n")
+	}
+	for n := 0; ; n++ {
+		name := "conflicts-" + stamp + ".txt"
+		if n > 0 {
+			name = fmt.Sprintf("conflicts-%s-%d.txt", stamp, n)
+		}
+		p := filepath.Join(dir, name)
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("nlmcleanup: create conflicts file: %w", err)
+		}
+		_, werr := f.WriteString(body.String())
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			return "", fmt.Errorf("nlmcleanup: write conflicts file: %w", werr)
+		}
+		return p, nil
+	}
 }
 
 // readLoggedIDs returns every id named by a planned or trashed line in the

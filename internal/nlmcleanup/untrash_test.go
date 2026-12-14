@@ -82,6 +82,14 @@ func TestReadTrashedIDs_RejectsForeignFormats(t *testing.T) {
 		"no timestamp":       `{"id":"a1","state":"trashed"}`,
 		"bad timestamp":      `{"id":"a1","state":"trashed","at":"yesterday"}`,
 		"id with whitespace": `{"id":"a 1","state":"trashed","at":"2026-12-14T08:00:00Z"}`,
+		// Whitelist [A-Za-z0-9_-]: anything else is not a Drive file id.
+		"id with dot":       `{"id":"a.1","state":"trashed","at":"2026-12-14T08:00:00Z"}`,
+		"id with slash":     `{"id":"a/../b","state":"trashed","at":"2026-12-14T08:00:00Z"}`,
+		"id with semicolon": `{"id":"a;b","state":"trashed","at":"2026-12-14T08:00:00Z"}`,
+		"id with colon":     `{"id":"a:b","state":"trashed","at":"2026-12-14T08:00:00Z"}`,
+		"id with unicode":   `{"id":"文件1","state":"trashed","at":"2026-12-14T08:00:00Z"}`,
+		"id with newline":   `{"id":"a\n1","state":"trashed","at":"2026-12-14T08:00:00Z"}`,
+		"id with percent":   `{"id":"a%2F1","state":"trashed","at":"2026-12-14T08:00:00Z"}`,
 	}
 	for name, line := range bad {
 		dir := t.TempDir()
@@ -244,6 +252,105 @@ func TestUntrash_QuotaStopsAndFailuresAbort(t *testing.T) {
 	}
 	if len(f2.ops) != 2 {
 		t.Fatalf("ops = %v, want abort after 2 consecutive failures", f2.ops)
+	}
+}
+
+// ---- --only-ids-file ----
+
+func TestReadIDsFile_WhitelistAndComments(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "ids.txt")
+	if err := os.WriteFile(p, []byte("# conflicts from verify\n\na1\n  a2  \nB_3-x\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := ReadIDsFile(p)
+	if err != nil {
+		t.Fatalf("ReadIDsFile: %v", err)
+	}
+	if strings.Join(ids, ",") != "a1,a2,B_3-x" {
+		t.Fatalf("ids = %v", ids)
+	}
+	for name, content := range map[string]string{
+		"bad char":   "a1\na.b\n",
+		"empty file": "\n# nothing\n",
+		"two ids":    "a1 a2\n",
+		"path":       "../etc\n",
+	} {
+		bp := filepath.Join(t.TempDir(), "bad.txt")
+		if err := os.WriteFile(bp, []byte(content), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadIDsFile(bp); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, err := ReadIDsFile(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Error("missing file accepted")
+	}
+}
+
+// Only ids that are BOTH in the list AND have a trashed line in the batch logs
+// are restored; a listed id the logs do not know is never touched.
+func TestUntrash_OnlyIDsFilterRestoresIntersectionOnly(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "batch-00000.jsonl", logL("a1", "trashed"), logL("a2", "trashed"), logL("a3", "trashed"), logL("p1", "planned"))
+	f := &fakeRestorer{}
+	cfg := untrashCfg(t, dir, true)
+	cfg.OnlyIDs = map[string]struct{}{"a2": {}, "ghost": {}, "p1": {}, "foreign-file-id": {}}
+	rep, err := Untrash(context.Background(), f, cfg)
+	if err != nil {
+		t.Fatalf("Untrash: %v", err)
+	}
+	if strings.Join(f.restored, ",") != "a2" {
+		t.Fatalf("restored = %v, want only a2 (a1,a3 not listed; ghost/foreign not in the logs; p1 never trashed)", f.restored)
+	}
+	for _, op := range f.ops {
+		if strings.Contains(op, "ghost") || strings.Contains(op, "foreign") || strings.Contains(op, "p1") {
+			t.Fatalf("touched an id that has no trashed line: %v", f.ops)
+		}
+	}
+	if rep.Candidates != 1 || rep.Restored != 1 || rep.NotInLog != 3 {
+		t.Fatalf("report = %+v, want 1 candidate, 1 restored, 3 listed ids not in the logs", rep)
+	}
+}
+
+func TestUntrash_OnlyIDsDryRunTouchesNothing(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "batch-00000.jsonl", logL("a1", "trashed"), logL("a2", "trashed"))
+	f := &fakeRestorer{}
+	cfg := untrashCfg(t, dir, false)
+	cfg.OnlyIDs = map[string]struct{}{"a1": {}}
+	rep, err := Untrash(context.Background(), f, cfg)
+	if err != nil || len(f.ops) != 0 || rep.Candidates != 1 {
+		t.Fatalf("rep=%+v err=%v ops=%v", rep, err, f.ops)
+	}
+}
+
+// verify-log writes the conflicting ids in a file the restore mode can read.
+func TestWriteConflictIDs_RoundTripsIntoOnlyIDsFile(t *testing.T) {
+	dir := t.TempDir()
+	path, err := WriteConflictIDs(dir, []string{"a2", "c1"})
+	if err != nil {
+		t.Fatalf("WriteConflictIDs: %v", err)
+	}
+	if filepath.Dir(path) != dir || !strings.HasPrefix(filepath.Base(path), "conflicts-") {
+		t.Fatalf("path = %s", path)
+	}
+	ids, err := ReadIDsFile(path)
+	if err != nil || strings.Join(ids, ",") != "a2,c1" {
+		t.Fatalf("round trip = %v err=%v", ids, err)
+	}
+	// Never overwrites an earlier file.
+	p2, err := WriteConflictIDs(dir, []string{"zz"})
+	if err != nil || p2 == path {
+		t.Fatalf("second write p2=%s err=%v (must be a new file)", p2, err)
+	}
+	if _, err := WriteConflictIDs(dir, nil); err == nil {
+		t.Error("writing an empty conflict list must be an error (an empty list is not a valid ids file)")
+	}
+	// The conflicts file must not be mistaken for a batch or restore log.
+	writeLog(t, dir, "batch-00000.jsonl", logL("a2", "trashed"))
+	if got, _, err := readTrashedIDs(dir); err != nil || strings.Join(got, ",") != "a2" {
+		t.Fatalf("readTrashedIDs with a conflicts file present = %v err=%v", got, err)
 	}
 }
 

@@ -75,6 +75,21 @@ func TestNLMCleanupOpts_ValidateUntrashMode(t *testing.T) {
 	}
 }
 
+func TestNLMCleanupOpts_OnlyIDsFileNeedsUntrashMode(t *testing.T) {
+	ok := &nlmCleanupOpts{UntrashFromLog: "/tmp/logs", OnlyIDsFile: "/tmp/ids.txt", ContentCheck: "sample"}
+	if err := ok.validate(); err != nil {
+		t.Fatalf("untrash with an ids file rejected: %v", err)
+	}
+	for name, o := range map[string]*nlmCleanupOpts{
+		"plain run":  {TenantSlug: "esmith", ScopeID8s: []string{"b8009f3f"}, ContentCheck: "sample", LogDir: "/tmp/x", OnlyIDsFile: "/tmp/ids.txt"},
+		"verify-log": {VerifyLog: "/tmp/logs", OnlyIDsFile: "/tmp/ids.txt", ContentCheck: "sample"},
+	} {
+		if err := o.validate(); err == nil {
+			t.Errorf("%s: --only-ids-file without --untrash-from-log must be refused", name)
+		}
+	}
+}
+
 func TestNLMCleanupOpts_ValidateVerifyLogMode(t *testing.T) {
 	// Verify needs only the log dir (and the database, loaded at run time).
 	o := &nlmCleanupOpts{VerifyLog: "/tmp/logs", ContentCheck: "sample"}

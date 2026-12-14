@@ -31,6 +31,36 @@ var (
 	restoreLogName = regexp.MustCompile(`^restore-\d{5,}\.jsonl$`)
 )
 
+// validFileID is the whitelist for a Drive file id read from a log or an ids
+// file: letters, digits, '_' and '-' only (anything else is not an id this tool
+// ever wrote, and must never reach a URL path).
+var validFileID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// ReadIDsFile reads an ids file: one id per line; blank lines and lines
+// starting with '#' are ignored; every id must match the whitelist. An empty
+// list is an error (it would be easy to mistake for "restore everything").
+func ReadIDsFile(path string) ([]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read ids file: %w", err)
+	}
+	var ids []string
+	for i, line := range strings.Split(string(raw), "\n") {
+		s := strings.TrimSpace(line)
+		if s == "" || strings.HasPrefix(s, "#") {
+			continue
+		}
+		if !validFileID.MatchString(s) {
+			return nil, fmt.Errorf("ids file line %d: invalid file id", i+1)
+		}
+		ids = append(ids, s)
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("ids file contains no ids")
+	}
+	return ids, nil
+}
+
 // Restorer is the narrow Drive surface for restoring: move out of the trash only.
 type Restorer interface {
 	Untrash(ctx context.Context, fileID string) error
@@ -42,6 +72,10 @@ type UntrashConfig struct {
 	LogDir string
 	// Apply false (default) = dry-run: nothing is sent to Drive or written.
 	Apply bool
+	// OnlyIDs, when non-nil, restricts the run to ids that are in this set AND
+	// have a trashed line in the batch logs. Listed ids the logs do not know are
+	// never touched (counted in NotInLog).
+	OnlyIDs map[string]struct{}
 	// MaxConsecutiveErrors aborts after this many failed restores in a row (default 10).
 	MaxConsecutiveErrors int
 	// Wait blocks until the next Drive request may be sent (nil → default limiter).
@@ -54,6 +88,7 @@ type UntrashConfig struct {
 type UntrashReport struct {
 	Candidates      int // ids with a trashed line in the batch logs
 	PlannedOnly     int // ids with only a planned line: NOT touched, check Drive by hand
+	NotInLog        int // ids from the --only-ids-file list that have no trashed line: NOT touched
 	AlreadyRestored int // skipped: a restore log already records them as restored
 	Restored        int
 	Failed          int
@@ -93,7 +128,7 @@ func parseLogFile(path string, allowed ...string) ([]logLine, error) {
 		if !okState {
 			return nil, fmt.Errorf("%s line %d: unexpected state %q", filepath.Base(path), i+1, l.State)
 		}
-		if l.ID == "" || strings.ContainsAny(l.ID, " \t\r\n/\\?&#%\"'") {
+		if !validFileID.MatchString(l.ID) {
 			return nil, fmt.Errorf("%s line %d: invalid file id", filepath.Base(path), i+1)
 		}
 		if _, err := time.Parse(time.RFC3339, l.At); err != nil {
@@ -189,7 +224,24 @@ func Untrash(ctx context.Context, d Restorer, cfg UntrashConfig) (rep UntrashRep
 	if err != nil {
 		return rep, fmt.Errorf("nlmcleanup: %w", err)
 	}
-	rep.Candidates, rep.PlannedOnly = len(ids), len(plannedOnly)
+	rep.PlannedOnly = len(plannedOnly)
+	if cfg.OnlyIDs != nil {
+		inLog := make(map[string]struct{}, len(ids))
+		var picked []string
+		for _, id := range ids {
+			inLog[id] = struct{}{}
+			if _, ok := cfg.OnlyIDs[id]; ok {
+				picked = append(picked, id)
+			}
+		}
+		for id := range cfg.OnlyIDs {
+			if _, ok := inLog[id]; !ok {
+				rep.NotInLog++
+			}
+		}
+		ids = picked
+	}
+	rep.Candidates = len(ids)
 	if !cfg.Apply {
 		return rep, nil
 	}
