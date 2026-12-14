@@ -107,12 +107,16 @@ func (p *fakePointers) All(ctx context.Context) (map[string]struct{}, error) {
 }
 
 func (d *fakeDrive) FindFolderPath(ctx context.Context, path []string) (string, bool, error) {
+	d.mu.Lock()
+	d.ops = append(d.ops, "find")
+	d.mu.Unlock()
 	return "folder-1", d.folderFound, nil
 }
 
 func (d *fakeDrive) ListFolder(ctx context.Context, folderID, pageToken string) ([]File, string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.ops = append(d.ops, "list")
 	var live []File
 	for _, f := range d.files {
 		isTrashed := false
@@ -690,12 +694,58 @@ func TestApply_PointerQueryErrorAborts(t *testing.T) {
 
 func TestEstimate_Math(t *testing.T) {
 	e := EstimateFor(240000, 1000, ContentAll, 5)
-	// 240 list pages + 240000 exports + 240000 trashes = 480240 calls at 5/s.
-	if e.ListCalls != 240 || e.ExportCalls != 240000 || e.TrashCalls != 240000 {
+	// 1 folder lookup + 240 list pages + per file (files.get + export + trash)
+	// = 1 + 240 + 720000 Drive calls, each behind the limiter, at 5/s.
+	if e.FindCalls != 1 || e.ListCalls != 240 || e.MetaCalls != 240000 || e.ExportCalls != 240000 || e.TrashCalls != 240000 {
 		t.Fatalf("calls = %+v", e)
 	}
-	wantSec := 480240.0 / 5.0
+	if e.DBQueries != 480000 {
+		t.Fatalf("DBQueries = %d, want 2 per file = 480000", e.DBQueries)
+	}
+	wantSec := 720241.0 / 5.0
 	if e.Seconds < wantSec-1 || e.Seconds > wantSec+1 {
 		t.Fatalf("Seconds = %v, want ≈ %v", e.Seconds, wantSec)
+	}
+	// The estimate always projects the APPLY cost, also for a dry-run in sample
+	// mode (that is what the operator is planning).
+	if s := EstimateFor(240000, 1000, ContentSample, 5); s != e {
+		t.Fatalf("sample-mode estimate = %+v, want the same apply projection %+v", s, e)
+	}
+}
+
+// Every Drive call (folder lookup, list, files.get, export, trash) must go
+// through the limiter: the call right before it in the shared op log is a wait.
+func TestRun_EveryDriveCallIsPrecededByWait(t *testing.T) {
+	for _, apply := range []bool{false, true} {
+		d := standardDrive()
+		cfg := baseConfig(t)
+		cfg.Apply = apply
+		if !apply {
+			cfg.ContentCheck = ContentSample
+		}
+		cfg.Wait = func(context.Context) error {
+			d.mu.Lock()
+			d.ops = append(d.ops, "wait")
+			d.mu.Unlock()
+			return nil
+		}
+		if _, err := New(d, cfg).Run(context.Background()); err != nil {
+			t.Fatalf("apply=%v Run: %v", apply, err)
+		}
+		drive := 0
+		for i, op := range d.ops {
+			if op == "wait" {
+				continue
+			}
+			drive++
+			if i == 0 || d.ops[i-1] != "wait" {
+				t.Fatalf("apply=%v: %s at %d is not preceded by a wait\nops=%v", apply, op, i, d.ops)
+			}
+		}
+		// Each Drive call consumes exactly one limiter slot (no wait is "shared").
+		waits := len(d.ops) - drive
+		if waits != drive {
+			t.Fatalf("apply=%v: %d waits for %d Drive calls", apply, waits, drive)
+		}
 	}
 }

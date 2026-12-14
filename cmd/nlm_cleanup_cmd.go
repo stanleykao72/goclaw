@@ -248,8 +248,9 @@ func printCleanupReport(r nlmcleanup.Report, o *nlmCleanupOpts) {
 		fmt.Printf("sample content check: %d exported, %d NOT blank\n", r.SampleChecked, r.SampleNonEmpty)
 	}
 	e := r.Estimate
-	fmt.Printf("estimate at %.1f req/s: %d list + %d export + %d trash calls ≈ %s\n",
-		o.RPS, e.ListCalls, e.ExportCalls, e.TrashCalls, (time.Duration(e.Seconds) * time.Second).Round(time.Minute))
+	fmt.Printf("apply estimate at %.1f Drive req/s: %d find + %d list + %d files.get + %d export + %d trash calls ≈ %s (plus %d database pointer queries)\n",
+		o.RPS, e.FindCalls, e.ListCalls, e.MetaCalls, e.ExportCalls, e.TrashCalls,
+		(time.Duration(e.Seconds) * time.Second).Round(time.Minute), e.DBQueries)
 }
 
 func sortedKeys(m map[string]int) []string {

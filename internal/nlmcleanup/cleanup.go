@@ -144,9 +144,12 @@ type Config struct {
 
 // Estimate is the projected Drive call budget for the matched files.
 type Estimate struct {
+	FindCalls   int // folder lookup
 	ListCalls   int
+	MetaCalls   int // files.get per file (apply)
 	ExportCalls int
 	TrashCalls  int
+	DBQueries   int // nlm_notebooks pointer checks (2 per file); not Drive, not rate-limited
 	Seconds     float64
 }
 
@@ -176,15 +179,19 @@ func estimate(listed, matched, pageSize int, mode string, rps float64) Estimate 
 	if pageSize <= 0 {
 		pageSize = 1000
 	}
+	// Always the APPLY cost (mode is accepted for API compatibility): per file
+	// one files.get + one export + one trash, each behind the limiter, plus two
+	// pointer queries against the database.
 	e := Estimate{
-		ListCalls:  (listed + pageSize - 1) / pageSize,
-		TrashCalls: matched,
-	}
-	if mode == ContentAll {
-		e.ExportCalls = matched
+		FindCalls:   1,
+		ListCalls:   (listed + pageSize - 1) / pageSize,
+		MetaCalls:   matched,
+		ExportCalls: matched,
+		TrashCalls:  matched,
+		DBQueries:   2 * matched,
 	}
 	if rps > 0 {
-		e.Seconds = float64(e.ListCalls+e.ExportCalls+e.TrashCalls) / rps
+		e.Seconds = float64(e.FindCalls+e.ListCalls+e.MetaCalls+e.ExportCalls+e.TrashCalls) / rps
 	}
 	return e
 }
@@ -251,6 +258,11 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 		return rep, errors.New("nlmcleanup: no scope id8s configured")
 	}
 
+	// Every Drive call goes through the limiter, the folder lookup included.
+	if err := cfg.Wait(ctx); err != nil {
+		rep.Interrupted = true
+		return rep, err
+	}
 	folderID, found, err := c.drive.FindFolderPath(ctx, cfg.FolderPath)
 	if err != nil {
 		return rep, fmt.Errorf("find folder %s: %w", strings.Join(cfg.FolderPath, "/"), err)
@@ -561,6 +573,10 @@ func (c *Cleaner) apply(ctx context.Context, cands []candidate, rep *Report) (er
 			continue
 		}
 
+		if werr := cfg.Wait(ctx); werr != nil { // one limiter slot per Drive call
+			rep.Interrupted = true
+			return nil
+		}
 		text, eerr := c.drive.ExportText(ctx, cand.ID)
 		if eerr != nil {
 			if ctx.Err() != nil {
