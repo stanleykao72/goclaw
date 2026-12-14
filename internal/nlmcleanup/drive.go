@@ -261,6 +261,29 @@ func (c *DriveClient) ListFolder(ctx context.Context, folderID, pageToken string
 	return out, list.NextPageToken, nil
 }
 
+// GetMeta fetches live metadata for one file, including trashed state.
+func (c *DriveClient) GetMeta(ctx context.Context, fileID string) (File, error) {
+	u := driveFilesURL + "/" + url.PathEscape(fileID) + "?" + url.Values{"fields": {"id,name,mimeType,createdTime,modifiedTime,trashed"}}.Encode()
+	b, err := c.do(ctx, http.MethodGet, u, nil, "")
+	if err != nil {
+		return File{}, err
+	}
+	var f struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		MimeType     string `json:"mimeType"`
+		CreatedTime  string `json:"createdTime"`
+		ModifiedTime string `json:"modifiedTime"`
+		Trashed      bool   `json:"trashed"`
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		return File{}, fmt.Errorf("decode file metadata: %w", err)
+	}
+	created, _ := time.Parse(time.RFC3339, f.CreatedTime)
+	modified, _ := time.Parse(time.RFC3339, f.ModifiedTime)
+	return File{ID: f.ID, Name: f.Name, MimeType: f.MimeType, Created: created, Modified: modified, Trashed: f.Trashed}, nil
+}
+
 // ExportText exports a Google Doc as text/plain (the BOM, if any, is left for
 // the caller; isBlank ignores it).
 func (c *DriveClient) ExportText(ctx context.Context, fileID string) (string, error) {

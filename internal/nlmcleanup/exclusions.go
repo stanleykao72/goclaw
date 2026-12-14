@@ -6,6 +6,27 @@ import (
 	"fmt"
 )
 
+// DBPointers implements Pointers against nlm_notebooks (all tenants).
+type DBPointers struct{ DB *sql.DB }
+
+// Referenced reports whether any row points at driveDocID. A query error is
+// returned, never treated as "not referenced".
+func (p DBPointers) Referenced(ctx context.Context, driveDocID string) (bool, error) {
+	// nlm_notebooks holds one row per scope (hundreds), so re-reading the single
+	// column is cheap and keeps the SQL driver-neutral (no placeholder syntax).
+	all, err := p.All(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, ok := all[driveDocID]
+	return ok, nil
+}
+
+// All returns every referenced drive_doc_id (see LoadExclusions).
+func (p DBPointers) All(ctx context.Context) (map[string]struct{}, error) {
+	return LoadExclusions(ctx, p.DB)
+}
+
 // LoadExclusions returns every drive_doc_id still referenced by nlm_notebooks.
 // It SELECTs only that one column (no scope ids, names or notebook ids are
 // read), across all tenants, so a doc referenced by any pointer is protected.

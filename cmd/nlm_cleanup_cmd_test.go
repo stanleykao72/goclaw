@@ -7,10 +7,18 @@ import (
 
 func TestNLMCleanupOpts_Validate(t *testing.T) {
 	ok := func() *nlmCleanupOpts {
-		return &nlmCleanupOpts{TenantSlug: "esmith", ScopeID8s: []string{"b8009f3f"}, ContentCheck: "sample", LogDir: "/tmp/x"}
+		return &nlmCleanupOpts{TenantSlug: "esmith", ScopeID8s: []string{"b8009f3f"}, ContentCheck: "sample", LogDir: "/tmp/x", CreatedBefore: "2026-12-12T00:00:00Z"}
 	}
 	if err := ok().validate(); err != nil {
 		t.Fatalf("valid dry-run opts rejected: %v", err)
+	}
+	applyOK := ok()
+	applyOK.Apply, applyOK.ContentCheck = true, "all"
+	if err := applyOK.validate(); err != nil {
+		t.Fatalf("valid apply opts rejected: %v", err)
+	}
+	if _, err := parseCreatedBefore("2026-12-12"); err != nil {
+		t.Fatalf("date-only cutoff rejected: %v", err)
 	}
 
 	cases := map[string]func(*nlmCleanupOpts){
@@ -20,8 +28,14 @@ func TestNLMCleanupOpts_Validate(t *testing.T) {
 		"bad content-check":       func(o *nlmCleanupOpts) { o.ContentCheck = "none" },
 		"apply needs content all": func(o *nlmCleanupOpts) { o.Apply = true; o.ContentCheck = "sample" },
 		"apply needs log dir":     func(o *nlmCleanupOpts) { o.Apply = true; o.ContentCheck = "all"; o.LogDir = "" },
-		"rps above cap":           func(o *nlmCleanupOpts) { o.RPS = 11 },
-		"rps negative":            func(o *nlmCleanupOpts) { o.RPS = -1 },
+		"apply needs created-before": func(o *nlmCleanupOpts) {
+			o.Apply = true
+			o.ContentCheck = "all"
+			o.CreatedBefore = ""
+		},
+		"created-before not a date": func(o *nlmCleanupOpts) { o.CreatedBefore = "yesterday" },
+		"rps above cap":             func(o *nlmCleanupOpts) { o.RPS = 11 },
+		"rps negative":              func(o *nlmCleanupOpts) { o.RPS = -1 },
 	}
 	for name, mutate := range cases {
 		o := ok()
@@ -29,6 +43,25 @@ func TestNLMCleanupOpts_Validate(t *testing.T) {
 		if err := o.validate(); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
+	}
+}
+
+// The DB target is printed so a wrong database is visible, without credentials.
+func TestDescribeDSN_HidesCredentials(t *testing.T) {
+	for _, dsn := range []string{
+		"postgres://goclaw:s3cr3t-pw@db.internal:5432/goclaw_prod?sslmode=disable",
+		"host=db.internal port=5432 user=goclaw password=s3cr3t-pw dbname=goclaw_prod sslmode=disable",
+	} {
+		got := describeDSN(dsn)
+		if strings.Contains(got, "s3cr3t-pw") || strings.Contains(got, "goclaw:") {
+			t.Fatalf("describeDSN leaked credentials: %q", got)
+		}
+		if !strings.Contains(got, "db.internal") || !strings.Contains(got, "goclaw_prod") {
+			t.Fatalf("describeDSN(%q) = %q, want host and dbname", dsn, got)
+		}
+	}
+	if got := describeDSN("::::not a dsn"); strings.Contains(got, "::::") {
+		t.Fatalf("unparseable DSN echoed back: %q", got)
 	}
 }
 

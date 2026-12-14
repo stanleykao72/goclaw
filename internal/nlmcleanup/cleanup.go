@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -55,7 +56,24 @@ const (
 	SkipBadTimestamps     = "bad_timestamps"
 	SkipContentNonEmpty   = "content_not_empty"
 	SkipContentCheckError = "content_check_error"
+	SkipTooNew            = "created_after_cutoff"
+	SkipReferencedLate    = "referenced_late" // a pointer appeared after the initial snapshot
+	SkipTrashedMeanwhile  = "trashed_meanwhile"
 )
+
+// ErrPointerConflict means a file this tool trashed is referenced by
+// nlm_notebooks after all (checked after the run).
+var ErrPointerConflict = errors.New("trashed files are referenced by nlm_notebooks")
+
+// Pointers is the live view of nlm_notebooks.drive_doc_id. It is queried again
+// per file and after the run because the service can adopt a listed orphan
+// (findDoc reuses the oldest same-titled doc) while the run is in progress.
+type Pointers interface {
+	// Referenced reports whether any nlm_notebooks row points at the doc.
+	Referenced(ctx context.Context, driveDocID string) (bool, error)
+	// All returns every referenced drive_doc_id.
+	All(ctx context.Context) (map[string]struct{}, error)
+}
 
 // unmodifiedTolerance: a doc whose modifiedTime is within this of createdTime
 // has never been appended to (appends are update-media calls that bump it).
@@ -70,6 +88,7 @@ type File struct {
 	MimeType string
 	Created  time.Time
 	Modified time.Time
+	Trashed  bool // only meaningful from GetMeta (listings exclude trashed files)
 }
 
 // Drive is the narrow Drive surface. FindFolderPath must NOT create folders.
@@ -78,6 +97,8 @@ type Drive interface {
 	FindFolderPath(ctx context.Context, path []string) (folderID string, found bool, err error)
 	// ListFolder lists non-trashed direct children, one page per call.
 	ListFolder(ctx context.Context, folderID, pageToken string) (files []File, next string, err error)
+	// GetMeta fetches live metadata (modifiedTime, trashed) for one file.
+	GetMeta(ctx context.Context, fileID string) (File, error)
 	ExportText(ctx context.Context, fileID string) (string, error)
 	Trash(ctx context.Context, fileID string) error
 }
@@ -90,6 +111,14 @@ type Config struct {
 	ScopeID8s []string
 	// Exclude holds every drive_doc_id referenced by nlm_notebooks. Never touched.
 	Exclude map[string]struct{}
+	// Pointers is the live nlm_notebooks view (required by Apply).
+	Pointers Pointers
+	// CreatedBefore: only files created strictly before this are candidates.
+	// Required by Apply (docs created after the fix deploys may be live).
+	CreatedBefore time.Time
+	// AllowNoPointerOverlap lets Apply proceed when the listing contains no file
+	// referenced by nlm_notebooks (normally a sign of the wrong DB or folder).
+	AllowNoPointerOverlap bool
 	// Apply false (default) = dry-run.
 	Apply bool
 	// ContentCheck is ContentSample or ContentAll (Apply requires ContentAll).
@@ -134,6 +163,8 @@ type Report struct {
 	Batches        int
 	Interrupted    bool
 	Estimate       Estimate
+	// Conflicts lists trashed ids found in nlm_notebooks by the post-run check.
+	Conflicts []string
 }
 
 // EstimateFor projects the call budget for n files (all listed and matched).
@@ -203,6 +234,12 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 		if len(cfg.Exclude) == 0 {
 			return rep, errors.New("nlmcleanup: apply refused: exclusion list is empty (nlm_notebooks should reference docs)")
 		}
+		if cfg.Pointers == nil {
+			return rep, errors.New("nlmcleanup: apply requires a live pointer checker")
+		}
+		if cfg.CreatedBefore.IsZero() {
+			return rep, errors.New("nlmcleanup: apply requires CreatedBefore (a cutoff before the fixed version was deployed)")
+		}
 		if cfg.LogDir == "" {
 			return rep, errors.New("nlmcleanup: apply requires a LogDir")
 		}
@@ -255,7 +292,66 @@ func (c *Cleaner) Run(ctx context.Context) (Report, error) {
 	if !cfg.Apply {
 		return rep, c.sample(ctx, cands, &rep)
 	}
-	return rep, c.apply(ctx, cands, &rep)
+	if rep.Skipped[SkipExcluded] == 0 && !cfg.AllowNoPointerOverlap {
+		return rep, errors.New("nlmcleanup: apply refused: no listed file is referenced by nlm_notebooks " +
+			"(wrong database or folder? pass the explicit override only if that is expected)")
+	}
+	runErr := c.apply(ctx, cands, &rep)
+	if verr := c.verifyNoConflicts(ctx, &rep); verr != nil {
+		return rep, errors.Join(runErr, verr)
+	}
+	return rep, runErr
+}
+
+// verifyNoConflicts compares every id in the batch logs (this and earlier runs)
+// with the CURRENT nlm_notebooks table.
+func (c *Cleaner) verifyNoConflicts(ctx context.Context, rep *Report) error {
+	ids, err := loggedIDs(c.cfg.LogDir)
+	if err != nil {
+		return fmt.Errorf("post-run verification: read batch logs: %w", err)
+	}
+	// Detached from ctx: this check must still run after Ctrl-C.
+	vctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	all, err := c.cfg.Pointers.All(vctx)
+	if err != nil {
+		return fmt.Errorf("post-run verification: read nlm_notebooks: %w", err)
+	}
+	for id := range ids {
+		if _, ok := all[id]; ok {
+			rep.Conflicts = append(rep.Conflicts, id)
+		}
+	}
+	sort.Strings(rep.Conflicts)
+	if len(rep.Conflicts) > 0 {
+		return fmt.Errorf("%w: %s", ErrPointerConflict, strings.Join(rep.Conflicts, ","))
+	}
+	return nil
+}
+
+// loggedIDs returns every id named in any batch-*.jsonl of dir.
+func loggedIDs(dir string) (map[string]struct{}, error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "batch-*.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]struct{}{}
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var l logLine
+			if json.Unmarshal([]byte(line), &l) == nil && l.ID != "" {
+				ids[l.ID] = struct{}{}
+			}
+		}
+	}
+	return ids, nil
 }
 
 // classify returns the candidate, or a skip reason.
@@ -284,6 +380,9 @@ func (c *Cleaner) classify(f File) (candidate, string) {
 	}
 	if f.Modified.Sub(f.Created) > unmodifiedTolerance {
 		return candidate{}, SkipModified
+	}
+	if !c.cfg.CreatedBefore.IsZero() && !f.Created.Before(c.cfg.CreatedBefore) {
+		return candidate{}, SkipTooNew
 	}
 	return candidate{File: f, scope: scope}, ""
 }
@@ -344,24 +443,77 @@ func isBlank(s string) bool {
 	return strings.TrimSpace(strings.ReplaceAll(s, utf8BOM, "")) == ""
 }
 
+// logLine carries only ids, the title's id8 prefix and a time: no display
+// names (personal data) are written to the log.
 type logLine struct {
-	ID      string `json:"id"`
-	Name    string `json:"name,omitempty"`
-	Created string `json:"created,omitempty"`
-	State   string `json:"state"`
+	ID    string `json:"id"`
+	Scope string `json:"scope,omitempty"`
+	State string `json:"state"`
+	At    string `json:"at"`
 }
 
-func (c *Cleaner) apply(ctx context.Context, cands []candidate, rep *Report) error {
-	cfg := c.cfg
-	var batch []candidate
-	errStreak := 0
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
+func nowStamp() string { return time.Now().UTC().Format(time.RFC3339) }
+
+// batchLog is the current batch-NNNNN.jsonl, rotated every BatchSize files.
+type batchLog struct {
+	c   *Cleaner
+	rep *Report
+	f   *os.File
+	enc *json.Encoder
+	n   int // lines' files in the current batch
+}
+
+func (b *batchLog) write(l logLine) error {
+	// Rotate only before a "planned" line so a file's planned and trashed lines
+	// always share one log.
+	if b.f == nil || (l.State == "planned" && b.n >= b.c.cfg.BatchSize) {
+		if err := b.close(); err != nil {
+			return err
 		}
-		err := c.trashBatch(ctx, batch, rep)
-		batch = nil
-		return err
+		path := filepath.Join(b.c.cfg.LogDir, fmt.Sprintf("batch-%05d.jsonl", b.c.nextBatchNumber(b.rep)))
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+		if err != nil {
+			return fmt.Errorf("open batch log: %w", err)
+		}
+		b.f, b.enc, b.n = f, json.NewEncoder(f), 0
+		b.rep.Batches++
+	}
+	if l.State == "planned" {
+		b.n++
+	}
+	if err := b.enc.Encode(l); err != nil {
+		return fmt.Errorf("write batch log: %w", err)
+	}
+	return b.f.Sync()
+}
+
+func (b *batchLog) close() error {
+	if b.f == nil {
+		return nil
+	}
+	err := b.f.Close()
+	b.f, b.enc = nil, nil
+	return err
+}
+
+// apply handles ONE file at a time, back to back: re-check the pointer table and
+// live metadata, export, re-check the pointer table, log "planned", trash, log
+// "trashed". Nothing is decided from state older than the previous few calls
+// because the service may adopt a listed orphan at any moment.
+func (c *Cleaner) apply(ctx context.Context, cands []candidate, rep *Report) (err error) {
+	cfg := c.cfg
+	log := &batchLog{c: c, rep: rep}
+	defer func() {
+		if cerr := log.close(); err == nil {
+			err = cerr
+		}
+	}()
+	errStreak := 0
+	// fail records a per-file check failure; the returned error is non-nil when
+	// the run must stop.
+	fail := func(e error) error {
+		rep.Skipped[SkipContentCheckError]++
+		return c.exportFailure(e, &errStreak)
 	}
 
 	for _, cand := range cands {
@@ -369,24 +521,53 @@ func (c *Cleaner) apply(ctx context.Context, cands []candidate, rep *Report) err
 			rep.Interrupted = true
 			return nil
 		}
-		if cfg.MaxTrash > 0 && rep.Trashed+len(batch) >= cfg.MaxTrash {
+		if cfg.MaxTrash > 0 && rep.Trashed >= cfg.MaxTrash {
 			break
 		}
-		if err := cfg.Wait(ctx); err != nil {
+		if werr := cfg.Wait(ctx); werr != nil {
 			rep.Interrupted = true
 			return nil
 		}
-		text, err := c.drive.ExportText(ctx, cand.ID)
-		if err != nil {
+
+		ref, perr := cfg.Pointers.Referenced(ctx, cand.ID)
+		if perr != nil {
 			if ctx.Err() != nil {
 				rep.Interrupted = true
 				return nil
 			}
-			rep.Skipped[SkipContentCheckError]++
-			if abort := c.exportFailure(err, &errStreak); abort != nil {
-				if ferr := flush(); ferr != nil {
-					return ferr
-				}
+			return fmt.Errorf("pointer check for %s: %w", cand.ID, perr)
+		}
+		if ref {
+			rep.Skipped[SkipReferencedLate]++
+			continue
+		}
+		meta, merr := c.drive.GetMeta(ctx, cand.ID)
+		if merr != nil {
+			if ctx.Err() != nil {
+				rep.Interrupted = true
+				return nil
+			}
+			if abort := fail(merr); abort != nil {
+				return abort
+			}
+			continue
+		}
+		if meta.Trashed {
+			rep.Skipped[SkipTrashedMeanwhile]++
+			continue
+		}
+		if meta.Modified.IsZero() || meta.Modified.Sub(cand.Created) > unmodifiedTolerance {
+			rep.Skipped[SkipModified]++
+			continue
+		}
+
+		text, eerr := c.drive.ExportText(ctx, cand.ID)
+		if eerr != nil {
+			if ctx.Err() != nil {
+				rep.Interrupted = true
+				return nil
+			}
+			if abort := fail(eerr); abort != nil {
 				return abort
 			}
 			continue
@@ -396,61 +577,37 @@ func (c *Cleaner) apply(ctx context.Context, cands []candidate, rep *Report) err
 			rep.Skipped[SkipContentNonEmpty]++
 			continue
 		}
-		batch = append(batch, cand)
-		if len(batch) >= cfg.BatchSize {
-			if err := flush(); err != nil {
-				return err
-			}
-			if rep.Interrupted {
+
+		// Last check, immediately before the write.
+		ref, perr = cfg.Pointers.Referenced(ctx, cand.ID)
+		if perr != nil {
+			if ctx.Err() != nil {
+				rep.Interrupted = true
 				return nil
 			}
+			return fmt.Errorf("pointer check for %s: %w", cand.ID, perr)
 		}
-	}
-	if err := flush(); err != nil {
-		return err
-	}
-	return nil
-}
-
-// trashBatch writes the planned ids, then trashes one by one, logging each
-// success. A mid-batch interrupt leaves a log whose planned ids without a
-// trashed line were NOT trashed.
-func (c *Cleaner) trashBatch(ctx context.Context, batch []candidate, rep *Report) error {
-	rep.Batches++
-	path := filepath.Join(c.cfg.LogDir, fmt.Sprintf("batch-%05d.jsonl", c.nextBatchNumber(rep)))
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
-	if err != nil {
-		return fmt.Errorf("open batch log: %w", err)
-	}
-	defer f.Close()
-	enc := json.NewEncoder(f)
-
-	for _, cand := range batch {
-		if err := enc.Encode(logLine{ID: cand.ID, Name: cand.Name, Created: cand.Created.UTC().Format(time.RFC3339), State: "planned"}); err != nil {
-			return fmt.Errorf("write batch log: %w", err)
+		if ref {
+			rep.Skipped[SkipReferencedLate]++
+			continue
 		}
-	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("sync batch log: %w", err)
-	}
-
-	for _, cand := range batch {
-		if ctx.Err() != nil {
+		if werr := cfg.Wait(ctx); werr != nil {
 			rep.Interrupted = true
 			return nil
 		}
-		if err := c.cfg.Wait(ctx); err != nil {
-			rep.Interrupted = true
-			return nil
+		// Write-ahead: a planned line without a trashed line was NOT trashed
+		// (or its Trash call did not return); either way Drive's trash is the
+		// source of truth for undo.
+		if lerr := log.write(logLine{ID: cand.ID, Scope: cand.scope, State: "planned", At: nowStamp()}); lerr != nil {
+			return lerr
 		}
-		if err := c.drive.Trash(ctx, cand.ID); err != nil {
-			return fmt.Errorf("trash %s: %w", cand.ID, err)
+		if terr := c.drive.Trash(ctx, cand.ID); terr != nil {
+			return fmt.Errorf("trash %s: %w", cand.ID, terr) // wraps ErrQuotaExhausted when applicable
 		}
 		rep.Trashed++
-		if err := enc.Encode(logLine{ID: cand.ID, State: "trashed"}); err != nil {
-			return fmt.Errorf("write batch log: %w", err)
+		if lerr := log.write(logLine{ID: cand.ID, Scope: cand.scope, State: "trashed", At: nowStamp()}); lerr != nil {
+			return lerr
 		}
-		_ = f.Sync()
 	}
 	return nil
 }

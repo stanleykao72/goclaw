@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -33,6 +35,50 @@ type nlmCleanupOpts struct {
 	MaxTrash       int
 	RPS            float64
 	LogDir         string
+	// CreatedBefore is an RFC3339 timestamp or YYYY-MM-DD (UTC); required with --apply.
+	CreatedBefore         string
+	AllowNoPointerOverlap bool
+}
+
+// parseCreatedBefore accepts RFC3339 or a bare UTC date.
+func parseCreatedBefore(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("--created-before %q: want RFC3339 or YYYY-MM-DD", s)
+}
+
+// describeDSN returns "host=… dbname=…" for the report, never credentials, and
+// never echoes input it cannot parse.
+func describeDSN(dsn string) string {
+	dsn = strings.TrimSpace(dsn)
+	host, db := "", ""
+	if strings.Contains(dsn, "://") {
+		if u, err := url.Parse(dsn); err == nil {
+			host, db = u.Host, strings.TrimPrefix(u.Path, "/")
+		}
+	} else {
+		for _, kv := range strings.Fields(dsn) {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				continue
+			}
+			switch k {
+			case "host":
+				host = v
+			case "dbname":
+				db = v
+			}
+		}
+	}
+	if host == "" && db == "" {
+		return "host=? dbname=? (unparseable DSN)"
+	}
+	return fmt.Sprintf("host=%s dbname=%s", host, db)
 }
 
 // validate rejects unsafe or incomplete combinations before any I/O.
@@ -61,6 +107,14 @@ func (o *nlmCleanupOpts) validate() error {
 	}
 	if o.Apply && strings.TrimSpace(o.LogDir) == "" {
 		return fmt.Errorf("--apply requires --log-dir")
+	}
+	if o.Apply && strings.TrimSpace(o.CreatedBefore) == "" {
+		return fmt.Errorf("--apply requires --created-before (cutoff earlier than the fixed version's deploy time)")
+	}
+	if strings.TrimSpace(o.CreatedBefore) != "" {
+		if _, err := parseCreatedBefore(o.CreatedBefore); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -98,6 +152,8 @@ func nlmCleanupCmd() *cobra.Command {
 	f.IntVar(&o.MaxTrash, "max-trash", 0, "stop after trashing this many docs (0 = no cap)")
 	f.Float64Var(&o.RPS, "rps", 3, "Drive requests per second (also drives the time estimate)")
 	f.StringVar(&o.LogDir, "log-dir", "", "directory for batch-NNNNN.jsonl logs (required with --apply)")
+	f.StringVar(&o.CreatedBefore, "created-before", "", "only docs created before this (RFC3339 or YYYY-MM-DD, UTC); required with --apply")
+	f.BoolVar(&o.AllowNoPointerOverlap, "allow-no-pointer-overlap", false, "apply even if no listed doc is referenced by nlm_notebooks (normally means the wrong DB or folder)")
 	return cmd
 }
 
@@ -115,8 +171,16 @@ func runNLMCleanup(ctx context.Context, o *nlmCleanupOpts) error {
 	}
 	defer db.Close()
 
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	var createdBefore time.Time
+	if strings.TrimSpace(o.CreatedBefore) != "" {
+		if createdBefore, err = parseCreatedBefore(o.CreatedBefore); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("database: %s\n", describeDSN(cfg.Database.PostgresDSN))
 
 	exclude, err := nlmcleanup.LoadExclusions(ctx, db)
 	if err != nil {
@@ -142,16 +206,19 @@ func runNLMCleanup(ctx context.Context, o *nlmCleanupOpts) error {
 		mode, root, nlmdoc.SanitizePathSegment(o.TenantSlug), strings.Join(o.ScopeID8s, ","), len(exclude), o.ContentCheck)
 
 	rep, runErr := nlmcleanup.New(drive, nlmcleanup.Config{
-		FolderPath:     []string{root, nlmdoc.SanitizePathSegment(o.TenantSlug), "user"},
-		ScopeID8s:      o.ScopeID8s,
-		Exclude:        exclude,
-		Apply:          o.Apply,
-		ContentCheck:   o.ContentCheck,
-		SamplePerScope: o.SamplePerScope,
-		BatchSize:      o.BatchSize,
-		MaxTrash:       o.MaxTrash,
-		RPS:            o.RPS,
-		LogDir:         o.LogDir,
+		FolderPath:            []string{root, nlmdoc.SanitizePathSegment(o.TenantSlug), "user"},
+		ScopeID8s:             o.ScopeID8s,
+		Exclude:               exclude,
+		Pointers:              nlmcleanup.DBPointers{DB: db},
+		CreatedBefore:         createdBefore,
+		AllowNoPointerOverlap: o.AllowNoPointerOverlap,
+		Apply:                 o.Apply,
+		ContentCheck:          o.ContentCheck,
+		SamplePerScope:        o.SamplePerScope,
+		BatchSize:             o.BatchSize,
+		MaxTrash:              o.MaxTrash,
+		RPS:                   o.RPS,
+		LogDir:                o.LogDir,
 	}).Run(ctx)
 
 	printCleanupReport(rep, o)
@@ -172,6 +239,10 @@ func printCleanupReport(r nlmcleanup.Report, o *nlmCleanupOpts) {
 	fmt.Println("skipped (kept) by reason:")
 	for _, k := range sortedKeys(r.Skipped) {
 		fmt.Printf("  %-24s %d\n", k, r.Skipped[k])
+	}
+	if len(r.Conflicts) > 0 {
+		fmt.Printf("CONFLICT: %d trashed doc(s) are referenced by nlm_notebooks: %s\n", len(r.Conflicts), strings.Join(r.Conflicts, ","))
+		fmt.Println("  restore them from the Drive trash by id (see the batch logs).")
 	}
 	if !o.Apply {
 		fmt.Printf("sample content check: %d exported, %d NOT blank\n", r.SampleChecked, r.SampleNonEmpty)

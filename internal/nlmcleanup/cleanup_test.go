@@ -33,6 +33,77 @@ type fakeDrive struct {
 	onTrash     func(id string) // hook (e.g. cancel ctx)
 	trashErr    error
 	exportAll   error // returned by every ExportText when set
+	ops         []string
+	onExport    func(id string)
+	meta        map[string]File // GetMeta overrides (live metadata that differs from the listing)
+	metaErr     map[string]error
+}
+
+func (d *fakeDrive) GetMeta(ctx context.Context, id string) (File, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ops = append(d.ops, "meta:"+id)
+	if err := d.metaErr[id]; err != nil {
+		return File{}, err
+	}
+	if m, ok := d.meta[id]; ok {
+		return m, nil
+	}
+	for _, f := range d.files {
+		if f.ID == id {
+			for _, tid := range d.trashed {
+				if tid == id {
+					f.Trashed = true
+				}
+			}
+			return f, nil
+		}
+	}
+	return File{}, fmt.Errorf("meta: %s not found", id)
+}
+
+// fakePointers is a mutable stand-in for nlm_notebooks.drive_doc_id.
+type fakePointers struct {
+	mu  sync.Mutex
+	ids map[string]struct{}
+	err error
+}
+
+func newFakePointers(ids ...string) *fakePointers {
+	p := &fakePointers{ids: map[string]struct{}{}}
+	for _, id := range ids {
+		p.ids[id] = struct{}{}
+	}
+	return p
+}
+
+func (p *fakePointers) add(id string) {
+	p.mu.Lock()
+	p.ids[id] = struct{}{}
+	p.mu.Unlock()
+}
+
+func (p *fakePointers) Referenced(ctx context.Context, id string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return false, p.err
+	}
+	_, ok := p.ids[id]
+	return ok, nil
+}
+
+func (p *fakePointers) All(ctx context.Context) (map[string]struct{}, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return nil, p.err
+	}
+	out := map[string]struct{}{}
+	for id := range p.ids {
+		out[id] = struct{}{}
+	}
+	return out, nil
 }
 
 func (d *fakeDrive) FindFolderPath(ctx context.Context, path []string) (string, bool, error) {
@@ -74,6 +145,12 @@ func (d *fakeDrive) ExportText(ctx context.Context, id string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.exports = append(d.exports, id)
+	d.ops = append(d.ops, "export:"+id)
+	if d.onExport != nil {
+		d.mu.Unlock()
+		d.onExport(id)
+		d.mu.Lock()
+	}
 	if d.exportAll != nil {
 		return "", d.exportAll
 	}
@@ -90,6 +167,7 @@ func (d *fakeDrive) Trash(ctx context.Context, id string) error {
 		return d.trashErr
 	}
 	d.trashed = append(d.trashed, id)
+	d.ops = append(d.ops, "trash:"+id)
 	hook := d.onTrash
 	d.mu.Unlock()
 	if hook != nil {
@@ -114,6 +192,8 @@ func baseConfig(t *testing.T) Config {
 		FolderPath:     []string{"goclaw-memory", "esmith", "user"},
 		ScopeID8s:      []string{scopeA, scopeB},
 		Exclude:        map[string]struct{}{"keep-1": {}},
+		Pointers:       newFakePointers("keep-1"),
+		CreatedBefore:  t0.AddDate(0, 1, 0),
 		ContentCheck:   ContentAll,
 		SamplePerScope: 2,
 		BatchSize:      2,
@@ -235,17 +315,43 @@ func TestApply_TrashesOnlyQualifyingAndLogsBatches(t *testing.T) {
 			t.Fatalf("batch 1 log missing %s:\n%s", want, b1)
 		}
 	}
-	// Write-ahead: every planned line precedes the first trashed line.
-	lines := strings.Split(strings.TrimSpace(string(b1)), "\n")
-	seenTrashed := false
-	for _, l := range lines {
-		if strings.Contains(l, `"state":"trashed"`) {
-			seenTrashed = true
-		}
-		if strings.Contains(l, `"state":"planned"`) && seenTrashed {
-			t.Fatalf("planned line after a trashed line (not write-ahead):\n%s", b1)
+	// Write-ahead per file: an id's planned line precedes its trashed line, and
+	// the trashed line carries a timestamp.
+	plannedAt, trashedAt := map[string]int{}, map[string]int{}
+	for i, l := range strings.Split(strings.TrimSpace(string(b1)), "\n") {
+		switch {
+		case strings.Contains(l, `"state":"planned"`):
+			plannedAt[idOf(l)] = i
+		case strings.Contains(l, `"state":"trashed"`):
+			trashedAt[idOf(l)] = i
+			if !strings.Contains(l, `"at":"20`) {
+				t.Fatalf("trashed line has no timestamp: %s", l)
+			}
 		}
 	}
+	for id, ti := range trashedAt {
+		if pi, ok := plannedAt[id]; !ok || pi >= ti {
+			t.Fatalf("%s: planned line (%v) must precede trashed line (%d)\n%s", id, plannedAt, ti, b1)
+		}
+	}
+	// The log must not carry the user's display name (personal data).
+	for _, l := range logs {
+		raw, _ := os.ReadFile(l)
+		for _, name := range []string{"王小明", "李大華"} {
+			if strings.Contains(string(raw), name) {
+				t.Fatalf("batch log %s contains display name %q", l, name)
+			}
+		}
+	}
+}
+
+func idOf(line string) string {
+	i := strings.Index(line, `"id":"`)
+	if i < 0 {
+		return ""
+	}
+	rest := line[i+len(`"id":"`):]
+	return rest[:strings.Index(rest, `"`)]
 }
 
 func TestApply_ContentCheckErrorSkipsAndCounts(t *testing.T) {
@@ -274,6 +380,12 @@ func TestApply_RequiresAllContentCheckAndNonEmptyExclusions(t *testing.T) {
 	cfg.ContentCheck = ContentSample
 	if _, err := New(d, cfg).Run(context.Background()); err == nil {
 		t.Fatal("apply with sample content check must be refused")
+	}
+	cfg = baseConfig(t)
+	cfg.Apply = true
+	cfg.Pointers = nil
+	if _, err := New(d, cfg).Run(context.Background()); err == nil {
+		t.Fatal("apply without a live pointer checker must be refused")
 	}
 	cfg = baseConfig(t)
 	cfg.Apply = true
@@ -397,6 +509,182 @@ func TestApply_ConsecutiveExportErrorsAbort(t *testing.T) {
 	}
 	if len(d.exports) != 2 {
 		t.Fatalf("exports = %d, want 2 (abort at the threshold)", len(d.exports))
+	}
+}
+
+// ---- MAJOR-1: the service can adopt a listed orphan while the run is going ----
+
+func trashedSet(d *fakeDrive) map[string]bool {
+	m := map[string]bool{}
+	for _, id := range d.trashedIDs() {
+		m[id] = true
+	}
+	return m
+}
+
+// A pointer appears for a2 AFTER the listing and the initial exclusion
+// snapshot, before the run reaches a2: it must be rechecked and skipped.
+func TestApply_PointerAddedAfterListingIsSkipped(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	ptr := cfg.Pointers.(*fakePointers)
+	d.onExport = func(id string) {
+		if id == "a1" {
+			ptr.add("a2") // service adopts a2 while we are busy with a1
+		}
+	}
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if trashedSet(d)["a2"] {
+		t.Fatal("a2 was trashed although a pointer to it appeared after the listing")
+	}
+	if rep.Skipped[SkipReferencedLate] != 1 {
+		t.Fatalf("Skipped = %v, want referenced_late=1", rep.Skipped)
+	}
+}
+
+// Adoption between the export and the trash call must still be caught (the
+// pointer is checked again immediately before trashing).
+func TestApply_PointerAddedBetweenExportAndTrashIsSkipped(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	ptr := cfg.Pointers.(*fakePointers)
+	d.onExport = func(id string) {
+		if id == "a1" {
+			ptr.add("a1")
+		}
+	}
+	if _, err := New(d, cfg).Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if trashedSet(d)["a1"] {
+		t.Fatal("a1 trashed although a pointer appeared right after its export")
+	}
+}
+
+// Each file is exported and trashed back to back (not all exports first).
+func TestApply_ExportAndTrashAreInterleavedPerFile(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	if _, err := New(d, cfg).Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var seq []string
+	for _, op := range d.ops {
+		if strings.HasPrefix(op, "export:") || strings.HasPrefix(op, "trash:") {
+			seq = append(seq, op)
+		}
+	}
+	got := strings.Join(seq, " ")
+	if !strings.HasPrefix(got, "export:a1 trash:a1 export:a2 trash:a2 export:b1 trash:b1") {
+		t.Fatalf("ops = %s, want export/trash interleaved per file", got)
+	}
+}
+
+func TestApply_ModifiedOrTrashedSinceListingIsSkipped(t *testing.T) {
+	d := standardDrive()
+	a1 := d.files[0]
+	a1.Modified = a1.Created.Add(time.Hour) // somebody appended after the listing
+	a2 := d.files[1]
+	a2.Trashed = true // already trashed by someone else
+	d.meta = map[string]File{"a1": a1, "a2": a2}
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	got := trashedSet(d)
+	if got["a1"] || got["a2"] {
+		t.Fatalf("trashed = %v: a1 (modified) and a2 (trashed) must be skipped", d.trashedIDs())
+	}
+	if rep.Skipped[SkipModified] < 1 || rep.Skipped[SkipTrashedMeanwhile] != 1 {
+		t.Fatalf("Skipped = %v", rep.Skipped)
+	}
+}
+
+func TestApply_CreatedBeforeIsRequiredAndFilters(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	cfg.CreatedBefore = time.Time{}
+	if _, err := New(d, cfg).Run(context.Background()); err == nil {
+		t.Fatal("apply without CreatedBefore must be refused")
+	}
+
+	// Cutoff between day 0 and day 1: only the day-0 docs (a1, a2, nonempty-1) qualify.
+	cfg = baseConfig(t)
+	cfg.Apply = true
+	cfg.CreatedBefore = t0.AddDate(0, 0, 1)
+	rep, err := New(d, cfg).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := strings.Join(d.trashedIDs(), ","); got != "a1,a2" {
+		t.Fatalf("trashed = %s, want a1,a2 (b1/bom-1 are newer than the cutoff)", got)
+	}
+	if rep.Skipped[SkipTooNew] != 2 {
+		t.Fatalf("Skipped = %v, want too_new=2", rep.Skipped)
+	}
+}
+
+// After the run, every id in the batch logs is compared with the CURRENT
+// pointer table; any overlap fails the run and is listed.
+func TestApply_PostRunVerificationFailsOnPointerOverlap(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	ptr := cfg.Pointers.(*fakePointers)
+	d.onTrash = func(id string) {
+		if id == "b1" {
+			ptr.add("b1") // adopted right after we trashed it (cannot be prevented by a pre-check)
+		}
+	}
+	rep, err := New(d, cfg).Run(context.Background())
+	if !errors.Is(err, ErrPointerConflict) {
+		t.Fatalf("err = %v, want ErrPointerConflict", err)
+	}
+	if len(rep.Conflicts) != 1 || rep.Conflicts[0] != "b1" {
+		t.Fatalf("Conflicts = %v, want [b1]", rep.Conflicts)
+	}
+	if !strings.Contains(err.Error(), "b1") {
+		t.Fatalf("error must list the conflicting id: %v", err)
+	}
+}
+
+func TestApply_NoPointerOverlapIsRefusedUnlessOverridden(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	cfg.Exclude = map[string]struct{}{"someone-else": {}} // nothing in this folder is referenced
+	cfg.Pointers = newFakePointers("someone-else")
+	if _, err := New(d, cfg).Run(context.Background()); err == nil {
+		t.Fatal("apply with zero excluded_by_pointer matches must be refused (wrong database?)")
+	}
+	if len(d.trashedIDs()) != 0 {
+		t.Fatalf("refused run trashed %v", d.trashedIDs())
+	}
+	cfg.AllowNoPointerOverlap = true
+	if _, err := New(d, cfg).Run(context.Background()); err != nil {
+		t.Fatalf("explicit override must be accepted: %v", err)
+	}
+}
+
+func TestApply_PointerQueryErrorAborts(t *testing.T) {
+	d := standardDrive()
+	cfg := baseConfig(t)
+	cfg.Apply = true
+	cfg.Pointers.(*fakePointers).err = errors.New("db down")
+	if _, err := New(d, cfg).Run(context.Background()); err == nil {
+		t.Fatal("a failing pointer check must abort, never fall through to trashing")
+	}
+	if len(d.trashedIDs()) != 0 {
+		t.Fatalf("trashed %v with a broken pointer check", d.trashedIDs())
 	}
 }
 

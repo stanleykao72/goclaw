@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -384,8 +385,14 @@ func TestCreateDoc_LookupScopedToFolderAndNotTrashed(t *testing.T) {
 	if _, err := lib.CreateDoc(context.Background(), "folderA", "t", ""); err != nil {
 		t.Fatalf("CreateDoc: %v", err)
 	}
-	q := doer.reqs[0].URL
-	for _, want := range []string{"folderA", "trashed", "document"} {
+	u, err := url.Parse(doer.reqs[0].URL)
+	if err != nil {
+		t.Fatalf("parse lookup URL: %v", err)
+	}
+	q := u.Query().Get("q")
+	// "trashed = false" is load-bearing: findDoc must never adopt a doc that is
+	// in the Drive trash (e.g. one the cleanup tool just moved there).
+	for _, want := range []string{"folderA", "trashed = false", "document"} {
 		if !strings.Contains(q, want) {
 			t.Fatalf("lookup query missing %q: %s", want, q)
 		}
