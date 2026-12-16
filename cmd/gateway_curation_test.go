@@ -174,6 +174,9 @@ func (f *fakeAgentResolver) GetByKey(ctx context.Context, key string) (*store.Ag
 			return a, nil
 		}
 	}
+	if f.agent != nil && f.agent.AgentKey == key {
+		return f.agent, nil
+	}
 	return nil, fmt.Errorf("agent not found: %s", key)
 }
 
@@ -217,16 +220,21 @@ func newTestCfg() *config.Config {
 		KeepRecent: 3,
 		Model:      "cheap-model",
 	}
+	// Configured but absent: reads find nothing. curatorWrites replaces it.
+	cfg.Agents.Defaults.Memory = &config.MemoryConfig{VaultDir: "/nonexistent/curation-vault"}
 	return cfg
 }
 
 func newTestSweeper(cfg *config.Config, pending store.PendingMessageStore, sched curationScheduler) *curationSweeper {
-	return newCurationSweeper(cfg, pending, sched,
+	s := newCurationSweeper(cfg, pending, sched,
 		&fakeAgentResolver{agent: &store.AgentData{AgentKey: "default", TenantID: store.MasterTenantID}},
 		&fakeChannelResolver{}, // empty → resolveChannelAgent nil → default agent (existing behavior)
 		&fakeSessionResetter{},
 		nil, // provReg unused unless Provider set
+		nil,
 	)
+	s.loops = testLoops(cfg, func() curationAgentResolver { return s.agents }, nil)
+	return s
 }
 
 func mkMsgs(historyKey string, n int) []store.PendingMessage {
@@ -341,9 +349,10 @@ func TestSweep_CoversOnlyCuratorAgentInstances(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := newCurationSweeper(cfg, pending, sched,
-		&fakeAgentResolver{agent: hub, byID: map[uuid.UUID]*store.AgentData{hub.ID: hub, finance.ID: finance}},
-		&fakeChannelResolver{instances: instances}, &fakeSessionResetter{}, nil)
+	agents := &fakeAgentResolver{agent: hub, byID: map[uuid.UUID]*store.AgentData{hub.ID: hub, finance.ID: finance}}
+	s := newCurationSweeper(cfg, pending, sched, agents,
+		&fakeChannelResolver{instances: instances}, &fakeSessionResetter{}, nil,
+		testLoops(cfg, fixedAgents(agents), nil))
 
 	s.sweep(context.Background())
 
@@ -589,7 +598,8 @@ func TestCurateGroup_NoTrimWhenMemoryNotWritten(t *testing.T) {
 }
 
 func TestCurateGroup_NoTrimWithoutVault(t *testing.T) {
-	cfg := newTestCfg() // no vault configured, so a write cannot be verified
+	cfg := newTestCfg()
+	cfg.Agents.Defaults.Memory = nil // no vault configured, so a write cannot be verified
 	pending := &fakePendingStore{
 		byKey: map[string][]store.PendingMessage{keyOf("lineworks", "g1"): mkMsgs("g1", 10)},
 	}
@@ -598,28 +608,24 @@ func TestCurateGroup_NoTrimWithoutVault(t *testing.T) {
 
 	s.curateGroup(context.Background(), "lineworks", "g1")
 
-	if len(pending.deleted) != 0 {
-		t.Fatalf("expected NO trim without a vault, got %d delete calls", len(pending.deleted))
+	if len(sched.captured) != 0 || len(pending.deleted) != 0 {
+		t.Fatalf("expected no run and NO trim without a vault, got %d runs, %d delete calls", len(sched.captured), len(pending.deleted))
 	}
 }
 
-// Without a write, only an explicit no-update reply from a curator that could
-// have written lets the messages go; everything else keeps them.
+// Without a write, only an explicit no-update reply lets the messages go;
+// everything else keeps them.
 func TestCurateGroup_NoUpdateReply(t *testing.T) {
 	const token = "CURATION_NO_UPDATE"
 	cases := []struct {
 		name       string
 		result     agent.RunResult
-		agentTools string
-		globalDeny []string
 		wantTrim   bool
 		wantReason string
 	}{
 		{name: "explicit reply", result: agent.RunResult{Content: token + "\n"}, wantTrim: true},
 		{name: "reply buried in prose", result: agent.RunResult{Content: "Nothing new, so " + token}, wantReason: "no no-update reply"},
 		{name: "empty reply", result: agent.RunResult{}, wantReason: "no no-update reply"},
-		{name: "agent denies write_file", result: agent.RunResult{Content: token}, agentTools: `{"deny":["write_file"]}`, wantReason: "write_file not available"},
-		{name: "global deny of write_file", result: agent.RunResult{Content: token}, globalDeny: []string{"write_file"}, wantReason: "write_file not available"},
 		{name: "loop killed", result: agent.RunResult{Content: token, LoopKilled: true}, wantReason: "run ended early"},
 		{name: "stopped by pipeline", result: agent.RunResult{Content: token, StopReason: "budget"}, wantReason: "run ended early"},
 	}
@@ -632,7 +638,6 @@ func TestCurateGroup_NoUpdateReply(t *testing.T) {
 
 			cfg := newTestCfg()
 			cfg.Agents.Defaults.Memory = &config.MemoryConfig{VaultDir: t.TempDir()}
-			cfg.Tools.Deny = tc.globalDeny
 			msgs := mkMsgs("g1", 10)
 			msgs[0].Body = "SECRET-BODY"
 			pending := &fakePendingStore{
@@ -640,9 +645,6 @@ func TestCurateGroup_NoUpdateReply(t *testing.T) {
 			}
 			sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &tc.result}}
 			s := newTestSweeper(cfg, pending, sched)
-			s.agents = &fakeAgentResolver{agent: &store.AgentData{
-				AgentKey: "hub", TenantID: store.MasterTenantID, ToolsConfig: []byte(tc.agentTools),
-			}}
 
 			s.curateGroup(context.Background(), "lineworks", "g1")
 
@@ -707,11 +709,12 @@ func TestCurateGroup_ProviderOverrideResolved(t *testing.T) {
 	}
 	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
 	provReg := &fakeProviderResolver{}
-	s := newCurationSweeper(cfg, pending, sched,
-		&fakeAgentResolver{agent: &store.AgentData{AgentKey: "default", TenantID: store.MasterTenantID}},
+	agents := &fakeAgentResolver{agent: &store.AgentData{AgentKey: "default", TenantID: store.MasterTenantID}}
+	s := newCurationSweeper(cfg, pending, sched, agents,
 		&fakeChannelResolver{},
 		&fakeSessionResetter{},
 		provReg,
+		testLoops(cfg, fixedAgents(agents), nil),
 	)
 
 	s.curateGroup(context.Background(), "lineworks", "g1")

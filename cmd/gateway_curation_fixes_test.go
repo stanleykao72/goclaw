@@ -53,6 +53,7 @@ func TestSweep_InjectsTenantForStoreReads(t *testing.T) {
 // the default-on path runs without panicking even with zero config.
 func TestSweep_NilCurationConfigDoesNotPanic(t *testing.T) {
 	cfg := &config.Config{} // GroupCuration left nil, exactly like prod with no curation.* keys
+	cfg.Agents.Defaults.Memory = &config.MemoryConfig{VaultDir: t.TempDir()}
 	pending := &fakePendingStore{
 		groups: []store.PendingMessageGroup{
 			{ChannelName: "lineworks", HistoryKey: "g1", MessageCount: 5},
@@ -98,7 +99,8 @@ func TestCurateGroup_UsesChannelServingAgent(t *testing.T) {
 	channels := &fakeChannelResolver{instances: []store.ChannelInstanceData{
 		{ChannelType: "lineworks", AgentID: chanAgentID},
 	}}
-	s := newCurationSweeper(cfg, pending, sched, agents, channels, &fakeSessionResetter{}, nil)
+	s := newCurationSweeper(cfg, pending, sched, agents, channels, &fakeSessionResetter{}, nil,
+		testLoops(cfg, fixedAgents(agents), nil))
 
 	s.curateGroup(context.Background(), "lineworks", "g1")
 

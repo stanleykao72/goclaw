@@ -33,7 +33,8 @@ func twoCurators() (*fakeAgentResolver, *fakeChannelResolver, *fakePendingStore)
 
 func sweepWith(cfg *config.Config, agents curationAgentResolver, channels curationChannelResolver, pending store.PendingMessageStore) *fakeScheduler {
 	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
-	newCurationSweeper(cfg, pending, sched, agents, channels, &fakeSessionResetter{}, nil).sweep(context.Background())
+	newCurationSweeper(cfg, pending, sched, agents, channels, &fakeSessionResetter{}, nil,
+		testLoops(cfg, fixedAgents(agents), nil)).sweep(context.Background())
 	return sched
 }
 

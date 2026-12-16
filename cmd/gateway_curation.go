@@ -84,6 +84,18 @@ type curationSessionResetter interface {
 	Save(ctx context.Context, key string) error
 }
 
+// curationLoop is what curation asks the curating agent's loop before it pays
+// for a turn. *agent.Loop implements it.
+type curationLoop interface {
+	OffersTool(req *agent.RunRequest, name string) bool
+	WritesVaultMemory() bool
+}
+
+// curationLoopResolver returns the loop the curation turn would run on.
+type curationLoopResolver func(ctx context.Context, agentKey string) (curationLoop, error)
+
+var _ curationLoop = (*agent.Loop)(nil)
+
 // curationProviderResolver resolves a curator provider override by name.
 type curationProviderResolver interface {
 	GetForTenant(tenantID uuid.UUID, name string) (providers.Provider, error)
@@ -109,6 +121,7 @@ type curationSweeper struct {
 	channels   curationChannelResolver
 	sessions   curationSessionResetter
 	provReg    curationProviderResolver
+	loops      curationLoopResolver
 	stopCh     chan struct{}
 	ctx        context.Context // parent of every sweep; cancelled by Stop so an in-flight run aborts
 	cancel     context.CancelFunc
@@ -127,6 +140,7 @@ func newCurationSweeper(
 	channels curationChannelResolver,
 	sess curationSessionResetter,
 	provReg curationProviderResolver,
+	loops curationLoopResolver,
 ) *curationSweeper {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &curationSweeper{
@@ -139,7 +153,24 @@ func newCurationSweeper(
 		channels: channels,
 		sessions: sess,
 		provReg:  provReg,
+		loops:    loops,
 		stopCh:   make(chan struct{}),
+	}
+}
+
+// routerCurationLoops resolves loops through the router the scheduler runs
+// turns with.
+func routerCurationLoops(router *agent.Router) curationLoopResolver {
+	return func(ctx context.Context, agentKey string) (curationLoop, error) {
+		ag, err := router.Get(ctx, agentKey)
+		if err != nil {
+			return nil, err
+		}
+		loop, ok := ag.(curationLoop)
+		if !ok {
+			return nil, fmt.Errorf("agent %s cannot be inspected", agentKey)
+		}
+		return loop, nil
 	}
 }
 
@@ -476,7 +507,14 @@ func (s *curationSweeper) curate(ctx context.Context, curator *store.AgentData, 
 		scope:        tools.MemoryVaultSubdirFor(curationChannelName, "group", historyKey, ""),
 		sessionKey:   sessions.BuildCronSessionKey(agentKey, "curation:"+historyKey),
 		tenantID:     tenantID,
-		curator:      curator,
+	}
+
+	// Do not pay for a turn that could not record anything: it would be kept
+	// pending and paid for again on every sweep.
+	if reason, err := s.cannotRecord(ctx, agentKey, tenantID, historyKey); reason != "" {
+		slog.Warn("group curation: not curating, LONGTERM.md cannot be written",
+			"history_key", historyKey, "agent", agentKey, "reason", reason, "error", err)
+		return
 	}
 
 	// [3] Resolve the curator provider override (cheap model), like cron/heartbeat.
@@ -504,12 +542,37 @@ func (s *curationSweeper) curate(ctx context.Context, curator *store.AgentData, 
 	}
 }
 
+// cannotRecord says why a turn of agentKey could not write the group's
+// LONGTERM.md, or "" if it could. It asks the loop the turn would run on.
+func (s *curationSweeper) cannotRecord(ctx context.Context, agentKey string, tenantID uuid.UUID, historyKey string) (string, error) {
+	if s.vaultDir() == "" {
+		return "no memory vault configured", nil
+	}
+	if s.loops == nil {
+		return "cannot load the curating agent", nil
+	}
+	if tenantID != uuid.Nil {
+		ctx = store.WithTenantID(ctx, tenantID)
+	}
+	loop, err := s.loops(ctx, agentKey)
+	if err != nil {
+		return "cannot load the curating agent", err
+	}
+	if !loop.WritesVaultMemory() {
+		return "the curating agent does not write memory to the vault", nil
+	}
+	req := &agent.RunRequest{Channel: curationChannelName, ChannelType: curationChannelName, ChatID: historyKey, PeerKind: "group"}
+	if !loop.OffersTool(req, "write_file") {
+		return "write_file not available to the curating agent", nil
+	}
+	return "", nil
+}
+
 // curationRun is what every batch of one group's curation shares.
 type curationRun struct {
 	channelNames                  []string
 	historyKey, scope, sessionKey string
 	tenantID                      uuid.UUID
-	curator                       *store.AgentData
 	providerOverride              providers.Provider
 }
 
@@ -629,7 +692,7 @@ func (s *curationSweeper) curateBatch(ctx context.Context, run curationRun, batc
 	// A run can end without error yet record nothing, so require evidence.
 	reason := "cannot check LONGTERM.md before the run"
 	if stampErr == nil {
-		reason = s.keepPendingReason(vaultDir, run.scope, stampBefore, outcome.Result, run.curator, run.providerOverride)
+		reason = s.keepPendingReason(vaultDir, run.scope, stampBefore, outcome.Result)
 	}
 	if reason != "" {
 		slog.Warn("group curation: not trimming", "history_key", historyKey, "reason", reason)
@@ -643,17 +706,11 @@ func (s *curationSweeper) curateBatch(ctx context.Context, run curationRun, batc
 
 // keepPendingReason says why an error-free run must still keep its pending
 // messages; "" means they may be trimmed, either because the run wrote
-// LONGTERM.md or because a curator able to write stated there was nothing to
-// record. The reason is logged, so it never carries reply or message text.
-func (s *curationSweeper) keepPendingReason(
-	vaultDir, scope, stampBefore string,
-	result *agent.RunResult,
-	curator *store.AgentData,
-	providerOverride providers.Provider,
-) string {
+// LONGTERM.md or because it stated there was nothing to record (cannotRecord
+// has already checked that it could have written). The reason is logged, so it
+// never carries reply or message text.
+func (s *curationSweeper) keepPendingReason(vaultDir, scope, stampBefore string, result *agent.RunResult) string {
 	switch {
-	case vaultDir == "":
-		return "no memory vault configured"
 	case result == nil:
 		return "no run result"
 	case result.LoopKilled || result.StopReason != "":
@@ -665,28 +722,10 @@ func (s *curationSweeper) keepPendingReason(
 		return "cannot check LONGTERM.md after the run"
 	case stamp != "" && stamp != stampBefore:
 		return ""
-	case !s.writeFileAvailable(curator, providerOverride):
-		return "LONGTERM.md not written and write_file not available"
 	case strings.TrimSpace(result.Content) != curationNoUpdateReply:
 		return "LONGTERM.md not written and no no-update reply"
 	}
 	return ""
-}
-
-// writeFileAvailable applies the tool policy the curation turn runs under to
-// write_file alone. A curator without it cannot vouch that nothing needed saving.
-func (s *curationSweeper) writeFileAvailable(curator *store.AgentData, providerOverride providers.Provider) bool {
-	if curator == nil {
-		return false
-	}
-	providerName := curator.Provider
-	if providerOverride != nil {
-		providerName = providerOverride.Name()
-	}
-	reg := tools.NewRegistry()
-	reg.Register(tools.NewWriteFileTool("", true))
-	return len(tools.NewPolicyEngine(&s.cfg.Tools).FilterTools(
-		reg, curator.AgentKey, providerName, curator.ParseToolsConfig(), nil, false, false)) > 0
 }
 
 // trimBatch deletes the messages of a curated batch, except those among the most

@@ -42,10 +42,10 @@ func mergeFixture(t *testing.T, legacy, instance []store.PendingMessage) (*confi
 	}
 	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
 	curatorWrites(t, cfg, sched, "g1")
-	s := newCurationSweeper(cfg, pending, sched,
-		&fakeAgentResolver{agent: hub, byID: map[uuid.UUID]*store.AgentData{hub.ID: hub}},
+	agents := &fakeAgentResolver{agent: hub, byID: map[uuid.UUID]*store.AgentData{hub.ID: hub}}
+	s := newCurationSweeper(cfg, pending, sched, agents,
 		&fakeChannelResolver{instances: []store.ChannelInstanceData{{Name: "lineworks-a", ChannelType: "lineworks", AgentID: hub.ID}}},
-		&fakeSessionResetter{}, nil)
+		&fakeSessionResetter{}, nil, testLoops(cfg, fixedAgents(agents), nil))
 	return cfg, pending, sched, s
 }
 
