@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nextlevelbuilder/goclaw/internal/nlmdoc"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
 )
 
@@ -39,7 +40,7 @@ func (f *curateDocs) EnsureFolder(ctx context.Context, path []string) (string, e
 	return "folder-" + strings.Join(path, "/"), nil
 }
 
-func (f *curateDocs) CreateDoc(ctx context.Context, folderID, title, initialText string) (string, error) {
+func (f *curateDocs) CreateDoc(ctx context.Context, folderID, title, initialText string, _ nlmdoc.DocOwner) (string, error) {
 	f.mu.Lock()
 	f.creates++
 	f.mu.Unlock()

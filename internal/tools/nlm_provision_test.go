@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/nextlevelbuilder/goclaw/internal/nlmdoc"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
 )
 
@@ -31,7 +32,7 @@ func (f *fakeDocLibrary) EnsureFolder(ctx context.Context, path []string) (strin
 	return "folder-1", nil
 }
 
-func (f *fakeDocLibrary) CreateDoc(ctx context.Context, folderID, title, initialText string) (string, error) {
+func (f *fakeDocLibrary) CreateDoc(ctx context.Context, folderID, title, initialText string, _ nlmdoc.DocOwner) (string, error) {
 	n := atomic.AddInt32(&f.createCalls, 1)
 	f.mu.Lock()
 	f.ops = append(f.ops, "createdoc:"+title)
@@ -208,7 +209,7 @@ type cancellingDocs struct {
 	cancel context.CancelFunc
 }
 
-func (d *cancellingDocs) CreateDoc(ctx context.Context, folderID, title, initialText string) (string, error) {
+func (d *cancellingDocs) CreateDoc(ctx context.Context, folderID, title, initialText string, _ nlmdoc.DocOwner) (string, error) {
 	d.cancel()
 	return "", ctx.Err()
 }
@@ -255,12 +256,46 @@ func TestGetOrCreate_NotebookCreateFailureLeavesNoDoc(t *testing.T) {
 	}
 }
 
+type ownerCapturingDocs struct {
+	fakeDocLibrary
+	owner nlmdoc.DocOwner
+}
+
+func (d *ownerCapturingDocs) CreateDoc(ctx context.Context, folderID, title, initialText string, owner nlmdoc.DocOwner) (string, error) {
+	d.owner = owner
+	return "doc-new", nil
+}
+
+// The Doc library gets the full scope identity and a live view of the tenant's
+// pointers, so it can refuse a Doc another scope already uses.
+func TestGetOrCreate_PassesOwnerAndPointerViewToDocLibrary(t *testing.T) {
+	st := newFakePointerStore()
+	if _, err := st.Create(context.Background(), store.NotebookPointer{TenantID: testTenant(), ScopeKind: store.ScopeKindUser, ScopeID: "other", DriveDocID: "doc-held"}); err != nil {
+		t.Fatal(err)
+	}
+	docs := &ownerCapturingDocs{}
+	p := NewNotebookProvisioner(st, docs, &fakeNotebookRunner{}, "goclaw-memory-test")
+	if _, _, err := p.GetOrCreateScopeNotebook(dmCtx(), testTenant(), store.ScopeKindUser, "user-777", ""); err != nil {
+		t.Fatalf("GetOrCreate: %v", err)
+	}
+	o := docs.owner
+	if o.Tenant != testTenantUUID || o.ScopeKind != store.ScopeKindUser || o.ScopeID != "user-777" {
+		t.Fatalf("owner = %+v", o)
+	}
+	for docID, want := range map[string]bool{"doc-held": true, "doc-free": false} {
+		got, err := o.Referenced(context.Background(), docID)
+		if err != nil || got != want {
+			t.Fatalf("Referenced(%s) = %v, %v, want %v", docID, got, err, want)
+		}
+	}
+}
+
 // When the Doc was created but a later step fails, the notebook is cleaned up
 // and the retry reuses the same Doc (CreateDoc is name-idempotent), so the
 // failure never accumulates Docs. The fake models that idempotency.
 type idempotentDocLibrary struct{ fakeDocLibrary }
 
-func (f *idempotentDocLibrary) CreateDoc(ctx context.Context, folderID, title, initialText string) (string, error) {
+func (f *idempotentDocLibrary) CreateDoc(ctx context.Context, folderID, title, initialText string, _ nlmdoc.DocOwner) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.docCounter == 0 {

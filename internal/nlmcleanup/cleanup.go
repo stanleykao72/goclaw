@@ -58,10 +58,13 @@ const (
 	SkipTooNew            = "created_after_cutoff"
 	SkipReferencedLate    = "referenced_late" // a pointer appeared after the initial snapshot
 	SkipTrashedMeanwhile  = "trashed_meanwhile"
-	// SkipOldestOfTitle: the service's findDoc adopts the OLDEST same-titled doc,
-	// so that one (all of them on a timestamp tie) is never touched: the
-	// adoption window (doc chosen, pointer and content not yet written) cannot
-	// be closed by any check made from outside.
+	// SkipOldestOfTitle: the service's findDoc adopts an unmarked doc only if it
+	// is the OLDEST of its title, so that one (all of them on a timestamp tie) is
+	// never touched: the adoption window (doc chosen, pointer and content not
+	// yet written) cannot be closed by any check made from outside. findDoc can
+	// also reuse a younger doc it created itself (marked in appProperties);
+	// those are newer than the service version that marks them, so
+	// CreatedBefore must be earlier than that deployment.
 	SkipOldestOfTitle = "oldest_of_title"
 )
 
@@ -71,7 +74,7 @@ var ErrPointerConflict = errors.New("trashed files are referenced by nlm_noteboo
 
 // Pointers is the live view of nlm_notebooks.drive_doc_id. It is queried again
 // per file and after the run because the service can adopt a listed orphan
-// (findDoc reuses the oldest same-titled doc) while the run is in progress.
+// (findDoc can take the oldest same-titled doc) while the run is in progress.
 type Pointers interface {
 	// Referenced reports whether any nlm_notebooks row points at the doc.
 	Referenced(ctx context.Context, driveDocID string) (bool, error)

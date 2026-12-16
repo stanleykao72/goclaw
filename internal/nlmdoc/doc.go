@@ -3,9 +3,12 @@ package nlmdoc
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -53,15 +56,46 @@ type httpDoer interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
+// DocOwner identifies the scope a Doc belongs to. A title can be shared by two
+// scopes (truncated id, same display name), so the owner is recorded on the Doc
+// as Drive appProperties and reuse is decided by it.
+type DocOwner struct {
+	Tenant    string
+	ScopeKind string
+	ScopeID   string // full id; may be empty (shared scope)
+	// Referenced reports whether any notebook pointer already uses the Doc.
+	// Required: it guards reuse of a Doc that carries no owner yet.
+	Referenced func(ctx context.Context, docID string) (bool, error)
+}
+
+const (
+	propTenant = "goclaw_tenant"
+	propKind   = "goclaw_kind"
+	propScope  = "goclaw_scope"
+)
+
+// properties returns the appProperties for the owner. Drive allows 124 bytes
+// per property, key and value together, so the scope id is stored as its
+// SHA-256 (fixed length, and non-empty for an empty id).
+func (o DocOwner) properties() map[string]string {
+	sum := sha256.Sum256([]byte(o.ScopeID))
+	return map[string]string{
+		propTenant: o.Tenant,
+		propKind:   o.ScopeKind,
+		propScope:  hex.EncodeToString(sum[:]),
+	}
+}
+
 // DocLibrary is the Drive-Doc surface the provisioner (sub-phase 2.2) depends
 // on. Kept small so unit tests fake it directly.
 type DocLibrary interface {
 	// EnsureFolder ensures the nested folder path exists under My Drive root,
 	// creating each missing level, and returns the leaf folder id. Idempotent.
 	EnsureFolder(ctx context.Context, path []string) (folderID string, err error)
-	// CreateDoc creates a Google Doc named title inside folderID and returns
-	// its file id (used as drive_doc_id). initialText may be empty.
-	CreateDoc(ctx context.Context, folderID, title, initialText string) (docID string, err error)
+	// CreateDoc returns the file id (used as drive_doc_id) of owner's Google
+	// Doc in folderID, creating one named title if it has none. initialText may
+	// be empty.
+	CreateDoc(ctx context.Context, folderID, title, initialText string, owner DocOwner) (docID string, err error)
 	// AppendText appends text to the Doc via export-then-update-media. A
 	// caller-supplied separator is the responsibility of the caller; this
 	// method does not insert one between successive appends beyond preserving
@@ -81,6 +115,9 @@ type DriveDocLibrary struct {
 	// Drive quota (403 rateLimitExceeded). Folder ids are stable once created.
 	folderMu    sync.Mutex
 	folderCache map[string]string
+
+	claimMu sync.Mutex
+	claimed map[string]string // unmarked doc id → owner that took it
 }
 
 // NewDriveDocLibrary constructs a Drive-backed DocLibrary. A nil http client
@@ -89,7 +126,7 @@ func NewDriveDocLibrary(tokens TokenSource, client httpDoer) *DriveDocLibrary {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &DriveDocLibrary{tokens: tokens, http: client, folderCache: map[string]string{}}
+	return &DriveDocLibrary{tokens: tokens, http: client, folderCache: map[string]string{}, claimed: map[string]string{}}
 }
 
 // driveErrorBody is the standard Drive API error envelope.
@@ -270,10 +307,13 @@ func (l *DriveDocLibrary) EnsureFolder(ctx context.Context, path []string) (stri
 
 // driveFileList is the shape of a files.list response.
 type driveFileList struct {
-	Files []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"files"`
+	Files []driveFile `json:"files"`
+}
+
+type driveFile struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	AppProperties map[string]string `json:"appProperties"`
 }
 
 // findFolder returns the id of a folder named name under parent (root if
@@ -330,21 +370,20 @@ func (l *DriveDocLibrary) createFolder(ctx context.Context, name, parent string)
 // is placed in the folder in one shot via parents in the metadata — no
 // separate move call. Returns the file id.
 //
-// IDEMPOTENT BY NAME: before creating, the folder is searched for a non-trashed
-// Google Doc with the same title; if one exists its id is returned and nothing
-// is created (initialText is NOT applied to a reused Doc). Not atomic: two
-// concurrent first calls for the same title may each create one — the
+// IDEMPOTENT PER OWNER: a Doc findDoc accepts is returned and nothing is
+// created (initialText is NOT applied to a reused Doc). Not atomic: two
+// concurrent first calls for the same scope may each create one — the
 // provisioner's pointer UNIQUE constraint arbitrates which Doc is kept.
-func (l *DriveDocLibrary) CreateDoc(ctx context.Context, folderID, title, initialText string) (string, error) {
+func (l *DriveDocLibrary) CreateDoc(ctx context.Context, folderID, title, initialText string, owner DocOwner) (string, error) {
 	if title == "" {
 		return "", fmt.Errorf("CreateDoc: empty title")
 	}
-	if existing, err := l.findDoc(ctx, folderID, title); err != nil {
+	if existing, err := l.findDoc(ctx, folderID, title, owner); err != nil {
 		return "", err
 	} else if existing != "" {
 		return existing, nil
 	}
-	meta := map[string]any{"name": title, "mimeType": mimeGoogleDoc}
+	meta := map[string]any{"name": title, "mimeType": mimeGoogleDoc, "appProperties": owner.properties()}
 	if folderID != "" {
 		meta["parents"] = []string{folderID}
 	}
@@ -388,31 +427,91 @@ func (l *DriveDocLibrary) CreateDoc(ctx context.Context, folderID, title, initia
 	return created.ID, nil
 }
 
-// findDoc returns the id of the oldest non-trashed Google Doc named title in
-// folderID (My Drive root when folderID==""), or "" if none exists.
-func (l *DriveDocLibrary) findDoc(ctx context.Context, folderID, title string) (string, error) {
-	q := fmt.Sprintf("name = %s and mimeType = %s and trashed = false",
-		driveQuote(title), driveQuote(mimeGoogleDoc))
-	if folderID != "" {
-		q += fmt.Sprintf(" and %s in parents", driveQuote(folderID))
-	} else {
-		q += " and 'root' in parents"
+// findDoc returns the id of the Doc owner may reuse in folderID (My Drive root
+// when folderID==""), or "" if it has none. Only the account's own,
+// non-trashed Google Docs count:
+//
+//  1. a Doc already marked as owner's, whatever its title;
+//  2. otherwise the OLDEST Doc titled title, only if it carries no owner and no
+//     pointer references it; it is marked before being returned. A younger one
+//     is never taken: the cleanup tool keeps only the oldest of a title.
+func (l *DriveDocLibrary) findDoc(ctx context.Context, folderID, title string, owner DocOwner) (string, error) {
+	parent := folderID
+	if parent == "" {
+		parent = "root"
 	}
+	base := fmt.Sprintf("mimeType = %s and trashed = false and 'me' in owners and %s in parents",
+		driveQuote(mimeGoogleDoc), driveQuote(parent))
+	props := owner.properties()
+
+	marked := base
+	for _, k := range []string{propTenant, propKind, propScope} {
+		marked += fmt.Sprintf(" and appProperties has { key=%s and value=%s }", driveQuote(k), driveQuote(props[k]))
+	}
+	if doc, err := l.oldestDoc(ctx, marked); err != nil || doc.ID != "" {
+		return doc.ID, err
+	}
+
+	doc, err := l.oldestDoc(ctx, "name = "+driveQuote(title)+" and "+base)
+	if err != nil || doc.ID == "" {
+		return "", err
+	}
+	if doc.AppProperties[propScope] != "" {
+		if maps.Equal(doc.AppProperties, props) {
+			return doc.ID, nil
+		}
+		return "", nil
+	}
+	if owner.Referenced == nil {
+		return "", fmt.Errorf("findDoc: DocOwner.Referenced is required")
+	}
+	if used, err := owner.Referenced(ctx, doc.ID); err != nil || used {
+		return "", err
+	}
+	if !l.claim(doc.ID, props[propTenant]+"/"+props[propKind]+"/"+props[propScope]) {
+		return "", nil
+	}
+	bodyFn := func() (io.Reader, string) {
+		b, _ := json.Marshal(map[string]any{"appProperties": props})
+		return bytes.NewReader(b), "application/json"
+	}
+	u := driveFilesURL + "/" + url.PathEscape(doc.ID) + "?" + url.Values{"fields": {"id"}}.Encode()
+	if err := l.doJSON(ctx, http.MethodPatch, u, bodyFn, nil); err != nil {
+		return "", fmt.Errorf("mark doc owner: %w", err)
+	}
+	return doc.ID, nil
+}
+
+// claim reserves an unmarked Doc for one owner within this process, so two
+// scopes cannot both take it before Drive's search shows the mark. Two
+// processes sharing a folder are not covered.
+func (l *DriveDocLibrary) claim(docID, owner string) bool {
+	l.claimMu.Lock()
+	defer l.claimMu.Unlock()
+	if prev, ok := l.claimed[docID]; ok {
+		return prev == owner
+	}
+	l.claimed[docID] = owner
+	return true
+}
+
+// oldestDoc returns the oldest file matching q (zero value if none).
+func (l *DriveDocLibrary) oldestDoc(ctx context.Context, q string) (driveFile, error) {
 	u := driveFilesURL + "?" + url.Values{
 		"q":        {q},
-		"fields":   {"files(id,name)"},
+		"fields":   {"files(id,name,appProperties)"},
 		"orderBy":  {"createdTime"},
 		"pageSize": {"1"},
 	}.Encode()
 
 	var list driveFileList
 	if err := l.doJSON(ctx, http.MethodGet, u, nil, &list); err != nil {
-		return "", err
+		return driveFile{}, err
 	}
 	if len(list.Files) == 0 {
-		return "", nil
+		return driveFile{}, nil
 	}
-	return list.Files[0].ID, nil
+	return list.Files[0], nil
 }
 
 // AppendText appends text to a Google Doc via read-modify-write: export the

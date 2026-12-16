@@ -153,7 +153,7 @@ func NewNotebookProvisioner(ptrStore store.NotebookPointerStore, docs nlmdoc.Doc
 //  2. nlm notebook create  → notebookID   (before the Doc: auth failures
 //     surface here and must not cost a Drive Doc)
 //  3. CreateDoc     "<scopeKind>-<id8>-<displayName>"          (Drive Doc,
-//     name-idempotent: reuses an existing Doc with the same title)
+//     idempotent per scope: reuses the Doc marked as this scope's)
 //  4. nlm source add --drive <docID> --type doc
 //  5. store.Create  (INSERT ... ON CONFLICT DO NOTHING + re-SELECT)
 //
@@ -162,7 +162,7 @@ func NewNotebookProvisioner(ptrStore store.NotebookPointerStore, docs nlmdoc.Doc
 // 1-4, but step 5 is arbitrated by the UNIQUE(tenant,kind,scope_id) constraint:
 // store.Create returns the single winning row. If the returned row's
 // notebook_id differs from the one WE just created, a racer won — we delete our
-// orphaned notebook (the Doc is shared: CreateDoc reuses the same-titled Doc,
+// orphaned notebook (the Doc is shared: CreateDoc reuses the scope's Doc,
 // so racers normally converge on one) and return the winner's pair.
 // This keeps the operation idempotent without needing a DB advisory lock,
 // preserving the db-less injectable test design.
@@ -204,10 +204,15 @@ func (p *NotebookProvisioner) GetOrCreateScopeNotebook(ctx context.Context, tena
 		return "", "", fmt.Errorf("create notebook: %w", err)
 	}
 
-	// 3. Drive Doc. CreateDoc is name-idempotent (reuses an existing Doc with
-	// the same title in the folder), so a failure in step 4/5 leaves at most
-	// one Doc per scope that the next attempt picks up again.
-	docID, err := p.docs.CreateDoc(ctx, folderID, title, "")
+	// 3. Drive Doc. CreateDoc reuses the Doc marked as this scope's, so a
+	// failure in step 4/5 leaves at most one Doc per scope that the next
+	// attempt picks up again.
+	docID, err := p.docs.CreateDoc(ctx, folderID, title, "", nlmdoc.DocOwner{
+		Tenant:     tenant.String(),
+		ScopeKind:  scopeKind,
+		ScopeID:    scopeID,
+		Referenced: p.docReferenced(tenant),
+	})
 	if err != nil {
 		p.cleanupNotebook(ctx, nbID)
 		return "", "", fmt.Errorf("create doc: %w", err)
@@ -247,6 +252,23 @@ func (p *NotebookProvisioner) GetOrCreateScopeNotebook(ctx context.Context, tena
 	}
 
 	return winner.NotebookID, winner.DriveDocID, nil
+}
+
+// docReferenced reports whether one of the tenant's pointers uses a Doc. Folders
+// are per tenant, so other tenants' pointers cannot name a Doc found there.
+func (p *NotebookProvisioner) docReferenced(tenant uuid.UUID) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, docID string) (bool, error) {
+		pointers, err := p.store.List(ctx, tenant)
+		if err != nil {
+			return false, fmt.Errorf("list pointers: %w", err)
+		}
+		for _, ptr := range pointers {
+			if ptr.DriveDocID == docID {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
 }
 
 // nlmCleanupTimeout bounds the best-effort notebook delete.
