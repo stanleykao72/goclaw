@@ -128,7 +128,8 @@ func (f *fakePendingStore) ResolveGroupTitles(ctx context.Context, groups []stor
 type fakeScheduler struct {
 	captured   []agent.RunRequest
 	outcome    scheduler.RunOutcome
-	onSchedule func() // optional: runs inside Schedule before the outcome is returned (simulate mid-run state changes)
+	outcomes   []scheduler.RunOutcome // optional: per-call outcomes, then outcome
+	onSchedule func()                 // optional: runs inside Schedule before the outcome is returned (simulate mid-run state changes)
 }
 
 func (f *fakeScheduler) Schedule(ctx context.Context, lane string, req agent.RunRequest) <-chan scheduler.RunOutcome {
@@ -137,7 +138,11 @@ func (f *fakeScheduler) Schedule(ctx context.Context, lane string, req agent.Run
 		f.onSchedule()
 	}
 	ch := make(chan scheduler.RunOutcome, 1)
-	ch <- f.outcome
+	if n := len(f.captured); n <= len(f.outcomes) {
+		ch <- f.outcomes[n-1]
+	} else {
+		ch <- f.outcome
+	}
 	close(ch)
 	return ch
 }
@@ -525,7 +530,10 @@ func curatorWrites(t *testing.T, cfg *config.Config, sched *fakeScheduler, histo
 		if before != nil {
 			before()
 		}
-		if err := writeTempLongterm(t, vaultDir, "lineworks/group-"+historyKey, "curated"); err != nil {
+		// Grow the file each turn: the write check compares mtime and size, and
+		// identical writes microseconds apart may share both.
+		content := "curated" + strings.Repeat("!", len(sched.captured))
+		if err := writeTempLongterm(t, vaultDir, "lineworks/group-"+historyKey, content); err != nil {
 			t.Fatal(err)
 		}
 	}

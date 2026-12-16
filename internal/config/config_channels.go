@@ -69,7 +69,13 @@ type GroupMemoryCurationConfig struct {
 	MinPending int `json:"min_pending,omitempty"`
 	// KeepRecent is how many recent pending messages to retain after a SUCCESSFUL
 	// curation; older ones are trimmed (default 40, mirrors compaction.keep_recent).
-	KeepRecent int    `json:"keep_recent,omitempty"`
+	KeepRecent int `json:"keep_recent,omitempty"`
+	// BatchSize is the most pending messages one curation turn carries (default
+	// 100). A turn also never exceeds gateway.max_message_chars.
+	BatchSize int `json:"batch_size,omitempty"`
+	// MaxBatches is the most turns one sweep spends on a group (default 5); the
+	// rest waits for the next sweep.
+	MaxBatches int    `json:"max_batches,omitempty"`
 	Model      string `json:"model,omitempty"`    // curator model; empty = use agent's model
 	Provider   string `json:"provider,omitempty"` // curator provider; empty = use agent's provider
 	// DisabledGroups is a fallback per-group opt-out: history keys (LINE WORKS
@@ -144,6 +150,22 @@ func (g *GroupMemoryCurationConfig) EffectiveKeepRecent() int {
 		return g.KeepRecent
 	}
 	return 40
+}
+
+// EffectiveBatchSize returns the most messages per curation turn, defaulting to 100.
+func (g *GroupMemoryCurationConfig) EffectiveBatchSize() int {
+	if g != nil && g.BatchSize > 0 {
+		return g.BatchSize
+	}
+	return 100
+}
+
+// EffectiveMaxBatches returns the most turns per group and sweep, defaulting to 5.
+func (g *GroupMemoryCurationConfig) EffectiveMaxBatches() int {
+	if g != nil && g.MaxBatches > 0 {
+		return g.MaxBatches
+	}
+	return 5
 }
 
 // TelegramManagerConfig controls the hidden Telegram management tool for this channel.

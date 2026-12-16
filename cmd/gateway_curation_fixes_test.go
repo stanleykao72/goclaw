@@ -153,7 +153,7 @@ func TestCadenceElapsed(t *testing.T) {
 	}
 }
 
-// trimAfterSuccess must re-list pending FRESH so messages that arrive DURING the
+// trimBatch must re-list pending FRESH so messages that arrive DURING the
 // curation turn are counted as recent and never deleted (continuity invariant).
 func TestCurateGroup_TrimReListsFreshMidRunArrivals(t *testing.T) {
 	cfg := newTestCfg() // KeepRecent = 3

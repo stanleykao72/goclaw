@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/adhocore/gronx"
 	"github.com/google/uuid"
@@ -433,66 +434,112 @@ func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyK
 			"channel", channelName, "agent", agentKey)
 	}
 
-	// [3] Read existing LONGTERM.md for the scope so the prompt can merge-delta.
-	scope := tools.MemoryVaultSubdirFor(curationChannelName, "group", historyKey, "")
-	existingLongterm := ""
-	stampBefore, stampErr := "", error(nil)
-	vaultDir := s.vaultDir()
-	if vaultDir != "" {
-		stampBefore, stampErr = tools.MemoryVaultIndexStamp(vaultDir, scope)
-		if content, _, rerr := tools.ReadMemoryVaultIndexForScope(
-			vaultDir, scope, curationVaultMaxLines, curationVaultMaxBytes,
-		); rerr != nil {
-			slog.Warn("group curation: failed to read existing LONGTERM",
-				"history_key", historyKey, "scope", scope, "error", rerr)
-		} else {
-			existingLongterm = content
-		}
+	run := curationRun{
+		channelName: channelName,
+		historyKey:  historyKey,
+		scope:       tools.MemoryVaultSubdirFor(curationChannelName, "group", historyKey, ""),
+		sessionKey:  sessions.BuildCronSessionKey(agentKey, "curation:"+historyKey),
+		tenantID:    tenantID,
+		curator:     curator,
 	}
 
-	// [4] Build the run context (tenant-scoped, timeout-bounded).
-	runCtx, cancel := context.WithTimeout(ctx, curationRunTimeout)
-	defer cancel()
-	if tenantID != uuid.Nil {
-		runCtx = store.WithTenantID(runCtx, tenantID)
-	}
-
-	// [5] Reset the curation session so a prior run does not pollute context.
-	sessionKey := sessions.BuildCronSessionKey(agentKey, "curation:"+historyKey)
-	if s.sessions != nil {
-		s.sessions.Reset(runCtx, sessionKey)
-		if serr := s.sessions.Save(runCtx, sessionKey); serr != nil {
-			slog.Debug("group curation: session save failed", "error", serr)
-		}
-	}
-
-	// [6] Resolve the curator provider override (cheap model), like cron/heartbeat.
-	var providerOverride providers.Provider
+	// [3] Resolve the curator provider override (cheap model), like cron/heartbeat.
 	if gc.Provider != "" && s.provReg != nil {
 		if prov, perr := s.provReg.GetForTenant(tenantID, gc.Provider); perr == nil {
-			providerOverride = prov
+			run.providerOverride = prov
 		} else {
 			slog.Warn("group curation: curator provider not in registry, using agent default",
 				"provider", gc.Provider, "error", perr)
 		}
 	}
 
-	// [7] Build the curator message: existing LONGTERM + the pending discussion.
-	message := buildCurationMessage(existingLongterm, msgs)
+	// [4] Curate oldest first, one batch per turn, stopping at the first batch
+	// that fails or cannot be shown to be recorded.
+	for batch := 0; batch < gc.EffectiveMaxBatches() && len(msgs) > 0; batch++ {
+		sent := s.curateBatch(ctx, run, batch, msgs)
+		if sent == 0 {
+			return
+		}
+		msgs = msgs[sent:]
+	}
+	if len(msgs) > 0 {
+		slog.Info("group curation: batch limit reached, rest waits for the next sweep",
+			"history_key", historyKey, "waiting", len(msgs))
+	}
+}
 
-	// [8] Schedule the curation turn through the cron lane and wait.
+// curationRun is what every batch of one group's curation shares.
+type curationRun struct {
+	channelName, historyKey, scope, sessionKey string
+	tenantID                                   uuid.UUID
+	curator                                    *store.AgentData
+	providerOverride                           providers.Provider
+}
+
+// curateBatch runs one curation turn over the oldest of msgs and, if it
+// succeeds, trims what it carried. It returns how many messages that was;
+// 0 means stop here and leave the rest untouched.
+func (s *curationSweeper) curateBatch(ctx context.Context, run curationRun, batch int, msgs []store.PendingMessage) int {
+	gc := s.gc()
+	historyKey := run.historyKey
+
+	// [5] Read LONGTERM.md as the previous batch left it, to merge into.
+	existingLongterm := ""
+	stampBefore, stampErr := "", error(nil)
+	vaultDir := s.vaultDir()
+	if vaultDir != "" {
+		stampBefore, stampErr = tools.MemoryVaultIndexStamp(vaultDir, run.scope)
+		if content, _, rerr := tools.ReadMemoryVaultIndexForScope(
+			vaultDir, run.scope, curationVaultMaxLines, curationVaultMaxBytes,
+		); rerr != nil {
+			slog.Warn("group curation: failed to read existing LONGTERM",
+				"history_key", historyKey, "scope", run.scope, "error", rerr)
+		} else {
+			existingLongterm = content
+		}
+	}
+
+	// [6] Build the curator message: existing LONGTERM + as much of the pending
+	// discussion as one turn can carry.
+	message, sent := buildCurationBatch(existingLongterm, msgs, gc.EffectiveBatchSize(), s.maxMessageBytes())
+	if sent == 0 {
+		slog.Warn("group curation: LONGTERM.md leaves no room for messages, not curating",
+			"history_key", historyKey, "max_message_chars", s.maxMessageBytes())
+		return 0
+	}
+
+	// [7] Build the run context (tenant-scoped, timeout-bounded).
+	runCtx, cancel := context.WithTimeout(ctx, curationRunTimeout)
+	defer cancel()
+	if run.tenantID != uuid.Nil {
+		runCtx = store.WithTenantID(runCtx, run.tenantID)
+	}
+
+	// [8] Reset the curation session so a prior turn does not pollute context.
+	if s.sessions != nil {
+		s.sessions.Reset(runCtx, run.sessionKey)
+		if serr := s.sessions.Save(runCtx, run.sessionKey); serr != nil {
+			slog.Debug("group curation: session save failed", "error", serr)
+		}
+	}
+
+	// [9] Schedule the curation turn through the cron lane and wait.
+	runID := "curation:" + historyKey
+	if batch > 0 {
+		runID = fmt.Sprintf("%s:%d", runID, batch+1)
+	}
 	outCh := s.sched.Schedule(runCtx, scheduler.LaneCron, agent.RunRequest{
-		SessionKey:        sessionKey,
+		SessionKey:        run.sessionKey,
 		Message:           message,
 		Channel:           curationChannelName,
 		ChannelType:       curationChannelName,
 		ChatID:            historyKey,
 		PeerKind:          "group",
 		UserID:            "system:curation",
-		RunID:             "curation:" + historyKey,
+		RunID:             runID,
 		ExtraSystemPrompt: curationExtraSystemPrompt,
 		ModelOverride:     gc.Model,
-		ProviderOverride:  providerOverride,
+		ProviderOverride:  run.providerOverride,
 		Stream:            false,
 		TraceName:         "Curation [" + historyKey + "]",
 		TraceTags:         []string{"curation"},
@@ -504,35 +551,38 @@ func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyK
 	case <-runCtx.Done():
 		if ctx.Err() != nil {
 			slog.Warn("group curation: run aborted by shutdown, not trimming", "history_key", historyKey)
-			return
+			return 0
 		}
 		slog.Warn("group curation: run timed out, not trimming",
 			"history_key", historyKey, "timeout", curationRunTimeout)
-		return
+		return 0
 	}
 	if outcome.Err != nil {
 		// Do NOT trim on failure — retry on the next cadence.
 		slog.Warn("group curation: run failed, not trimming",
 			"history_key", historyKey, "error", outcome.Err)
-		return
+		return 0
 	}
 
-	// [9] Trim pending to the most recent KeepRecent ONLY after a successful run
-	// that was not aborted by shutdown (the result may have raced the stop signal).
+	// [10] Trim ONLY after a successful run that was not aborted by shutdown
+	// (the result may have raced the stop signal).
 	if ctx.Err() != nil {
 		slog.Warn("group curation: shutdown during result handling, not trimming", "history_key", historyKey)
-		return
+		return 0
 	}
 	// A run can end without error yet record nothing, so require evidence.
 	reason := "cannot check LONGTERM.md before the run"
 	if stampErr == nil {
-		reason = s.keepPendingReason(vaultDir, scope, stampBefore, outcome.Result, curator, providerOverride)
+		reason = s.keepPendingReason(vaultDir, run.scope, stampBefore, outcome.Result, run.curator, run.providerOverride)
 	}
 	if reason != "" {
 		slog.Warn("group curation: not trimming", "history_key", historyKey, "reason", reason)
-		return
+		return 0
 	}
-	s.trimAfterSuccess(ctx, channelName, historyKey, gc.EffectiveKeepRecent())
+	if !s.trimBatch(ctx, run.channelName, historyKey, msgs[:sent], gc.EffectiveKeepRecent()) {
+		return 0
+	}
+	return sent
 }
 
 // keepPendingReason says why an error-free run must still keep its pending
@@ -583,15 +633,16 @@ func (s *curationSweeper) writeFileAvailable(curator *store.AgentData, providerO
 		reg, curator.AgentKey, providerName, curator.ParseToolsConfig(), nil, false, false)) > 0
 }
 
-// trimAfterSuccess deletes all but the most recent keepRecent pending messages
-// for the group. The deletion is the watermark — no summary row is inserted (the
-// curated content already lives in the vault). Keeping the most recent keepRecent
-// preserves continuity so the next mention's BuildContext still has recent turns.
+// trimBatch deletes the messages of a curated batch, except those among the most
+// recent keepRecent of the group. The deletion is the watermark — no summary row
+// is inserted (the curated content already lives in the vault). Keeping the most
+// recent keepRecent preserves continuity so the next mention's BuildContext still
+// has recent turns. It reports false when the store could not be trimmed.
 //
 // IMPORTANT: it lists the pending set FRESH (rather than trusting the snapshot
 // taken before the run) so messages that arrived during the curation turn are
-// counted as "recent" and never deleted.
-func (s *curationSweeper) trimAfterSuccess(ctx context.Context, channelName, historyKey string, keepRecent int) {
+// counted as "recent", and it never deletes a message the batch did not carry.
+func (s *curationSweeper) trimBatch(ctx context.Context, channelName, historyKey string, batch []store.PendingMessage, keepRecent int) bool {
 	if keepRecent <= 0 {
 		keepRecent = curationFallbackKeepRecent
 	}
@@ -599,27 +650,91 @@ func (s *curationSweeper) trimAfterSuccess(ctx context.Context, channelName, his
 	if err != nil {
 		slog.Warn("group curation: trim re-list failed, leaving pending intact",
 			"history_key", historyKey, "error", err)
-		return
+		return false
 	}
 	if len(current) <= keepRecent {
-		return // nothing to trim
+		return true // nothing to trim
+	}
+	curated := make(map[uuid.UUID]bool, len(batch))
+	for _, m := range batch {
+		curated[m.ID] = true
 	}
 	// ListByKey returns ASC by created_at, so the oldest are at the front.
-	toDelete := current[:len(current)-keepRecent]
-	ids := make([]uuid.UUID, len(toDelete))
-	for i, m := range toDelete {
-		ids[i] = m.ID
+	var ids []uuid.UUID
+	for _, m := range current[:len(current)-keepRecent] {
+		if curated[m.ID] {
+			ids = append(ids, m.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return true
 	}
 	if derr := s.pending.DeleteByIDs(ctx, ids); derr != nil {
 		slog.Warn("group curation: trim delete failed",
 			"history_key", historyKey, "error", derr)
-		return
+		return false
 	}
 	slog.Info("group curation: curated + trimmed",
 		"history_key", historyKey,
 		"deleted", len(ids),
 		"kept", keepRecent,
 	)
+	return true
+}
+
+// maxMessageBytes is the size above which the agent loop truncates a message.
+func (s *curationSweeper) maxMessageBytes() int {
+	if s.cfg != nil && s.cfg.Gateway.MaxMessageChars > 0 {
+		return s.cfg.Gateway.MaxMessageChars
+	}
+	return config.DefaultMaxMessageChars
+}
+
+const (
+	curationCutMark = " [cut]\n"
+	// curationMinLineBytes is the least room worth spending on a cut message.
+	curationMinLineBytes = 256
+)
+
+// buildCurationBatch builds a message from the oldest of msgs holding at most
+// batchSize of them in at most maxBytes, and says how many it holds. A first
+// message too long on its own is cut, so it cannot block the group forever (the
+// archive keeps it whole). It holds none when there is no room left.
+func buildCurationBatch(existingLongterm string, msgs []store.PendingMessage, batchSize, maxBytes int) (string, int) {
+	message := buildCurationMessage(existingLongterm, nil)
+	n := 0
+	for n < len(msgs) && n < batchSize {
+		line := curationLine(msgs[n])
+		if room := maxBytes - len(message); len(line) > room {
+			if n > 0 || room < curationMinLineBytes {
+				break
+			}
+			cut := room - len(curationCutMark)
+			for cut > 0 && !utf8.RuneStart(line[cut]) {
+				cut--
+			}
+			line = line[:cut] + curationCutMark
+		}
+		message += line
+		n++
+	}
+	return message, n
+}
+
+// curationLine renders one pending message of the discussion.
+func curationLine(m store.PendingMessage) string {
+	sender := m.Sender
+	if sender == "" {
+		sender = m.SenderID
+	}
+	if m.IsSummary {
+		sender = "[previous summary]"
+	}
+	ts := ""
+	if !m.CreatedAt.IsZero() {
+		ts = fmt.Sprintf(" [%s]", m.CreatedAt.Format("2006-01-02 15:04"))
+	}
+	return fmt.Sprintf("%s%s: %s\n", sender, ts, m.Body)
 }
 
 // vaultDir returns the deployment-global memory vault root, or "" if unset.
@@ -645,18 +760,7 @@ func buildCurationMessage(existingLongterm string, msgs []store.PendingMessage) 
 	}
 	sb.WriteString("\n## Recent group discussion to curate\n")
 	for _, m := range msgs {
-		sender := m.Sender
-		if sender == "" {
-			sender = m.SenderID
-		}
-		if m.IsSummary {
-			sender = "[previous summary]"
-		}
-		ts := ""
-		if !m.CreatedAt.IsZero() {
-			ts = fmt.Sprintf(" [%s]", m.CreatedAt.Format("2006-01-02 15:04"))
-		}
-		fmt.Fprintf(&sb, "%s%s: %s\n", sender, ts, m.Body)
+		sb.WriteString(curationLine(m))
 	}
 	return sb.String()
 }
