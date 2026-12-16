@@ -69,7 +69,9 @@ func (l *Loop) pipelineCallbacks(req *RunRequest, bridgeRS *runState) pipelineCa
 		updateMetadata:     l.makeUpdateMetadata(req),
 		afterBudgetStop:    l.makeAfterBudgetStop(),
 		bootstrapCleanup:   l.makeBootstrapCleanup(),
-		maybeSummarize:     l.maybeSummarize,
+		maybeSummarize: func(ctx context.Context, sessionKey string, midLoopCompacted bool) {
+			l.maybeSummarize(ctx, sessionKey, midLoopCompacted, req.ToolAllow...)
+		},
 	}
 }
 
@@ -750,7 +752,7 @@ func (l *Loop) makeRunMemoryFlush() func(ctx context.Context, state *pipeline.Ru
 		if settings == nil {
 			return nil
 		}
-		l.runMemoryFlush(ctx, state.Input.SessionKey, settings)
+		l.runMemoryFlush(ctx, state.Input.SessionKey, state.Input.ToolAllow, settings)
 		return nil
 	}
 }
