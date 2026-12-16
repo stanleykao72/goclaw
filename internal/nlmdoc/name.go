@@ -5,9 +5,9 @@ import (
 )
 
 // idPrefixLen is how many leading characters of a scope id are kept in a Doc
-// name. Long ids (lineworks user ids, chat ids) are truncated for readability;
-// the pointer table's UNIQUE(tenant,kind,scope_id) — not the Doc name — is the
-// real key, so a truncated, possibly-colliding name is harmless.
+// name. Long ids (lineworks user ids, chat ids) are truncated for readability,
+// so two scopes can get the same name. The name is therefore not an identity:
+// CreateDoc decides reuse by the owner recorded on the Doc (see DocOwner).
 const idPrefixLen = 8
 
 // DocName builds the Drive Doc display name for a scope:

@@ -34,6 +34,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,6 +54,19 @@ const (
 	// NEW messages in a scope's window before it is drained — batches small talk
 	// into fewer Doc appends + source syncs. Default 1 (drain any new message).
 	EnvMinMessages = "GOCLAW_NLM_INGEST_MIN_MESSAGES"
+
+	// EnvFailThreshold: consecutive failed drains of ONE scope before its retry
+	// interval is stretched (and an ERROR is logged). Default 5.
+	EnvFailThreshold = "GOCLAW_NLM_INGEST_FAIL_THRESHOLD"
+	// EnvBackoffBase: first stretched retry interval once the threshold is hit
+	// (doubles per further failure). Default 10m.
+	EnvBackoffBase = "GOCLAW_NLM_INGEST_BACKOFF_BASE"
+	// EnvBackoffMax: cap on the stretched retry interval. Default 6h.
+	EnvBackoffMax = "GOCLAW_NLM_INGEST_BACKOFF_MAX"
+
+	defaultFailThreshold = 5
+	defaultBackoffBase   = 10 * time.Minute
+	defaultBackoffMax    = 6 * time.Hour
 
 	// defaultInterval is the drain cadence when EnvInterval is unset/invalid.
 	defaultInterval = 10 * time.Minute
@@ -191,6 +205,105 @@ type Worker struct {
 	// set them directly). Zero → resolved from env at Start / per sweep.
 	Interval    time.Duration
 	MinMessages int
+
+	// Circuit-breaker overrides (> 0 wins over env/defaults; tests set them).
+	FailThreshold int
+	BackoffBase   time.Duration
+	BackoffMax    time.Duration
+	// Now is the clock (nil → time.Now); injectable for tests.
+	Now func() time.Time
+
+	failMu sync.Mutex
+	fails  map[string]*scopeFailure // keyed by history_key
+}
+
+// scopeFailure is one scope's consecutive-failure state.
+type scopeFailure struct {
+	count     int       // consecutive failed drains
+	nextRetry time.Time // zero until the threshold is reached
+}
+
+func (w *Worker) now() time.Time {
+	if w.Now != nil {
+		return w.Now()
+	}
+	return time.Now()
+}
+
+// breakerParams resolves (threshold, base, max) from fields → env → defaults.
+func (w *Worker) breakerParams() (int, time.Duration, time.Duration) {
+	th := w.FailThreshold
+	if th <= 0 {
+		th = defaultFailThreshold
+		if v := strings.TrimSpace(os.Getenv(EnvFailThreshold)); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				th = n
+			} else {
+				slog.Warn("nlm_ingest: invalid "+EnvFailThreshold+", using default", "value", v)
+			}
+		}
+	}
+	dur := func(field time.Duration, env string, def time.Duration) time.Duration {
+		if field > 0 {
+			return field
+		}
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			if d, err := time.ParseDuration(v); err == nil && d > 0 {
+				return d
+			}
+			slog.Warn("nlm_ingest: invalid "+env+", using default", "value", v)
+		}
+		return def
+	}
+	return th, dur(w.BackoffBase, EnvBackoffBase, defaultBackoffBase), dur(w.BackoffMax, EnvBackoffMax, defaultBackoffMax)
+}
+
+// inBackoff reports whether a scope's retry is currently held back.
+func (w *Worker) inBackoff(historyKey string) bool {
+	w.failMu.Lock()
+	defer w.failMu.Unlock()
+	f := w.fails[historyKey]
+	return f != nil && w.now().Before(f.nextRetry)
+}
+
+// noteFailure records one failed drain. Once the consecutive count reaches the
+// threshold the scope's next retry is pushed out (base * 2^(count-threshold),
+// capped at max) and an ERROR carrying the count is logged — so a persistently
+// broken scope stops hammering Drive/nlm every tick but stays loudly visible.
+func (w *Worker) noteFailure(historyKey, scopeKind, scopeID string, err error) {
+	th, base, max := w.breakerParams()
+	w.failMu.Lock()
+	defer w.failMu.Unlock()
+	if w.fails == nil {
+		w.fails = map[string]*scopeFailure{}
+	}
+	f := w.fails[historyKey]
+	if f == nil {
+		f = &scopeFailure{}
+		w.fails[historyKey] = f
+	}
+	f.count++
+	if f.count < th {
+		return
+	}
+	delay := base
+	for i := th; i < f.count && delay < max; i++ {
+		delay *= 2
+	}
+	if delay > max {
+		delay = max
+	}
+	f.nextRetry = w.now().Add(delay)
+	slog.Error("nlm_ingest: scope drain failing repeatedly, backing off",
+		"scope_kind", scopeKind, "scope_id", scopeID,
+		"consecutive_failures", f.count, "retry_in", delay, "error", err)
+}
+
+// noteSuccess clears a scope's failure state.
+func (w *Worker) noteSuccess(historyKey string) {
+	w.failMu.Lock()
+	delete(w.fails, historyKey)
+	w.failMu.Unlock()
 }
 
 // Start launches the background drain loop and returns a cancel func. It is a
@@ -296,6 +409,10 @@ func (w *Worker) sweep(ctx context.Context) {
 // is NOT advanced, so the window retries next tick. Per-scope errors never abort
 // the sweep — other scopes still drain.
 func (w *Worker) drainScope(ctx context.Context, tenant uuid.UUID, historyKey string, minMsgs int) bool {
+	if w.inBackoff(historyKey) {
+		slog.Debug("nlm_ingest: scope in failure backoff, skipping", "history_key", historyKey)
+		return false
+	}
 	cur, _, err := w.Cursors.Get(ctx, tenant, channelName, historyKey)
 	if err != nil {
 		slog.Warn("nlm_ingest: cursor get failed", "history_key", historyKey, "error", err)
@@ -325,6 +442,7 @@ func (w *Worker) drainScope(ctx context.Context, tenant uuid.UUID, historyKey st
 	if err != nil {
 		slog.Warn("nlm_ingest: provision notebook failed",
 			"scope_kind", scopeKind, "scope_id", scopeID, "error", err)
+		w.noteFailure(historyKey, scopeKind, scopeID, err)
 		return false
 	}
 
@@ -333,6 +451,7 @@ func (w *Worker) drainScope(ctx context.Context, tenant uuid.UUID, historyKey st
 	if err := w.Docs.AppendText(ctx, driveDocID, blob); err != nil {
 		slog.Warn("nlm_ingest: append to doc failed",
 			"scope_kind", scopeKind, "scope_id", scopeID, "doc_id", driveDocID, "error", err)
+		w.noteFailure(historyKey, scopeKind, scopeID, err)
 		return false
 	}
 
@@ -348,6 +467,7 @@ func (w *Worker) drainScope(ctx context.Context, tenant uuid.UUID, historyKey st
 		// batch the notebook never indexes.
 		slog.Warn("nlm_ingest: source sync failed (cursor not advanced)",
 			"notebook_id", notebookID, "scope_kind", scopeKind, "scope_id", scopeID, "error", err)
+		w.noteFailure(historyKey, scopeKind, scopeID, err)
 		return false
 	}
 
@@ -364,9 +484,11 @@ func (w *Worker) drainScope(ctx context.Context, tenant uuid.UUID, historyKey st
 		// next tick re-appends the same window (duplication) but never data loss.
 		slog.Warn("nlm_ingest: cursor advance failed (window may re-ingest next tick)",
 			"history_key", historyKey, "error", err)
+		w.noteFailure(historyKey, scopeKind, scopeID, err)
 		return false
 	}
 
+	w.noteSuccess(historyKey)
 	slog.Info("nlm_ingest: scope drained",
 		"scope_kind", scopeKind, "scope_id", scopeID,
 		"messages", len(msgs), "notebook_id", notebookID)

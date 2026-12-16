@@ -67,6 +67,7 @@ func init() {
 	rootCmd.AddCommand(migrateCmd())
 	rootCmd.AddCommand(upgradeCmd())
 	rootCmd.AddCommand(backupCmd())
+	rootCmd.AddCommand(nlmCleanupCmd())
 	rootCmd.AddCommand(restoreCmd())
 	rootCmd.AddCommand(tenantBackupCmd())
 	rootCmd.AddCommand(tenantRestoreCmd())

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -145,7 +146,7 @@ func TestCreateDoc_MultipartRelated(t *testing.T) {
 		return jsonResp(200, `{"id":"doc123","name":"user-12345678-王小明","mimeType":"`+mimeGoogleDoc+`"}`), nil
 	}
 	lib := newLib(doer)
-	id, err := lib.CreateDoc(context.Background(), "folderA", "user-12345678-王小明", "hello")
+	id, err := lib.CreateDoc(context.Background(), "folderA", "user-12345678-王小明", "hello", owner("12345678"))
 	if err != nil {
 		t.Fatalf("CreateDoc: %v", err)
 	}
@@ -153,7 +154,8 @@ func TestCreateDoc_MultipartRelated(t *testing.T) {
 		t.Fatalf("doc id = %q, want doc123", id)
 	}
 
-	r := doer.reqs[0]
+	// reqs[0] is the by-name lookup (GET); the create POST follows.
+	r := doer.reqs[len(doer.reqs)-1]
 	if r.Method != http.MethodPost {
 		t.Fatalf("method = %s", r.Method)
 	}
@@ -316,5 +318,59 @@ func TestIsRateLimited(t *testing.T) {
 				t.Fatalf("isRateLimited(%d) = %v, want %v", tc.status, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCreateDoc_IdempotentPerScope(t *testing.T) {
+	m := &memDrive{}
+	lib := newLib(&fakeDoer{handler: m.handle})
+	id1 := mustCreate(t, lib, owner("12345678-a"))
+	if id2 := mustCreate(t, lib, owner("12345678-a")); id1 != id2 {
+		t.Fatalf("ids differ: %q vs %q — second call must reuse the first Doc", id1, id2)
+	}
+	if len(m.docs) != 1 {
+		t.Fatalf("docs = %d, want exactly 1 across two calls", len(m.docs))
+	}
+}
+
+func TestCreateDoc_LookupScopedToFolderAndNotTrashed(t *testing.T) {
+	doer := &fakeDoer{handler: (&memDrive{}).handle}
+	lib := newLib(doer)
+	if _, err := lib.CreateDoc(context.Background(), "folderA", "t", "", owner("t")); err != nil {
+		t.Fatalf("CreateDoc: %v", err)
+	}
+	u, err := url.Parse(doer.reqs[0].URL)
+	if err != nil {
+		t.Fatalf("parse lookup URL: %v", err)
+	}
+	q := u.Query().Get("q")
+	// "trashed = false" is load-bearing: findDoc must never adopt a doc that is
+	// in the Drive trash (e.g. one the cleanup tool just moved there).
+	for _, want := range []string{"folderA", "trashed = false", "document"} {
+		if !strings.Contains(q, want) {
+			t.Fatalf("lookup query missing %q: %s", want, q)
+		}
+	}
+	// The title lookup must ask for the OLDEST Doc: the cleanup tool keeps only
+	// that one of each title, so taking any other could hand out a doomed Doc.
+	var byTitle int
+	for _, r := range doer.reqs {
+		u, err := url.Parse(r.URL)
+		if err != nil {
+			t.Fatalf("parse URL: %v", err)
+		}
+		if r.Method != http.MethodGet || !strings.Contains(u.Query().Get("q"), "name = 't'") {
+			continue
+		}
+		byTitle++
+		if got := u.Query().Get("orderBy"); got != "createdTime" {
+			t.Fatalf("orderBy = %q, want createdTime", got)
+		}
+		if got := u.Query().Get("pageSize"); got != "1" {
+			t.Fatalf("pageSize = %q, want 1", got)
+		}
+	}
+	if byTitle != 1 {
+		t.Fatalf("title lookups = %d, want 1", byTitle)
 	}
 }

@@ -178,7 +178,8 @@ func parseRcloneToken(out []byte) (*brokeredToken, error) {
 		}
 		val := strings.TrimSpace(trimmed[eq+1:])
 		if !strings.HasPrefix(val, "{") {
-			return nil, fmt.Errorf("rclone token value is not JSON: %q", val)
+			// Never echo val: if the format changed it may be the raw token.
+			return nil, fmt.Errorf("rclone token value is not JSON (len=%d)", len(val))
 		}
 		var tok brokeredToken
 		if err := json.Unmarshal([]byte(val), &tok); err != nil {

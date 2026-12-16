@@ -71,7 +71,14 @@ type nlmRunner func(ctx context.Context, binary string, args []string) ([]byte, 
 // defaultNLMRunner shells out to the nlm binary with a hard context timeout.
 func defaultNLMRunner(ctx context.Context, binary string, args []string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, binary, args...)
-	return cmd.Output()
+	out, err := cmd.Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return out, nlmFailure(err, ee.Stderr, out)
+		}
+	}
+	return out, err
 }
 
 // nlmResponse is the JSON shape returned by `nlm query notebook ...`.
@@ -423,11 +430,7 @@ func parseNLMAnswer(out []byte) (string, bool) {
 func stderrSnippet(err error) string {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
-		s := string(exitErr.Stderr)
-		if len(s) > 500 {
-			s = s[:500]
-		}
-		return s
+		return sanitizeNLMStderr(exitErr.Stderr)
 	}
 	return ""
 }
