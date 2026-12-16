@@ -45,7 +45,37 @@ func testLoops(cfg *config.Config, agents func() curationAgentResolver, disabled
 			MemoryBackend:   backend,
 			MemoryMode:      mode,
 			MemoryVaultDir:  "set",
+			MaxMessageChars: cfg.Gateway.MaxMessageChars,
 		}), nil
+	}
+}
+
+// A hot-reloaded limit reaches the sweeper but not the loop, which keeps the
+// one it was built with: a batch must fit what the loop will not truncate.
+func TestCurateGroup_BatchFitsTheLoopsLimitAfterARaise(t *testing.T) {
+	for name, tc := range map[string]struct{ loopLimit, want int }{
+		"configured at start": {loopLimit: 2000, want: 2000},
+		"default at start":    {loopLimit: 0, want: config.DefaultMaxMessageChars},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, pending, sched := batchFixture(t, numberedMsgs(60, 1000), 100, 5)
+			atStart := &config.Config{}
+			atStart.Gateway.MaxMessageChars = tc.loopLimit
+			cfg.Gateway.MaxMessageChars = 1_000_000
+			s := newTestSweeper(cfg, pending, sched)
+			s.loops = testLoops(atStart, func() curationAgentResolver { return s.agents }, nil)
+
+			s.curateGroup(context.Background(), "lineworks", "g1")
+
+			if len(sched.captured) == 0 {
+				t.Fatal("expected at least one run")
+			}
+			for i, req := range sched.captured {
+				if len(req.Message) > tc.want {
+					t.Errorf("batch %d is %d bytes, loop truncates above %d", i, len(req.Message), tc.want)
+				}
+			}
+		})
 	}
 }
 

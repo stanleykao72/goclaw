@@ -89,6 +89,7 @@ type curationSessionResetter interface {
 type curationLoop interface {
 	OffersTool(req *agent.RunRequest, name string) bool
 	WritesVaultMemory() bool
+	MessageByteLimit() int
 }
 
 // curationLoopResolver returns the loop the curation turn would run on.
@@ -511,11 +512,13 @@ func (s *curationSweeper) curate(ctx context.Context, curator *store.AgentData, 
 
 	// Do not pay for a turn that could not record anything: it would be kept
 	// pending and paid for again on every sweep.
-	if reason, err := s.cannotRecord(ctx, agentKey, tenantID, historyKey); reason != "" {
+	loop, reason, err := s.recordingLoop(ctx, agentKey, tenantID, historyKey)
+	if reason != "" {
 		slog.Warn("group curation: not curating, LONGTERM.md cannot be written",
 			"history_key", historyKey, "agent", agentKey, "reason", reason, "error", err)
 		return
 	}
+	run.messageLimit = loop.MessageByteLimit()
 
 	// [3] Resolve the curator provider override (cheap model), like cron/heartbeat.
 	if gc.Provider != "" && s.provReg != nil {
@@ -542,30 +545,30 @@ func (s *curationSweeper) curate(ctx context.Context, curator *store.AgentData, 
 	}
 }
 
-// cannotRecord says why a turn of agentKey could not write the group's
-// LONGTERM.md, or "" if it could. It asks the loop the turn would run on.
-func (s *curationSweeper) cannotRecord(ctx context.Context, agentKey string, tenantID uuid.UUID, historyKey string) (string, error) {
+// recordingLoop returns the loop a turn of agentKey would run on, or why such a
+// turn could not write the group's LONGTERM.md.
+func (s *curationSweeper) recordingLoop(ctx context.Context, agentKey string, tenantID uuid.UUID, historyKey string) (curationLoop, string, error) {
 	if s.vaultDir() == "" {
-		return "no memory vault configured", nil
+		return nil, "no memory vault configured", nil
 	}
 	if s.loops == nil {
-		return "cannot load the curating agent", nil
+		return nil, "cannot load the curating agent", nil
 	}
 	if tenantID != uuid.Nil {
 		ctx = store.WithTenantID(ctx, tenantID)
 	}
 	loop, err := s.loops(ctx, agentKey)
 	if err != nil {
-		return "cannot load the curating agent", err
+		return nil, "cannot load the curating agent", err
 	}
 	if !loop.WritesVaultMemory() {
-		return "the curating agent does not write memory to the vault", nil
+		return nil, "the curating agent does not write memory to the vault", nil
 	}
 	req := &agent.RunRequest{Channel: curationChannelName, ChannelType: curationChannelName, ChatID: historyKey, PeerKind: "group"}
 	if !loop.OffersTool(req, "write_file") {
-		return "write_file not available to the curating agent", nil
+		return nil, "write_file not available to the curating agent", nil
 	}
-	return "", nil
+	return loop, "", nil
 }
 
 // curationRun is what every batch of one group's curation shares.
@@ -574,6 +577,7 @@ type curationRun struct {
 	historyKey, scope, sessionKey string
 	tenantID                      uuid.UUID
 	providerOverride              providers.Provider
+	messageLimit                  int // bytes the curator's loop takes untruncated
 }
 
 // listPending returns the group's pending messages under all of its names as
@@ -620,10 +624,11 @@ func (s *curationSweeper) curateBatch(ctx context.Context, run curationRun, batc
 
 	// [6] Build the curator message: existing LONGTERM + as much of the pending
 	// discussion as one turn can carry.
-	message, sent := buildCurationBatch(existingLongterm, msgs, gc.EffectiveBatchSize(), s.maxMessageBytes())
+	maxBytes := min(s.maxMessageBytes(), run.messageLimit)
+	message, sent := buildCurationBatch(existingLongterm, msgs, gc.EffectiveBatchSize(), maxBytes)
 	if sent == 0 {
 		slog.Warn("group curation: LONGTERM.md leaves no room for messages, not curating",
-			"history_key", historyKey, "max_message_chars", s.maxMessageBytes())
+			"history_key", historyKey, "max_message_chars", maxBytes)
 		return 0
 	}
 
@@ -777,7 +782,7 @@ func (s *curationSweeper) trimBatch(ctx context.Context, channelNames []string, 
 	return true
 }
 
-// maxMessageBytes is the size above which the agent loop truncates a message.
+// maxMessageBytes is the configured message limit, as currently loaded.
 func (s *curationSweeper) maxMessageBytes() int {
 	if s.cfg != nil && s.cfg.Gateway.MaxMessageChars > 0 {
 		return s.cfg.Gateway.MaxMessageChars

@@ -1,6 +1,18 @@
 package agent
 
-import "github.com/nextlevelbuilder/goclaw/internal/store"
+import (
+	"github.com/nextlevelbuilder/goclaw/internal/config"
+	"github.com/nextlevelbuilder/goclaw/internal/store"
+)
+
+// MessageByteLimit is the length above which a turn truncates its message. The
+// loop keeps the value it was built with; a config reload does not reach it.
+func (l *Loop) MessageByteLimit() int {
+	if l.maxMessageChars <= 0 {
+		return config.DefaultMaxMessageChars
+	}
+	return l.maxMessageChars
+}
 
 // The methods here let a background job ask an agent's loop what a turn could
 // do before paying for one. They read the same state a turn runs with.
