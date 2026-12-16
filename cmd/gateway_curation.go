@@ -505,20 +505,11 @@ func (s *curationSweeper) curate(ctx context.Context, curator *store.AgentData, 
 	run := curationRun{
 		channelNames: channelNames,
 		historyKey:   historyKey,
+		agentKey:     agentKey,
 		scope:        tools.MemoryVaultSubdirFor(curationChannelName, "group", historyKey, ""),
 		sessionKey:   sessions.BuildCronSessionKey(agentKey, "curation:"+historyKey),
 		tenantID:     tenantID,
 	}
-
-	// Do not pay for a turn that could not record anything: it would be kept
-	// pending and paid for again on every sweep.
-	loop, reason, err := s.recordingLoop(ctx, agentKey, tenantID, historyKey)
-	if reason != "" {
-		slog.Warn("group curation: not curating, LONGTERM.md cannot be written",
-			"history_key", historyKey, "agent", agentKey, "reason", reason, "error", err)
-		return
-	}
-	run.messageLimit = loop.MessageByteLimit()
 
 	// [3] Resolve the curator provider override (cheap model), like cron/heartbeat.
 	if gc.Provider != "" && s.provReg != nil {
@@ -533,6 +524,16 @@ func (s *curationSweeper) curate(ctx context.Context, curator *store.AgentData, 
 	// [4] Curate oldest first, one batch per turn, stopping at the first batch
 	// that fails or cannot be shown to be recorded.
 	for batch := 0; batch < gc.EffectiveMaxBatches() && len(msgs) > 0; batch++ {
+		// Do not pay for a turn that could not record anything: it would be
+		// kept pending and paid for again on every sweep. Asked before every
+		// batch, as the loop can be rebuilt in between.
+		loop, reason, err := s.recordingLoop(ctx, agentKey, tenantID, historyKey)
+		if reason != "" {
+			slog.Warn("group curation: not curating, LONGTERM.md cannot be written",
+				"history_key", historyKey, "agent", agentKey, "reason", reason, "error", err)
+			return
+		}
+		run.messageLimit = loop.MessageByteLimit()
 		sent := s.curateBatch(ctx, run, batch, msgs)
 		if sent == 0 {
 			return
@@ -575,7 +576,8 @@ func (s *curationSweeper) recordingLoop(ctx context.Context, agentKey string, te
 type curationRun struct {
 	channelNames                  []string
 	historyKey, scope, sessionKey string
-	tenantID                      uuid.UUID
+	agentKey                      string
+	tenantID                     uuid.UUID
 	providerOverride              providers.Provider
 	messageLimit                  int // bytes the curator's loop takes untruncated
 }
@@ -697,7 +699,11 @@ func (s *curationSweeper) curateBatch(ctx context.Context, run curationRun, batc
 	// A run can end without error yet record nothing, so require evidence.
 	reason := "cannot check LONGTERM.md before the run"
 	if stampErr == nil {
-		reason = s.keepPendingReason(vaultDir, run.scope, stampBefore, outcome.Result)
+		reason = s.keepPendingReason(vaultDir, run.scope, stampBefore, outcome.Result, func() string {
+			// The turn may have run on a loop rebuilt while it was queued.
+			_, why, _ := s.recordingLoop(ctx, run.agentKey, run.tenantID, historyKey)
+			return why
+		})
 	}
 	if reason != "" {
 		slog.Warn("group curation: not trimming", "history_key", historyKey, "reason", reason)
@@ -711,10 +717,10 @@ func (s *curationSweeper) curateBatch(ctx context.Context, run curationRun, batc
 
 // keepPendingReason says why an error-free run must still keep its pending
 // messages; "" means they may be trimmed, either because the run wrote
-// LONGTERM.md or because it stated there was nothing to record (cannotRecord
-// has already checked that it could have written). The reason is logged, so it
-// never carries reply or message text.
-func (s *curationSweeper) keepPendingReason(vaultDir, scope, stampBefore string, result *agent.RunResult) string {
+// LONGTERM.md or because it stated there was nothing to record while it could
+// still have written (cannotWrite returns ""). The reason is logged, so it never
+// carries reply or message text.
+func (s *curationSweeper) keepPendingReason(vaultDir, scope, stampBefore string, result *agent.RunResult, cannotWrite func() string) string {
 	switch {
 	case vaultDir == "": // reloaded away since the pre-run check
 		return "no memory vault configured"
@@ -732,7 +738,7 @@ func (s *curationSweeper) keepPendingReason(vaultDir, scope, stampBefore string,
 	case strings.TrimSpace(result.Content) != curationNoUpdateReply:
 		return "LONGTERM.md not written and no no-update reply"
 	}
-	return ""
+	return cannotWrite()
 }
 
 // trimBatch deletes the messages of a curated batch, except those among the most

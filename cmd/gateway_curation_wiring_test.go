@@ -40,9 +40,9 @@ func TestRouterCurationLoops(t *testing.T) {
 	}
 }
 
-// The vault setting can be reloaded between batches: without a vault there is
-// nothing to verify against, so later batches keep their messages.
-func TestCurateGroup_VaultRemovedBetweenBatchesKeepsPending(t *testing.T) {
+// The vault setting can be reloaded during a turn: without a vault there is
+// nothing to verify against, so the batch and the later ones keep their messages.
+func TestCurateGroup_VaultRemovedDuringTurnKeepsPending(t *testing.T) {
 	cfg, pending, sched := batchFixture(t, numberedMsgs(12, 0), 5, 5)
 	cfg.Channels.GroupCuration.KeepRecent = 1
 	sched.outcome = scheduler.RunOutcome{Result: &agent.RunResult{Content: curationNoUpdateReply}}
@@ -54,7 +54,8 @@ func TestCurateGroup_VaultRemovedBetweenBatchesKeepsPending(t *testing.T) {
 
 	newTestSweeper(cfg, pending, sched).curateGroup(context.Background(), "lineworks", "g1")
 
-	if len(pending.deleted) != 1 || len(remaining(pending)) != 7 {
-		t.Fatalf("expected only the first batch trimmed, got %d delete calls, %d pending", len(pending.deleted), len(remaining(pending)))
+	if len(sched.captured) != 1 || len(pending.deleted) != 0 || len(remaining(pending)) != 12 {
+		t.Fatalf("expected one run and nothing trimmed, got %d runs, %d delete calls, %d pending",
+			len(sched.captured), len(pending.deleted), len(remaining(pending)))
 	}
 }
