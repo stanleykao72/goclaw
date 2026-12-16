@@ -402,6 +402,7 @@ func TestCurateGroup_TrimsOnSuccess(t *testing.T) {
 		},
 	}
 	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	curatorWrites(t, cfg, sched, "g1")
 	s := newTestSweeper(cfg, pending, sched)
 
 	s.curateGroup(context.Background(), "lineworks", "g1")
@@ -451,12 +452,166 @@ func TestCurateGroup_NoTrimWhenBelowKeepRecent(t *testing.T) {
 		},
 	}
 	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	curatorWrites(t, cfg, sched, "g1")
 	s := newTestSweeper(cfg, pending, sched)
 
 	s.curateGroup(context.Background(), "lineworks", "g1")
 
 	if len(pending.deleted) != 0 {
 		t.Fatalf("expected no trim when count <= keepRecent, got %d delete calls", len(pending.deleted))
+	}
+}
+
+// curatorWrites points cfg at a temp vault and makes the fake run write the
+// group's LONGTERM.md, as a successful curator turn does through write_file.
+func curatorWrites(t *testing.T, cfg *config.Config, sched *fakeScheduler, historyKey string) {
+	t.Helper()
+	vaultDir := t.TempDir()
+	cfg.Agents.Defaults.Memory = &config.MemoryConfig{VaultDir: vaultDir}
+	before := sched.onSchedule
+	sched.onSchedule = func() {
+		if before != nil {
+			before()
+		}
+		if err := writeTempLongterm(t, vaultDir, "lineworks/group-"+historyKey, "curated"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A run that ends without error but never wrote the memory file must keep the
+// pending messages: they are the only copy of what was said.
+func TestCurateGroup_NoTrimWhenMemoryNotWritten(t *testing.T) {
+	for name, seed := range map[string]string{"no file": "", "file untouched": "OLD_FACT"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := newTestCfg()
+			vaultDir := t.TempDir()
+			cfg.Agents.Defaults.Memory = &config.MemoryConfig{VaultDir: vaultDir}
+			if seed != "" {
+				if err := writeTempLongterm(t, vaultDir, "lineworks/group-g1", seed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pending := &fakePendingStore{
+				byKey: map[string][]store.PendingMessage{keyOf("lineworks", "g1"): mkMsgs("g1", 10)},
+			}
+			sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{Content: "No update was needed."}}}
+			s := newTestSweeper(cfg, pending, sched)
+
+			s.curateGroup(context.Background(), "lineworks", "g1")
+
+			if len(pending.deleted) != 0 {
+				t.Fatalf("expected NO trim when LONGTERM.md was not written, got %d delete calls", len(pending.deleted))
+			}
+		})
+	}
+}
+
+func TestCurateGroup_NoTrimWithoutVault(t *testing.T) {
+	cfg := newTestCfg() // no vault configured, so a write cannot be verified
+	pending := &fakePendingStore{
+		byKey: map[string][]store.PendingMessage{keyOf("lineworks", "g1"): mkMsgs("g1", 10)},
+	}
+	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	s := newTestSweeper(cfg, pending, sched)
+
+	s.curateGroup(context.Background(), "lineworks", "g1")
+
+	if len(pending.deleted) != 0 {
+		t.Fatalf("expected NO trim without a vault, got %d delete calls", len(pending.deleted))
+	}
+}
+
+// Without a write, only an explicit no-update reply from a curator that could
+// have written lets the messages go; everything else keeps them.
+func TestCurateGroup_NoUpdateReply(t *testing.T) {
+	const token = "CURATION_NO_UPDATE"
+	cases := []struct {
+		name       string
+		result     agent.RunResult
+		agentTools string
+		globalDeny []string
+		wantTrim   bool
+		wantReason string
+	}{
+		{name: "explicit reply", result: agent.RunResult{Content: token + "\n"}, wantTrim: true},
+		{name: "reply buried in prose", result: agent.RunResult{Content: "Nothing new, so " + token}, wantReason: "no no-update reply"},
+		{name: "empty reply", result: agent.RunResult{}, wantReason: "no no-update reply"},
+		{name: "agent denies write_file", result: agent.RunResult{Content: token}, agentTools: `{"deny":["write_file"]}`, wantReason: "write_file not available"},
+		{name: "global deny of write_file", result: agent.RunResult{Content: token}, globalDeny: []string{"write_file"}, wantReason: "write_file not available"},
+		{name: "loop killed", result: agent.RunResult{Content: token, LoopKilled: true}, wantReason: "run ended early"},
+		{name: "stopped by pipeline", result: agent.RunResult{Content: token, StopReason: "budget"}, wantReason: "run ended early"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			defer slog.SetDefault(prev)
+
+			cfg := newTestCfg()
+			cfg.Agents.Defaults.Memory = &config.MemoryConfig{VaultDir: t.TempDir()}
+			cfg.Tools.Deny = tc.globalDeny
+			msgs := mkMsgs("g1", 10)
+			msgs[0].Body = "SECRET-BODY"
+			pending := &fakePendingStore{
+				byKey: map[string][]store.PendingMessage{keyOf("lineworks", "g1"): msgs},
+			}
+			sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &tc.result}}
+			s := newTestSweeper(cfg, pending, sched)
+			s.agents = &fakeAgentResolver{agent: &store.AgentData{
+				AgentKey: "hub", TenantID: store.MasterTenantID, ToolsConfig: []byte(tc.agentTools),
+			}}
+
+			s.curateGroup(context.Background(), "lineworks", "g1")
+
+			if got := len(pending.deleted) == 1; got != tc.wantTrim {
+				t.Fatalf("trimmed = %v, want %v\nlogs: %s", got, tc.wantTrim, logs.String())
+			}
+			if tc.wantTrim {
+				return
+			}
+			out := logs.String()
+			for _, want := range []string{"level=WARN", "not trimming", "history_key=g1", tc.wantReason} {
+				if !strings.Contains(out, want) {
+					t.Errorf("log missing %q:\n%s", want, out)
+				}
+			}
+			if strings.Contains(out, "SECRET-BODY") {
+				t.Errorf("log leaks message content:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestCurationPromptNamesNoUpdateReply(t *testing.T) {
+	if !strings.Contains(curationExtraSystemPrompt, "CURATION_NO_UPDATE") {
+		t.Fatal("curator prompt must tell the model the exact no-update reply")
+	}
+}
+
+// Rewriting the file with identical content is still a write.
+func TestCurateGroup_TrimsOnIdenticalRewrite(t *testing.T) {
+	cfg := newTestCfg()
+	pending := &fakePendingStore{
+		byKey: map[string][]store.PendingMessage{keyOf("lineworks", "g1"): mkMsgs("g1", 10)},
+	}
+	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	curatorWrites(t, cfg, sched, "g1")
+	path := filepath.Join(cfg.Agents.Defaults.Memory.VaultDir, "lineworks/group-g1")
+	if err := writeTempLongterm(t, cfg.Agents.Defaults.Memory.VaultDir, "lineworks/group-g1", "curated"); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(path, "LONGTERM.md"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSweeper(cfg, pending, sched)
+
+	s.curateGroup(context.Background(), "lineworks", "g1")
+
+	if len(pending.deleted) != 1 {
+		t.Fatalf("expected trim after a rewrite, got %d delete calls", len(pending.deleted))
 	}
 }
 

@@ -303,6 +303,24 @@ func ReadMemoryVaultIndexForScope(vaultDir, scope string, maxLines, maxBytes int
 	return "", false, nil
 }
 
+// MemoryVaultIndexStamp identifies the current version of a scope's LONGTERM.md.
+// It changes on every write, including a rewrite of identical content, so a
+// caller can tell whether a run wrote the file. An absent file yields "".
+func MemoryVaultIndexStamp(vaultDir, scope string) (string, error) {
+	full, err := resolveMemoryVaultPath(vaultDir, scope, "LONGTERM.md")
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(full)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size()), nil
+}
+
 // MemoryVaultMapForScope builds the vault-mode "memory map": the scope's index
 // (read by the contract precedence in ReadMemoryVaultIndexForScope, bounded to the
 // given caps) followed by a "## Memory files" section listing the scope's files

@@ -333,6 +333,10 @@ func (s *curationSweeper) sweep(ctx context.Context) {
 	}
 }
 
+// curationNoUpdateReply is the whole reply by which the curator states that
+// there is nothing to record. It lets a run that wrote nothing trim anyway.
+const curationNoUpdateReply = "CURATION_NO_UPDATE"
+
 // curationExtraSystemPrompt is the curator instruction prompt. It is appended to
 // the agent's normal system prompt for the curation turn only. Self-contained;
 // in the spirit of hub-memory's curate-cowork prompt but not dependent on it.
@@ -349,8 +353,9 @@ const curationExtraSystemPrompt = "[Group Memory Curation]\n" +
 	"the new discussion supersedes them; otherwise leave them intact.\n" +
 	"- WRITE the complete, merged result to LONGTERM.md using the write_file tool " +
 	"(this is your group's curated index file). Do not write any other file.\n" +
-	"- If there is nothing durable to add and nothing to correct, leave LONGTERM.md " +
-	"unchanged and simply report that no update was needed.\n" +
+	"- If there is nothing durable to add and nothing to correct, do not write any " +
+	"file; reply with exactly " + curationNoUpdateReply + " and nothing else. Never " +
+	"reply with it if a write failed or was refused.\n" +
 	"Keep LONGTERM.md concise, well-organized, and in the language the group uses."
 
 // curateGroup curates a single group's pending discussion into its vault
@@ -380,11 +385,14 @@ func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyK
 	// since the default's backend may not be the vault → curation would not persist).
 	agentKey := s.cfg.ResolveDefaultAgentID()
 	var tenantID uuid.UUID
+	var curator *store.AgentData
 	if ag := s.resolveChannelAgent(ctx, channelName); ag != nil {
+		curator = ag
 		agentKey = ag.AgentKey
 		tenantID = ag.TenantID
 	} else if s.agents != nil {
 		if ag, aerr := s.agents.GetDefault(ctx); aerr == nil && ag != nil {
+			curator = ag
 			agentKey = ag.AgentKey
 			tenantID = ag.TenantID
 		}
@@ -395,7 +403,10 @@ func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyK
 	// [3] Read existing LONGTERM.md for the scope so the prompt can merge-delta.
 	scope := tools.MemoryVaultSubdirFor(curationChannelName, "group", historyKey, "")
 	existingLongterm := ""
-	if vaultDir := s.vaultDir(); vaultDir != "" {
+	stampBefore, stampErr := "", error(nil)
+	vaultDir := s.vaultDir()
+	if vaultDir != "" {
+		stampBefore, stampErr = tools.MemoryVaultIndexStamp(vaultDir, scope)
 		if content, _, rerr := tools.ReadMemoryVaultIndexForScope(
 			vaultDir, scope, curationVaultMaxLines, curationVaultMaxBytes,
 		); rerr != nil {
@@ -459,7 +470,7 @@ func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyK
 	case outcome = <-outCh:
 	case <-runCtx.Done():
 		if ctx.Err() != nil {
-			slog.Info("group curation: run aborted by shutdown, not trimming", "history_key", historyKey)
+			slog.Warn("group curation: run aborted by shutdown, not trimming", "history_key", historyKey)
 			return
 		}
 		slog.Warn("group curation: run timed out, not trimming",
@@ -476,10 +487,67 @@ func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyK
 	// [9] Trim pending to the most recent KeepRecent ONLY after a successful run
 	// that was not aborted by shutdown (the result may have raced the stop signal).
 	if ctx.Err() != nil {
-		slog.Info("group curation: shutdown during result handling, not trimming", "history_key", historyKey)
+		slog.Warn("group curation: shutdown during result handling, not trimming", "history_key", historyKey)
+		return
+	}
+	// A run can end without error yet record nothing, so require evidence.
+	reason := "cannot check LONGTERM.md before the run"
+	if stampErr == nil {
+		reason = s.keepPendingReason(vaultDir, scope, stampBefore, outcome.Result, curator, providerOverride)
+	}
+	if reason != "" {
+		slog.Warn("group curation: not trimming", "history_key", historyKey, "reason", reason)
 		return
 	}
 	s.trimAfterSuccess(ctx, channelName, historyKey, gc.EffectiveKeepRecent())
+}
+
+// keepPendingReason says why an error-free run must still keep its pending
+// messages; "" means they may be trimmed, either because the run wrote
+// LONGTERM.md or because a curator able to write stated there was nothing to
+// record. The reason is logged, so it never carries reply or message text.
+func (s *curationSweeper) keepPendingReason(
+	vaultDir, scope, stampBefore string,
+	result *agent.RunResult,
+	curator *store.AgentData,
+	providerOverride providers.Provider,
+) string {
+	switch {
+	case vaultDir == "":
+		return "no memory vault configured"
+	case result == nil:
+		return "no run result"
+	case result.LoopKilled || result.StopReason != "":
+		return "run ended early"
+	}
+	stamp, err := tools.MemoryVaultIndexStamp(vaultDir, scope)
+	switch {
+	case err != nil:
+		return "cannot check LONGTERM.md after the run"
+	case stamp != "" && stamp != stampBefore:
+		return ""
+	case !s.writeFileAvailable(curator, providerOverride):
+		return "LONGTERM.md not written and write_file not available"
+	case strings.TrimSpace(result.Content) != curationNoUpdateReply:
+		return "LONGTERM.md not written and no no-update reply"
+	}
+	return ""
+}
+
+// writeFileAvailable applies the tool policy the curation turn runs under to
+// write_file alone. A curator without it cannot vouch that nothing needed saving.
+func (s *curationSweeper) writeFileAvailable(curator *store.AgentData, providerOverride providers.Provider) bool {
+	if curator == nil {
+		return false
+	}
+	providerName := curator.Provider
+	if providerOverride != nil {
+		providerName = providerOverride.Name()
+	}
+	reg := tools.NewRegistry()
+	reg.Register(tools.NewWriteFileTool("", true))
+	return len(tools.NewPolicyEngine(&s.cfg.Tools).FilterTools(
+		reg, curator.AgentKey, providerName, curator.ParseToolsConfig(), nil, false, false)) > 0
 }
 
 // trimAfterSuccess deletes all but the most recent keepRecent pending messages

@@ -30,6 +30,7 @@ func TestSweep_InjectsTenantForStoreReads(t *testing.T) {
 		},
 	}
 	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	curatorWrites(t, cfg, sched, "g1")
 	s := newTestSweeper(cfg, pending, sched)
 
 	// Caller passes a tenant-less context (as loop() does); the sweep must inject one.
@@ -169,6 +170,7 @@ func TestCurateGroup_TrimReListsFreshMidRunArrivals(t *testing.T) {
 		k := keyOf("lineworks", "g1")
 		pending.byKey[k] = append(pending.byKey[k], newArrivals...)
 	}
+	curatorWrites(t, cfg, sched, "g1")
 	s := newTestSweeper(cfg, pending, sched)
 
 	s.curateGroup(context.Background(), "lineworks", "g1")
