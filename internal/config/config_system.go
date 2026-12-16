@@ -149,6 +149,7 @@ func (c *Config) ApplySystemConfigs(configs map[string]string) {
 		integer("curation.max_batches", &gc.MaxBatches)
 		str("curation.model", &gc.Model)
 		str("curation.provider", &gc.Provider)
+		str("curation.agent", &gc.Agent)
 		if v, ok := configs["curation.disabled_groups"]; ok && v != "" {
 			var groups []string
 			if err := json.Unmarshal([]byte(v), &groups); err == nil {
@@ -179,6 +180,7 @@ func hasCurationKey(configs map[string]string) bool {
 		"curation.max_batches",
 		"curation.model",
 		"curation.provider",
+		"curation.agent",
 		"curation.disabled_groups",
 	} {
 		if _, ok := configs[k]; ok {

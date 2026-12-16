@@ -168,6 +168,15 @@ func (f *fakeAgentResolver) GetByID(ctx context.Context, id uuid.UUID) (*store.A
 	return f.agent, f.err
 }
 
+func (f *fakeAgentResolver) GetByKey(ctx context.Context, key string) (*store.AgentData, error) {
+	for _, a := range f.byID {
+		if a.AgentKey == key {
+			return a, nil
+		}
+	}
+	return nil, fmt.Errorf("agent not found: %s", key)
+}
+
 // fakeChannelResolver returns a fixed channel-instance list for channel→agent mapping.
 type fakeChannelResolver struct {
 	instances []store.ChannelInstanceData
@@ -191,6 +200,13 @@ func (f *fakeSessionResetter) Save(ctx context.Context, key string) error {
 }
 
 // --- helpers ---
+
+// curateGroup runs one group the way sweep does, choosing the curator itself.
+func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyKey string) {
+	if curator, ok := s.resolveCurator(ctx); ok {
+		s.curate(ctx, curator, channelName, historyKey)
+	}
+}
 
 func newTestCfg() *config.Config {
 	enabled := true

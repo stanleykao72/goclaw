@@ -47,21 +47,22 @@ const (
 	curationVaultMaxBytes = 24000
 )
 
-// --- Stage 2 dependency seams (interfaces so curateGroup is unit-testable) ---
+// --- Stage 2 dependency seams (interfaces so curate is unit-testable) ---
 
-// curationScheduler is the subset of *scheduler.Scheduler curateGroup needs.
+// curationScheduler is the subset of *scheduler.Scheduler curate needs.
 type curationScheduler interface {
 	Schedule(ctx context.Context, lane string, req agent.RunRequest) <-chan scheduler.RunOutcome
 }
 
 // curationAgentResolver resolves the agent (key + tenant) used to scope the
-// curation session and the curator provider. GetByID maps the channel
-// instance's agent_id to the agent that SERVES the channel (its memory backend
-// decides where write_file lands — e.g. e-smith-hub uses the vault); GetDefault
-// is the fallback when no channel→agent mapping is found.
+// curation session and the curator provider. GetByKey serves the configured
+// curating agent; without one, GetByID maps a channel instance's agent_id to
+// the agent that serves it (its memory backend decides where write_file lands),
+// and GetDefault is the last resort.
 type curationAgentResolver interface {
 	GetDefault(ctx context.Context) (*store.AgentData, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*store.AgentData, error)
+	GetByKey(ctx context.Context, agentKey string) (*store.AgentData, error)
 }
 
 // curationChannelResolver lists channel instances so curation can find the
@@ -169,7 +170,7 @@ func (s *curationSweeper) Stop() {
 	}
 	// Abort an in-flight curation run: without this, wg.Wait() would block the
 	// whole shutdown for up to curationRunTimeout (5 min). An aborted run never
-	// trims (see curateGroup), so pending messages stay for the next gateway start.
+	// trims (see curate), so pending messages stay for the next gateway start.
 	s.cancel()
 	s.wg.Wait()
 	slog.Info("group curation sweep stopped")
@@ -186,13 +187,40 @@ func (s *curationSweeper) gc() *config.GroupMemoryCurationConfig {
 	return &config.GroupMemoryCurationConfig{}
 }
 
-// resolveChannelAgent returns the agent that serves a pending channel name: a
-// channel instance name, or a bare channel TYPE (e.g. "lineworks"), which maps
-// to the first instance of that type. Returns nil when no mapping is found
-// (caller falls back to the default agent). This is what makes curation run as
-// the channel's own agent so write_file routes to that agent's memory backend
-// (the vault).
-func (s *curationSweeper) resolveChannelAgent(ctx context.Context, channelName string) *store.AgentData {
+// resolveCurator picks the agent that curates: the configured one, else the
+// agent serving LINE WORKS, else the default agent (nil if even that fails).
+// ok is false when an agent is configured but cannot be loaded; curating as
+// another agent would put group history in a memory nobody chose.
+func (s *curationSweeper) resolveCurator(ctx context.Context) (curator *store.AgentData, ok bool) {
+	if key := s.gc().Agent; key != "" {
+		if s.agents != nil {
+			ag, err := s.agents.GetByKey(ctx, key)
+			if err == nil && ag != nil {
+				return ag, true
+			}
+			slog.Warn("group curation: configured curation.agent not found, not curating", "agent", key, "error", err)
+		}
+		return nil, false
+	}
+	source := "lineworks channel instance"
+	curator = s.resolveChannelAgent(ctx)
+	if curator == nil && s.agents != nil {
+		source = "default agent"
+		if ag, err := s.agents.GetDefault(ctx); err == nil {
+			curator = ag
+		}
+		slog.Warn("group curation: no channel→agent mapping; using default agent — vault may not be written if its memory backend is not the vault")
+	}
+	if curator != nil {
+		slog.Info("group curation: curation.agent not set, chose by fallback", "agent", curator.AgentKey, "source", source)
+	}
+	return curator, true
+}
+
+// resolveChannelAgent returns the agent of the LINE WORKS instance named like
+// the channel type, else of the first LINE WORKS instance; nil when there is
+// none.
+func (s *curationSweeper) resolveChannelAgent(ctx context.Context) *store.AgentData {
 	if s.channels == nil || s.agents == nil {
 		return nil
 	}
@@ -203,11 +231,14 @@ func (s *curationSweeper) resolveChannelAgent(ctx context.Context, channelName s
 	}
 	var match *store.ChannelInstanceData
 	for i := range instances {
-		if instances[i].Name == channelName {
+		if instances[i].ChannelType != curationChannelName {
+			continue
+		}
+		if instances[i].Name == curationChannelName {
 			match = &instances[i]
 			break
 		}
-		if match == nil && instances[i].ChannelType == channelName {
+		if match == nil {
 			match = &instances[i]
 		}
 	}
@@ -217,7 +248,7 @@ func (s *curationSweeper) resolveChannelAgent(ctx context.Context, channelName s
 	ag, aerr := s.agents.GetByID(ctx, match.AgentID)
 	if aerr != nil || ag == nil {
 		slog.Warn("group curation: channel agent lookup failed",
-			"channel", channelName, "agent_id", match.AgentID, "error", aerr)
+			"channel", match.Name, "agent_id", match.AgentID, "error", aerr)
 		return nil
 	}
 	return ag
@@ -225,13 +256,12 @@ func (s *curationSweeper) resolveChannelAgent(ctx context.Context, channelName s
 
 // curatedChannelNames returns the pending channel names the sweep covers: the
 // bare LINE WORKS type (rows recorded before history was named per instance) and
-// the LINE WORKS instances of the agent that curates those. Other agents'
-// instances are left alone: two bots in one group share a history key, so
-// sweeping them would write one bot's conversation into the memory another reads.
-func (s *curationSweeper) curatedChannelNames(ctx context.Context) map[string]bool {
+// the LINE WORKS instances of the curating agent. Other agents' instances are
+// left alone: two bots in one group share a history key, so sweeping them would
+// write one bot's conversation into the memory another reads.
+func (s *curationSweeper) curatedChannelNames(ctx context.Context, curator *store.AgentData) map[string]bool {
 	names := map[string]bool{curationChannelName: true}
-	curator := s.resolveChannelAgent(ctx, curationChannelName)
-	if curator == nil {
+	if curator == nil || s.channels == nil {
 		return names
 	}
 	instances, err := s.channels.ListEnabled(ctx)
@@ -313,7 +343,7 @@ func (s *curationSweeper) cadenceElapsed(now time.Time) bool {
 }
 
 // sweep enumerates qualifying LINE WORKS groups and curates each. This is the
-// OUTER loop only — per-group curation is delegated to curateGroup.
+// OUTER loop only — per-group curation is delegated to curate.
 func (s *curationSweeper) sweep(ctx context.Context) {
 	gc := s.gc()
 	if !gc.IsEnabled() {
@@ -323,7 +353,7 @@ func (s *curationSweeper) sweep(ctx context.Context) {
 	// The pending message store is tenant-scoped and fail-closed: a nil tenant in
 	// ctx makes ListGroups/ListByKey/DeleteByIDs error ("tenant_id required").
 	// Resolve the default agent's tenant and inject it before any store read so
-	// the whole sweep (ListGroups → curateGroup's ListByKey → trim) shares one
+	// the whole sweep (ListGroups → curate's ListByKey → trim) shares one
 	// tenant-scoped context. Fall back to MasterTenantID (the single-tenant
 	// e-smith deployment writes pending under Master). Multi-tenant enumeration
 	// (sweeping every tenant) is a followup.
@@ -343,7 +373,11 @@ func (s *curationSweeper) sweep(ctx context.Context) {
 
 	minPending := gc.EffectiveMinPending()
 	curated := 0
-	channelNames := s.curatedChannelNames(ctx)
+	curator, ok := s.resolveCurator(ctx)
+	if !ok {
+		return
+	}
+	channelNames := s.curatedChannelNames(ctx, curator)
 	for _, g := range groups {
 		if ctx.Err() != nil {
 			slog.Info("group curation: sweep stopped between groups (shutdown)", "groups_curated", curated)
@@ -359,7 +393,7 @@ func (s *curationSweeper) sweep(ctx context.Context) {
 			slog.Debug("group curation: skipping disabled group", "history_key", g.HistoryKey)
 			continue
 		}
-		s.curateGroup(ctx, g.ChannelName, g.HistoryKey)
+		s.curate(ctx, curator, g.ChannelName, g.HistoryKey)
 		curated++
 	}
 	if curated > 0 {
@@ -392,14 +426,14 @@ const curationExtraSystemPrompt = "[Group Memory Curation]\n" +
 	"reply with it if a write failed or was refused.\n" +
 	"Keep LONGTERM.md concise, well-organized, and in the language the group uses."
 
-// curateGroup curates a single group's pending discussion into its vault
-// LONGTERM.md via an agent turn, then trims pending on success.
+// curate curates a single group's pending discussion into its vault LONGTERM.md
+// via an agent turn of curator, then trims pending on success.
 //
 // The vault write happens THROUGH the agent turn (the curator calls write_file →
-// MemoryInterceptor → vault). curateGroup never writes the vault directly. Scope
-// is derived by the tool layer from ChannelType+PeerKind+ChatID, identical to the
+// MemoryInterceptor → vault). curate never writes the vault directly. Scope is
+// derived by the tool layer from ChannelType+PeerKind+ChatID, identical to the
 // scope this function reads from to feed merge-delta.
-func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyKey string) {
+func (s *curationSweeper) curate(ctx context.Context, curator *store.AgentData, channelName, historyKey string) {
 	gc := s.gc()
 
 	// [1] Read the group's pending discussion.
@@ -413,25 +447,12 @@ func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyK
 		return
 	}
 
-	// [2] Resolve the agent that SERVES this channel (its memory backend decides
-	// where write_file lands — the lineworks channel's agent uses the vault). Fall
-	// back to the default agent only if no channel→agent mapping is found (and warn,
-	// since the default's backend may not be the vault → curation would not persist).
+	// [2] The curating agent scopes the session, tenant and provider.
 	agentKey := s.cfg.ResolveDefaultAgentID()
 	var tenantID uuid.UUID
-	var curator *store.AgentData
-	if ag := s.resolveChannelAgent(ctx, channelName); ag != nil {
-		curator = ag
-		agentKey = ag.AgentKey
-		tenantID = ag.TenantID
-	} else if s.agents != nil {
-		if ag, aerr := s.agents.GetDefault(ctx); aerr == nil && ag != nil {
-			curator = ag
-			agentKey = ag.AgentKey
-			tenantID = ag.TenantID
-		}
-		slog.Warn("group curation: no channel→agent mapping; using default agent — vault may not be written if its memory backend is not the vault",
-			"channel", channelName, "agent", agentKey)
+	if curator != nil {
+		agentKey = curator.AgentKey
+		tenantID = curator.TenantID
 	}
 
 	run := curationRun{

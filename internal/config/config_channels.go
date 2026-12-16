@@ -78,6 +78,9 @@ type GroupMemoryCurationConfig struct {
 	MaxBatches int    `json:"max_batches,omitempty"`
 	Model      string `json:"model,omitempty"`    // curator model; empty = use agent's model
 	Provider   string `json:"provider,omitempty"` // curator provider; empty = use agent's provider
+	// Agent is the agent_key of the agent that curates. Empty = the agent of the
+	// LINE WORKS channel instance that comes first by name.
+	Agent string `json:"agent,omitempty"`
 	// DisabledGroups is a fallback per-group opt-out: history keys (LINE WORKS
 	// channel/room IDs) listed here are skipped. See config_system.go loader and
 	// the Stage 1 report for why this fallback is used instead of a dedicated
