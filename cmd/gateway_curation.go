@@ -185,11 +185,12 @@ func (s *curationSweeper) gc() *config.GroupMemoryCurationConfig {
 	return &config.GroupMemoryCurationConfig{}
 }
 
-// resolveChannelAgent returns the agent that serves the given channel TYPE
-// (e.g. "lineworks"), by matching a channel instance's ChannelType and looking
-// up its agent_id. Returns nil when no mapping is found (caller falls back to the
-// default agent). This is what makes curation run as the channel's own agent so
-// write_file routes to that agent's memory backend (the vault).
+// resolveChannelAgent returns the agent that serves a pending channel name: a
+// channel instance name, or a bare channel TYPE (e.g. "lineworks"), which maps
+// to the first instance of that type. Returns nil when no mapping is found
+// (caller falls back to the default agent). This is what makes curation run as
+// the channel's own agent so write_file routes to that agent's memory backend
+// (the vault).
 func (s *curationSweeper) resolveChannelAgent(ctx context.Context, channelName string) *store.AgentData {
 	if s.channels == nil || s.agents == nil {
 		return nil
@@ -199,19 +200,50 @@ func (s *curationSweeper) resolveChannelAgent(ctx context.Context, channelName s
 		slog.Warn("group curation: list channel instances failed", "error", err)
 		return nil
 	}
-	for _, inst := range instances {
-		if inst.ChannelType != channelName {
-			continue
+	var match *store.ChannelInstanceData
+	for i := range instances {
+		if instances[i].Name == channelName {
+			match = &instances[i]
+			break
 		}
-		ag, aerr := s.agents.GetByID(ctx, inst.AgentID)
-		if aerr != nil || ag == nil {
-			slog.Warn("group curation: channel agent lookup failed",
-				"channel", channelName, "agent_id", inst.AgentID, "error", aerr)
-			return nil
+		if match == nil && instances[i].ChannelType == channelName {
+			match = &instances[i]
 		}
-		return ag
 	}
-	return nil
+	if match == nil {
+		return nil
+	}
+	ag, aerr := s.agents.GetByID(ctx, match.AgentID)
+	if aerr != nil || ag == nil {
+		slog.Warn("group curation: channel agent lookup failed",
+			"channel", channelName, "agent_id", match.AgentID, "error", aerr)
+		return nil
+	}
+	return ag
+}
+
+// curatedChannelNames returns the pending channel names the sweep covers: the
+// bare LINE WORKS type (rows recorded before history was named per instance) and
+// the LINE WORKS instances of the agent that curates those. Other agents'
+// instances are left alone: two bots in one group share a history key, so
+// sweeping them would write one bot's conversation into the memory another reads.
+func (s *curationSweeper) curatedChannelNames(ctx context.Context) map[string]bool {
+	names := map[string]bool{curationChannelName: true}
+	curator := s.resolveChannelAgent(ctx, curationChannelName)
+	if curator == nil {
+		return names
+	}
+	instances, err := s.channels.ListEnabled(ctx)
+	if err != nil {
+		slog.Warn("group curation: list channel instances failed", "error", err)
+		return names
+	}
+	for _, inst := range instances {
+		if inst.ChannelType == curationChannelName && inst.AgentID == curator.ID {
+			names[inst.Name] = true
+		}
+	}
+	return names
 }
 
 func (s *curationSweeper) loop() {
@@ -310,12 +342,13 @@ func (s *curationSweeper) sweep(ctx context.Context) {
 
 	minPending := gc.EffectiveMinPending()
 	curated := 0
+	channelNames := s.curatedChannelNames(ctx)
 	for _, g := range groups {
 		if ctx.Err() != nil {
 			slog.Info("group curation: sweep stopped between groups (shutdown)", "groups_curated", curated)
 			return
 		}
-		if g.ChannelName != curationChannelName {
+		if !channelNames[g.ChannelName] {
 			continue
 		}
 		if g.MessageCount < minPending {

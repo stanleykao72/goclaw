@@ -289,6 +289,58 @@ func TestSweep_OnlyLineworksChannel(t *testing.T) {
 	}
 }
 
+// History is named per channel instance, so the sweep must cover the instances
+// of the curating agent, and only those: a group shared with another agent's bot
+// has the same history key and would merge into the same memory file.
+func TestSweep_CoversOnlyCuratorAgentInstances(t *testing.T) {
+	hub := &store.AgentData{BaseModel: store.BaseModel{ID: uuid.New()}, AgentKey: "hub", TenantID: store.MasterTenantID}
+	finance := &store.AgentData{BaseModel: store.BaseModel{ID: uuid.New()}, AgentKey: "finance", TenantID: store.MasterTenantID}
+	instances := []store.ChannelInstanceData{ // ordered by name, as the store returns them
+		{Name: "line-hub", ChannelType: "line", AgentID: hub.ID},
+		{Name: "lineworks-a-hub", ChannelType: "lineworks", AgentID: hub.ID},
+		{Name: "lineworks-b-finance", ChannelType: "lineworks", AgentID: finance.ID},
+	}
+	cfg := newTestCfg() // KeepRecent = 3
+	pending := &fakePendingStore{byKey: map[string][]store.PendingMessage{}}
+	for _, channel := range []string{"lineworks", "lineworks-a-hub", "lineworks-b-finance", "line-hub"} {
+		pending.groups = append(pending.groups, store.PendingMessageGroup{ChannelName: channel, HistoryKey: "g1", MessageCount: 10})
+		pending.byKey[keyOf(channel, "g1")] = mkMsgs("g1", 10)
+	}
+	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	curatorWrites(t, cfg, sched, "g1")
+	// Each run must rewrite the file; keep the stamps of successive writes apart.
+	write := sched.onSchedule
+	runs := 0
+	sched.onSchedule = func() {
+		write()
+		runs++
+		path := filepath.Join(cfg.Agents.Defaults.Memory.VaultDir, "lineworks", "group-g1", "LONGTERM.md")
+		at := time.Now().Add(time.Duration(runs) * time.Minute)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := newCurationSweeper(cfg, pending, sched,
+		&fakeAgentResolver{agent: hub, byID: map[uuid.UUID]*store.AgentData{hub.ID: hub, finance.ID: finance}},
+		&fakeChannelResolver{instances: instances}, &fakeSessionResetter{}, nil)
+
+	s.sweep(context.Background())
+
+	if len(sched.captured) != 2 {
+		t.Fatalf("expected the legacy rows and the hub instance rows curated, got %d runs", len(sched.captured))
+	}
+	for _, req := range sched.captured {
+		if req.ChannelType != "lineworks" || !strings.Contains(req.SessionKey, "hub") {
+			t.Errorf("run used channel type %q, session %q", req.ChannelType, req.SessionKey)
+		}
+	}
+	for channel, want := range map[string]int{"lineworks": 3, "lineworks-a-hub": 3, "lineworks-b-finance": 10, "line-hub": 10} {
+		if got := len(pending.byKey[keyOf(channel, "g1")]); got != want {
+			t.Errorf("%s: %d pending left, want %d", channel, got, want)
+		}
+	}
+}
+
 func TestSweep_PerGroupDisabledSkipped(t *testing.T) {
 	cfg := newTestCfg()
 	cfg.Channels.GroupCuration.DisabledGroups = []string{"blocked"}
