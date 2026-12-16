@@ -351,4 +351,26 @@ func TestCreateDoc_LookupScopedToFolderAndNotTrashed(t *testing.T) {
 			t.Fatalf("lookup query missing %q: %s", want, q)
 		}
 	}
+	// The title lookup must ask for the OLDEST Doc: the cleanup tool keeps only
+	// that one of each title, so taking any other could hand out a doomed Doc.
+	var byTitle int
+	for _, r := range doer.reqs {
+		u, err := url.Parse(r.URL)
+		if err != nil {
+			t.Fatalf("parse URL: %v", err)
+		}
+		if r.Method != http.MethodGet || !strings.Contains(u.Query().Get("q"), "name = 't'") {
+			continue
+		}
+		byTitle++
+		if got := u.Query().Get("orderBy"); got != "createdTime" {
+			t.Fatalf("orderBy = %q, want createdTime", got)
+		}
+		if got := u.Query().Get("pageSize"); got != "1" {
+			t.Fatalf("pageSize = %q, want 1", got)
+		}
+	}
+	if byTitle != 1 {
+		t.Fatalf("title lookups = %d, want 1", byTitle)
+	}
 }

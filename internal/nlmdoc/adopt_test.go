@@ -229,12 +229,10 @@ func TestCreateDoc_PointerLookupErrorCreatesNothing(t *testing.T) {
 	}
 }
 
-// Both lookups are limited to the account's own files; the title lookup asks
-// for the oldest, which the cleanup tool's keep rule relies on.
-func TestCreateDoc_LookupsOwnFilesOldestFirst(t *testing.T) {
+// Both lookups are limited to the account's own files.
+func TestCreateDoc_LookupsOwnFilesOnly(t *testing.T) {
 	doer := &fakeDoer{handler: (&memDrive{}).handle}
 	mustCreate(t, newLib(doer), owner("aaaaaaaa-1"))
-	var byName int
 	for _, r := range doer.reqs {
 		if r.Method != http.MethodGet {
 			continue
@@ -246,15 +244,6 @@ func TestCreateDoc_LookupsOwnFilesOldestFirst(t *testing.T) {
 				t.Fatalf("lookup lacks %q: %s", want, q)
 			}
 		}
-		if strings.Contains(q, "name = ") && !strings.Contains(q, "appProperties has") {
-			byName++
-			if got := u.Query().Get("orderBy"); got != "createdTime" {
-				t.Fatalf("orderBy = %q, want createdTime", got)
-			}
-		}
-	}
-	if byName != 1 {
-		t.Fatalf("title lookups = %d, want 1", byName)
 	}
 }
 
