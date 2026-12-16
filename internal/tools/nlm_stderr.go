@@ -76,6 +76,7 @@ var nlmAuthMarkers = []string{
 	"authentication error",
 	"not authenticated",
 	"cookies have expired",
+	"cookies are expired",
 	"cookie has expired",
 	"session expired",
 	"session may have expired",

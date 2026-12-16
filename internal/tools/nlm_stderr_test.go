@@ -165,6 +165,7 @@ func TestIsNLMAuthError(t *testing.T) {
 		"exit status 1: HTTP status code: 401",
 		"exit status 1: ✗ Authentication Error",
 		"exit status 1: Your session may have expired.",
+		"exit status 1: Saved cookies are expired, not device-bound.",
 	}
 	for _, s := range yes {
 		if !isNLMAuthError(errors.New(s)) {
