@@ -204,7 +204,7 @@ func nlmCleanupCmd() *cobra.Command {
 			"  * Use the same --log-dir for every run, start with --max-trash 100, and check the database host\n" +
 			"    printed on the first line.\n\n" +
 			"Example (dry-run):\n" +
-			"  goclaw nlm-cleanup --tenant-slug esmith --scope-id8 b8009f3f --scope-id8 83afedce\n",
+			"  goclaw nlm-cleanup --tenant-slug acme --scope-id8 a1a1a1a1 --scope-id8 b2b2b2b2\n",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !cmd.Flags().Changed("content-check") && o.Apply {
 				o.ContentCheck = nlmcleanup.ContentAll

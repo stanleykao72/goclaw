@@ -32,8 +32,8 @@ func TestInspectPointers_ClassifiesEachPointer(t *testing.T) {
 	t0 := time.Date(2026, 6, 22, 10, 5, 0, 0, time.UTC)
 	ins := &fakeInspector{
 		info: map[string]FileInfo{
-			"docInListed":   {ID: "docInListed", Name: "user-2e56b7af-Alice Secret", MimeType: mimeGoogleDoc, Created: t0, Modified: t0, Parents: []string{"FOLDER-USER"}},
-			"docElsewhere":  {ID: "docElsewhere", Name: "group-d7da6079-Team", MimeType: mimeGoogleDoc, Created: t0, Modified: t0, Parents: []string{"FOLDER-GROUP"}},
+			"docInListed":   {ID: "docInListed", Name: "user-c3c3c3c3-Alice Secret", MimeType: mimeGoogleDoc, Created: t0, Modified: t0, Parents: []string{"FOLDER-USER"}},
+			"docElsewhere":  {ID: "docElsewhere", Name: "group-d4d4d4d4-Team", MimeType: mimeGoogleDoc, Created: t0, Modified: t0, Parents: []string{"FOLDER-GROUP"}},
 			"docTrashed":    {ID: "docTrashed", Name: "weird name", MimeType: mimeGoogleDoc, Created: t0, Modified: t0, Trashed: true, Parents: []string{"FOLDER-USER"}},
 			"FOLDER-USER":   {ID: "FOLDER-USER", Name: "user", Parents: []string{"FOLDER-TENANT"}},
 			"FOLDER-GROUP":  {ID: "FOLDER-GROUP", Name: "group", Parents: []string{"FOLDER-TENANT"}},
@@ -43,10 +43,10 @@ func TestInspectPointers_ClassifiesEachPointer(t *testing.T) {
 		errs: map[string]error{"docErr": errors.New("boom")},
 	}
 	rows := []PointerRow{
-		{Kind: "user", ScopeID8: "2e56b7af", DocID: "docInListed"},
-		{Kind: "group", ScopeID8: "d7da6079", DocID: "docElsewhere"},
-		{Kind: "user", ScopeID8: "b1d19330", DocID: "docTrashed"},
-		{Kind: "user", ScopeID8: "38dcb0ba", DocID: "docGone"},
+		{Kind: "user", ScopeID8: "c3c3c3c3", DocID: "docInListed"},
+		{Kind: "group", ScopeID8: "d4d4d4d4", DocID: "docElsewhere"},
+		{Kind: "user", ScopeID8: "e5e5e5e5", DocID: "docTrashed"},
+		{Kind: "user", ScopeID8: "f6f6f6f6", DocID: "docGone"},
 		{Kind: "agent", ScopeID8: "aaaaaaaa", DocID: "docErr"},
 	}
 	res := InspectPointers(context.Background(), ins, rows, "FOLDER-USER")
@@ -81,9 +81,9 @@ func TestInspectPointers_ClassifiesEachPointer(t *testing.T) {
 
 // Report text never contains a full doc id or any display name.
 func TestFormatInspect_HidesFullIDsAndNames(t *testing.T) {
-	res := []InspectResult{{Kind: "user", ScopeID8: "2e56b7af", DocID6: "1BebmU", Status: StatusOK, NameShape: "user-<id8>-…", ParentPath: "tenant-x/user", InListedFolder: true}}
+	res := []InspectResult{{Kind: "user", ScopeID8: "c3c3c3c3", DocID6: "FakeD6", Status: StatusOK, NameShape: "user-<id8>-…", ParentPath: "tenant-x/user", InListedFolder: true}}
 	out := FormatInspect(res)
-	if !strings.Contains(out, "1BebmU") || !strings.Contains(out, "user-<id8>-…") || strings.Contains(out, "Alice") {
+	if !strings.Contains(out, "FakeD6") || !strings.Contains(out, "user-<id8>-…") || strings.Contains(out, "Alice") {
 		t.Fatalf("unexpected report:\n%s", out)
 	}
 }
@@ -95,7 +95,7 @@ func TestDriveClient_GetInfoIsReadOnlyAnd404IsTyped(t *testing.T) {
 		if strings.Contains(req.URL.Path, "gone") {
 			return resp(404, `{"error":{"message":"File not found: SECRET"}}`)
 		}
-		return resp(200, `{"id":"abc","name":"user-2e56b7af-X","mimeType":"application/vnd.google-apps.document","createdTime":"2026-06-22T10:05:00Z","modifiedTime":"2026-06-22T10:06:00Z","trashed":true,"parents":["P1"]}`)
+		return resp(200, `{"id":"abc","name":"user-c3c3c3c3-X","mimeType":"application/vnd.google-apps.document","createdTime":"2026-06-22T10:05:00Z","modifiedTime":"2026-06-22T10:06:00Z","trashed":true,"parents":["P1"]}`)
 	}}
 	c := newTestClient(d)
 	fi, err := c.GetInfo(context.Background(), "abc")
@@ -154,7 +154,7 @@ func TestListPointerRows_SelectsKindPrefixAndDocOnly(t *testing.T) {
 	defer db.Close()
 	for _, stmt := range []string{
 		`CREATE TABLE nlm_notebooks (tenant_id TEXT, scope_kind TEXT, scope_id TEXT, notebook_id TEXT, drive_doc_id TEXT, display_name TEXT, created_at TEXT)`,
-		`INSERT INTO nlm_notebooks VALUES ('t','user','2e56b7af-aaaa-bbbb','nb1','doc-1','Alice','2026-06-22')`,
+		`INSERT INTO nlm_notebooks VALUES ('t','user','c3c3c3c3-aaaa-bbbb','nb1','doc-1','Alice','2026-06-22')`,
 		`INSERT INTO nlm_notebooks VALUES ('t','shared','','nb3','doc-3','n','2026-06-23')`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
@@ -165,7 +165,7 @@ func TestListPointerRows_SelectsKindPrefixAndDocOnly(t *testing.T) {
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("rows=%v err=%v", rows, err)
 	}
-	if rows[0] != (PointerRow{Kind: "user", ScopeID8: "2e56b7af", DocID: "doc-1"}) || rows[1].Kind != "shared" || rows[1].ScopeID8 != "" {
+	if rows[0] != (PointerRow{Kind: "user", ScopeID8: "c3c3c3c3", DocID: "doc-1"}) || rows[1].Kind != "shared" || rows[1].ScopeID8 != "" {
 		t.Fatalf("rows = %+v", rows)
 	}
 	db.Close()
@@ -176,14 +176,14 @@ func TestListPointerRows_SelectsKindPrefixAndDocOnly(t *testing.T) {
 
 func TestNameShape(t *testing.T) {
 	for in, want := range map[string]string{
-		"user-2e56b7af-Alice": "user-<id8>-…",
-		"user-2e56b7af-":      "user-<id8>-…",
-		"group-d7da6079-Team": "group-<id8>-…",
-		"user-2e56b7af":       "user-<id8>",
+		"user-c3c3c3c3-Alice": "user-<id8>-…",
+		"user-c3c3c3c3-":      "user-<id8>-…",
+		"group-d4d4d4d4-Team": "group-<id8>-…",
+		"user-c3c3c3c3":       "user-<id8>",
 		"shared":              "shared",
 		"user":                "user",
 		"user-xx-y":           "other",
-		"user-2e56b7afX-y":    "other",
+		"user-c3c3c3c3X-y":    "other",
 		"Untitled document":   "other",
 		"":                    "other",
 	} {

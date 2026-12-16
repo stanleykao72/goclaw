@@ -8,7 +8,7 @@ import (
 
 func TestNLMCleanupOpts_Validate(t *testing.T) {
 	ok := func() *nlmCleanupOpts {
-		return &nlmCleanupOpts{TenantSlug: "esmith", ScopeID8s: []string{"b8009f3f"}, ContentCheck: "sample", LogDir: "/tmp/x", CreatedBefore: "2026-12-12T00:00:00Z"}
+		return &nlmCleanupOpts{TenantSlug: "acme", ScopeID8s: []string{"a1a1a1a1"}, ContentCheck: "sample", LogDir: "/tmp/x", CreatedBefore: "2026-12-12T00:00:00Z"}
 	}
 	if err := ok().validate(); err != nil {
 		t.Fatalf("valid dry-run opts rejected: %v", err)
@@ -63,7 +63,7 @@ func TestNLMCleanupOpts_ValidateUntrashMode(t *testing.T) {
 	}
 	// Mixing the trashing selectors with untrash is refused (two modes at once).
 	for name, mutate := range map[string]func(*nlmCleanupOpts){
-		"scope":          func(o *nlmCleanupOpts) { o.ScopeID8s = []string{"b8009f3f"} },
+		"scope":          func(o *nlmCleanupOpts) { o.ScopeID8s = []string{"a1a1a1a1"} },
 		"created-before": func(o *nlmCleanupOpts) { o.CreatedBefore = "2026-12-14" },
 		"max-trash":      func(o *nlmCleanupOpts) { o.MaxTrash = 5 },
 	} {
@@ -81,7 +81,7 @@ func TestNLMCleanupOpts_OnlyIDsFileNeedsUntrashMode(t *testing.T) {
 		t.Fatalf("untrash with an ids file rejected: %v", err)
 	}
 	for name, o := range map[string]*nlmCleanupOpts{
-		"plain run":  {TenantSlug: "esmith", ScopeID8s: []string{"b8009f3f"}, ContentCheck: "sample", LogDir: "/tmp/x", OnlyIDsFile: "/tmp/ids.txt"},
+		"plain run":  {TenantSlug: "acme", ScopeID8s: []string{"a1a1a1a1"}, ContentCheck: "sample", LogDir: "/tmp/x", OnlyIDsFile: "/tmp/ids.txt"},
 		"verify-log": {VerifyLog: "/tmp/logs", OnlyIDsFile: "/tmp/ids.txt", ContentCheck: "sample"},
 	} {
 		if err := o.validate(); err == nil {
@@ -118,7 +118,7 @@ func TestNLMCleanupOpts_ValidateVerifyLogMode(t *testing.T) {
 	for name, mutate := range map[string]func(*nlmCleanupOpts){
 		"apply":          func(o *nlmCleanupOpts) { o.Apply = true },
 		"untrash":        func(o *nlmCleanupOpts) { o.UntrashFromLog = "/tmp/logs" },
-		"scope":          func(o *nlmCleanupOpts) { o.ScopeID8s = []string{"b8009f3f"} },
+		"scope":          func(o *nlmCleanupOpts) { o.ScopeID8s = []string{"a1a1a1a1"} },
 		"created-before": func(o *nlmCleanupOpts) { o.CreatedBefore = "2026-12-14" },
 		"max-trash":      func(o *nlmCleanupOpts) { o.MaxTrash = 5 },
 	} {
@@ -131,7 +131,7 @@ func TestNLMCleanupOpts_ValidateVerifyLogMode(t *testing.T) {
 }
 
 func TestNLMCleanupOpts_CreatedBeforeInTheFutureIsRefused(t *testing.T) {
-	o := &nlmCleanupOpts{TenantSlug: "esmith", ScopeID8s: []string{"b8009f3f"}, ContentCheck: "sample", LogDir: "/tmp/x"}
+	o := &nlmCleanupOpts{TenantSlug: "acme", ScopeID8s: []string{"a1a1a1a1"}, ContentCheck: "sample", LogDir: "/tmp/x"}
 	o.CreatedBefore = time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
 	if err := o.validate(); err == nil || !strings.Contains(err.Error(), "future") {
 		t.Fatalf("err = %v, want a 'future' refusal", err)
@@ -203,7 +203,7 @@ func TestNLMCleanupCmd_DefaultsToDryRunAndNoDefaultScopes(t *testing.T) {
 		t.Fatalf("--scope-id8 default = %s, want empty (explicit targets only)", v)
 	}
 	// No scope given → validation error before any I/O.
-	c.SetArgs([]string{"--tenant-slug", "esmith"})
+	c.SetArgs([]string{"--tenant-slug", "acme"})
 	c.SilenceUsage = true
 	c.SilenceErrors = true
 	err := c.Execute()

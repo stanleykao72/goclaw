@@ -51,7 +51,7 @@ func writeLog(t *testing.T, dir, name string, lines ...string) {
 const ts = `"at":"2026-12-14T08:00:00Z"`
 
 func logL(id, state string) string {
-	return fmt.Sprintf(`{"id":%q,"scope":"b8009f3f","state":%q,%s}`, id, state, ts)
+	return fmt.Sprintf(`{"id":%q,"scope":"a1a1a1a1","state":%q,%s}`, id, state, ts)
 }
 
 func TestReadTrashedIDs_OnlyTrashedLinesOfOwnFormat(t *testing.T) {

@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	scopeA = "b8009f3f"
-	scopeB = "83afedce"
+	scopeA = "a1a1a1a1"
+	scopeB = "b2b2b2b2"
 )
 
 var t0 = time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
@@ -219,7 +219,7 @@ func blankDoc(id, name string, day int) File {
 
 func baseConfig(t *testing.T) Config {
 	return Config{
-		FolderPath:     []string{"goclaw-memory", "esmith", "user"},
+		FolderPath:     []string{"goclaw-memory", "acme", "user"},
 		ScopeID8s:      []string{scopeA, scopeB},
 		Exclude:        map[string]struct{}{"keep-1": {}, "keep-2": {}, "keep-3": {}, "keep-4": {}},
 		Pointers:       newFakePointers("keep-1", "keep-2", "keep-3", "keep-4"),
