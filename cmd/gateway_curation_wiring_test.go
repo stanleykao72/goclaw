@@ -21,8 +21,10 @@ func TestRouterCurationLoops(t *testing.T) {
 		if key == "other" {
 			return notALoop{}, nil
 		}
+		reg := tools.NewRegistry()
+		reg.Register(tools.NewWriteFileTool("", true))
 		return agent.NewLoop(agent.LoopConfig{
-			ID: key, Provider: namedProvider{}, Tools: tools.NewRegistry(),
+			ID: key, Provider: namedProvider{}, Tools: reg,
 			MemoryBackend: "vault", MemoryVaultDir: "set", MaxMessageChars: 1234,
 		}), nil
 	})
@@ -32,7 +34,8 @@ func TestRouterCurationLoops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !loop.WritesVaultMemory() || loop.MessageByteLimit() != 1234 || loop.OffersTool(&agent.RunRequest{}, "write_file") {
+	if !loop.WritesVaultMemory() || loop.MessageByteLimit() != 1234 ||
+		!loop.OffersTool(&agent.RunRequest{}, "write_file") || loop.OffersTool(&agent.RunRequest{}, "exec") {
 		t.Error("the loop does not answer from its own configuration")
 	}
 	if _, err := loops(context.Background(), "other"); err == nil {
