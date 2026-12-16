@@ -22,7 +22,7 @@ func (namedProvider) Name() string { return "test-provider" }
 
 // testLoops builds a real agent loop for the curating agent, so the tests run
 // the tool filtering a turn runs. The agent writes memory to the vault unless
-// its memory_config says otherwise.
+// its other_config says otherwise.
 func testLoops(cfg *config.Config, agents func() curationAgentResolver, disabled map[string]bool) curationLoopResolver {
 	return func(ctx context.Context, agentKey string) (curationLoop, error) {
 		data, err := agents().GetByKey(ctx, agentKey)
@@ -30,7 +30,7 @@ func testLoops(cfg *config.Config, agents func() curationAgentResolver, disabled
 			return nil, err
 		}
 		backend, mode := "vault", ""
-		if len(data.MemoryConfig) > 0 {
+		if len(data.OtherConfig) > 0 {
 			backend, mode = data.ParseMemoryBackend(), data.ParseMemoryMode()
 		}
 		reg := tools.NewRegistry()
@@ -97,8 +97,8 @@ func TestSweep_SkipsGroupWhenNothingCouldBeWritten(t *testing.T) {
 	}{
 		{name: "no vault configured", noVault: true, wantReason: "no memory vault configured"},
 		{name: "agent cannot be loaded", noLoop: true, wantReason: "cannot load the curating agent"},
-		{name: "database memory backend", memory: `{"backend":"db"}`, wantReason: "does not write memory to the vault"},
-		{name: "notebook-only memory", memory: `{"backend":"vault","mode":"notebook"}`, wantReason: "does not write memory to the vault"},
+		{name: "database memory backend", memory: `{"memory_backend":"db"}`, wantReason: "does not write memory to the vault"},
+		{name: "notebook-only memory", memory: `{"memory_backend":"vault","memory_mode":"notebook"}`, wantReason: "does not write memory to the vault"},
 		{name: "agent denies write_file", tools: `{"deny":["write_file"]}`, wantReason: "write_file not available"},
 		{name: "global deny of write_file", globalDeny: []string{"write_file"}, wantReason: "write_file not available"},
 		{name: "write_file disabled for the tenant", disabled: map[string]bool{"write_file": true}, wantReason: "write_file not available"},
@@ -117,7 +117,7 @@ func TestSweep_SkipsGroupWhenNothingCouldBeWritten(t *testing.T) {
 			}
 			agents := &fakeAgentResolver{agent: &store.AgentData{
 				AgentKey: "hub", TenantID: store.MasterTenantID,
-				ToolsConfig: []byte(tc.tools), MemoryConfig: []byte(tc.memory),
+				ToolsConfig: []byte(tc.tools), OtherConfig: []byte(tc.memory),
 			}}
 			pending := &fakePendingStore{
 				groups: []store.PendingMessageGroup{{ChannelName: "lineworks", HistoryKey: "g1", MessageCount: 10}},
