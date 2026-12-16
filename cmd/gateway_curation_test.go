@@ -204,7 +204,7 @@ func (f *fakeSessionResetter) Save(ctx context.Context, key string) error {
 // curateGroup runs one group the way sweep does, choosing the curator itself.
 func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyKey string) {
 	if curator, ok := s.resolveCurator(ctx); ok {
-		s.curate(ctx, curator, channelName, historyKey)
+		s.curate(ctx, curator, historyKey, []string{channelName})
 	}
 }
 
@@ -347,17 +347,22 @@ func TestSweep_CoversOnlyCuratorAgentInstances(t *testing.T) {
 
 	s.sweep(context.Background())
 
-	if len(sched.captured) != 2 {
-		t.Fatalf("expected the legacy rows and the hub instance rows curated, got %d runs", len(sched.captured))
+	if len(sched.captured) != 1 {
+		t.Fatalf("expected the legacy and hub instance rows curated as one group, got %d runs", len(sched.captured))
 	}
 	for _, req := range sched.captured {
 		if req.ChannelType != "lineworks" || !strings.Contains(req.SessionKey, "hub") {
 			t.Errorf("run used channel type %q, session %q", req.ChannelType, req.SessionKey)
 		}
 	}
-	for channel, want := range map[string]int{"lineworks": 3, "lineworks-a-hub": 3, "lineworks-b-finance": 10, "line-hub": 10} {
-		if got := len(pending.byKey[keyOf(channel, "g1")]); got != want {
-			t.Errorf("%s: %d pending left, want %d", channel, got, want)
+	// keep_recent = 3 is shared by the two curated names.
+	left := len(pending.byKey[keyOf("lineworks", "g1")]) + len(pending.byKey[keyOf("lineworks-a-hub", "g1")])
+	if left != 3 {
+		t.Errorf("curated names: %d pending left, want 3", left)
+	}
+	for _, channel := range []string{"lineworks-b-finance", "line-hub"} {
+		if got := len(pending.byKey[keyOf(channel, "g1")]); got != 10 {
+			t.Errorf("%s: %d pending left, want 10", channel, got)
 		}
 	}
 }

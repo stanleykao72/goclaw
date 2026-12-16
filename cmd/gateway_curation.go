@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -378,22 +381,34 @@ func (s *curationSweeper) sweep(ctx context.Context) {
 		return
 	}
 	channelNames := s.curatedChannelNames(ctx, curator)
+	// A group's rows can sit under several names (the channel type, then the
+	// instance name). They share one memory file, so they are curated as one.
+	var historyKeys []string
+	groupNames := map[string][]string{}
+	groupCount := map[string]int{}
 	for _, g := range groups {
+		if !channelNames[g.ChannelName] {
+			continue
+		}
+		if _, seen := groupNames[g.HistoryKey]; !seen {
+			historyKeys = append(historyKeys, g.HistoryKey)
+		}
+		groupNames[g.HistoryKey] = append(groupNames[g.HistoryKey], g.ChannelName)
+		groupCount[g.HistoryKey] += g.MessageCount
+	}
+	for _, historyKey := range historyKeys {
 		if ctx.Err() != nil {
 			slog.Info("group curation: sweep stopped between groups (shutdown)", "groups_curated", curated)
 			return
 		}
-		if !channelNames[g.ChannelName] {
+		if groupCount[historyKey] < minPending {
 			continue
 		}
-		if g.MessageCount < minPending {
+		if gc.IsGroupDisabled(historyKey) {
+			slog.Debug("group curation: skipping disabled group", "history_key", historyKey)
 			continue
 		}
-		if gc.IsGroupDisabled(g.HistoryKey) {
-			slog.Debug("group curation: skipping disabled group", "history_key", g.HistoryKey)
-			continue
-		}
-		s.curate(ctx, curator, g.ChannelName, g.HistoryKey)
+		s.curate(ctx, curator, historyKey, groupNames[historyKey])
 		curated++
 	}
 	if curated > 0 {
@@ -433,11 +448,11 @@ const curationExtraSystemPrompt = "[Group Memory Curation]\n" +
 // MemoryInterceptor → vault). curate never writes the vault directly. Scope is
 // derived by the tool layer from ChannelType+PeerKind+ChatID, identical to the
 // scope this function reads from to feed merge-delta.
-func (s *curationSweeper) curate(ctx context.Context, curator *store.AgentData, channelName, historyKey string) {
+func (s *curationSweeper) curate(ctx context.Context, curator *store.AgentData, historyKey string, channelNames []string) {
 	gc := s.gc()
 
 	// [1] Read the group's pending discussion.
-	msgs, err := s.pending.ListByKey(ctx, channelName, historyKey)
+	msgs, err := s.listPending(ctx, channelNames, historyKey)
 	if err != nil {
 		slog.Warn("group curation: failed to list pending messages",
 			"history_key", historyKey, "error", err)
@@ -456,12 +471,12 @@ func (s *curationSweeper) curate(ctx context.Context, curator *store.AgentData, 
 	}
 
 	run := curationRun{
-		channelName: channelName,
-		historyKey:  historyKey,
-		scope:       tools.MemoryVaultSubdirFor(curationChannelName, "group", historyKey, ""),
-		sessionKey:  sessions.BuildCronSessionKey(agentKey, "curation:"+historyKey),
-		tenantID:    tenantID,
-		curator:     curator,
+		channelNames: channelNames,
+		historyKey:   historyKey,
+		scope:        tools.MemoryVaultSubdirFor(curationChannelName, "group", historyKey, ""),
+		sessionKey:   sessions.BuildCronSessionKey(agentKey, "curation:"+historyKey),
+		tenantID:     tenantID,
+		curator:      curator,
 	}
 
 	// [3] Resolve the curator provider override (cheap model), like cron/heartbeat.
@@ -491,10 +506,30 @@ func (s *curationSweeper) curate(ctx context.Context, curator *store.AgentData, 
 
 // curationRun is what every batch of one group's curation shares.
 type curationRun struct {
-	channelName, historyKey, scope, sessionKey string
-	tenantID                                   uuid.UUID
-	curator                                    *store.AgentData
-	providerOverride                           providers.Provider
+	channelNames                  []string
+	historyKey, scope, sessionKey string
+	tenantID                      uuid.UUID
+	curator                       *store.AgentData
+	providerOverride              providers.Provider
+}
+
+// listPending returns the group's pending messages under all of its names as
+// one series, oldest first (the order each store query already uses).
+func (s *curationSweeper) listPending(ctx context.Context, channelNames []string, historyKey string) ([]store.PendingMessage, error) {
+	var all []store.PendingMessage
+	for _, name := range channelNames {
+		msgs, err := s.pending.ListByKey(ctx, name, historyKey)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, msgs...)
+	}
+	if len(channelNames) > 1 {
+		slices.SortStableFunc(all, func(a, b store.PendingMessage) int {
+			return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), bytes.Compare(a.ID[:], b.ID[:]))
+		})
+	}
+	return all, nil
 }
 
 // curateBatch runs one curation turn over the oldest of msgs and, if it
@@ -600,7 +635,7 @@ func (s *curationSweeper) curateBatch(ctx context.Context, run curationRun, batc
 		slog.Warn("group curation: not trimming", "history_key", historyKey, "reason", reason)
 		return 0
 	}
-	if !s.trimBatch(ctx, run.channelName, historyKey, msgs[:sent], gc.EffectiveKeepRecent()) {
+	if !s.trimBatch(ctx, run.channelNames, historyKey, msgs[:sent], gc.EffectiveKeepRecent()) {
 		return 0
 	}
 	return sent
@@ -663,11 +698,11 @@ func (s *curationSweeper) writeFileAvailable(curator *store.AgentData, providerO
 // IMPORTANT: it lists the pending set FRESH (rather than trusting the snapshot
 // taken before the run) so messages that arrived during the curation turn are
 // counted as "recent", and it never deletes a message the batch did not carry.
-func (s *curationSweeper) trimBatch(ctx context.Context, channelName, historyKey string, batch []store.PendingMessage, keepRecent int) bool {
+func (s *curationSweeper) trimBatch(ctx context.Context, channelNames []string, historyKey string, batch []store.PendingMessage, keepRecent int) bool {
 	if keepRecent <= 0 {
 		keepRecent = curationFallbackKeepRecent
 	}
-	current, err := s.pending.ListByKey(ctx, channelName, historyKey)
+	current, err := s.listPending(ctx, channelNames, historyKey)
 	if err != nil {
 		slog.Warn("group curation: trim re-list failed, leaving pending intact",
 			"history_key", historyKey, "error", err)
@@ -680,7 +715,7 @@ func (s *curationSweeper) trimBatch(ctx context.Context, channelName, historyKey
 	for _, m := range batch {
 		curated[m.ID] = true
 	}
-	// ListByKey returns ASC by created_at, so the oldest are at the front.
+	// listPending is ascending by created_at, so the oldest are at the front.
 	var ids []uuid.UUID
 	for _, m := range current[:len(current)-keepRecent] {
 		if curated[m.ID] {
