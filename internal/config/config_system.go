@@ -145,8 +145,11 @@ func (c *Config) ApplySystemConfigs(configs map[string]string) {
 		str("curation.timezone", &gc.Timezone)
 		integer("curation.min_pending", &gc.MinPending)
 		integer("curation.keep_recent", &gc.KeepRecent)
+		integer("curation.batch_size", &gc.BatchSize)
+		integer("curation.max_batches", &gc.MaxBatches)
 		str("curation.model", &gc.Model)
 		str("curation.provider", &gc.Provider)
+		str("curation.agent", &gc.Agent)
 		if v, ok := configs["curation.disabled_groups"]; ok && v != "" {
 			var groups []string
 			if err := json.Unmarshal([]byte(v), &groups); err == nil {
@@ -173,8 +176,11 @@ func hasCurationKey(configs map[string]string) bool {
 		"curation.timezone",
 		"curation.min_pending",
 		"curation.keep_recent",
+		"curation.batch_size",
+		"curation.max_batches",
 		"curation.model",
 		"curation.provider",
+		"curation.agent",
 		"curation.disabled_groups",
 	} {
 		if _, ok := configs[k]; ok {

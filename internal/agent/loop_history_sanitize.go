@@ -222,7 +222,7 @@ func hasPendingToolResultAhead(msgs []providers.Message, start int, idQueue map[
 // causing an unbounded re-compaction loop AND stalling the cumulative compaction
 // count episodic depends on. When set, we lower the trigger threshold to a
 // unit-aligned "pressure threshold" so the compaction gets PERSISTED here.
-func (l *Loop) maybeSummarize(ctx context.Context, sessionKey string, midLoopCompacted bool) {
+func (l *Loop) maybeSummarize(ctx context.Context, sessionKey string, midLoopCompacted bool, toolAllow ...string) {
 	history := l.sessions.GetHistory(ctx, sessionKey)
 
 	// Use calibrated token estimation, adjusted for overhead.
@@ -288,7 +288,7 @@ func (l *Loop) maybeSummarize(ctx context.Context, sessionKey string, midLoopCom
 	// (so concurrent runs don't both trigger flush for the same compaction cycle).
 	flushSettings := ResolveMemoryFlushSettings(l.compactionCfg)
 	if l.shouldRunMemoryFlush(ctx, sessionKey, tokenEstimate, flushSettings) {
-		l.runMemoryFlush(ctx, sessionKey, flushSettings)
+		l.runMemoryFlush(ctx, sessionKey, toolAllow, flushSettings)
 	}
 
 	// Resolve keepLast before spawning goroutine (reads config under caller's scope).

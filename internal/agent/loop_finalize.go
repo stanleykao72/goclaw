@@ -208,7 +208,7 @@ func (l *Loop) finalizeRun(
 	// 9. Maybe summarize
 	// Legacy v2 path has no mid-loop pressure signal (that lives in v3 RunState.Prune),
 	// so pass false — this preserves the original baseline-threshold behavior here.
-	l.maybeSummarize(ctx, req.SessionKey, false)
+	l.maybeSummarize(ctx, req.SessionKey, false, req.ToolAllow...)
 
 	// V3: emit session.completed for consolidation pipeline (episodic → semantic → dreaming)
 	if l.domainBus != nil {

@@ -30,6 +30,7 @@ func TestSweep_InjectsTenantForStoreReads(t *testing.T) {
 		},
 	}
 	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	curatorWrites(t, cfg, sched, "g1")
 	s := newTestSweeper(cfg, pending, sched)
 
 	// Caller passes a tenant-less context (as loop() does); the sweep must inject one.
@@ -52,6 +53,7 @@ func TestSweep_InjectsTenantForStoreReads(t *testing.T) {
 // the default-on path runs without panicking even with zero config.
 func TestSweep_NilCurationConfigDoesNotPanic(t *testing.T) {
 	cfg := &config.Config{} // GroupCuration left nil, exactly like prod with no curation.* keys
+	cfg.Agents.Defaults.Memory = &config.MemoryConfig{VaultDir: t.TempDir()}
 	pending := &fakePendingStore{
 		groups: []store.PendingMessageGroup{
 			{ChannelName: "lineworks", HistoryKey: "g1", MessageCount: 5},
@@ -97,7 +99,8 @@ func TestCurateGroup_UsesChannelServingAgent(t *testing.T) {
 	channels := &fakeChannelResolver{instances: []store.ChannelInstanceData{
 		{ChannelType: "lineworks", AgentID: chanAgentID},
 	}}
-	s := newCurationSweeper(cfg, pending, sched, agents, channels, &fakeSessionResetter{}, nil)
+	s := newCurationSweeper(cfg, pending, sched, agents, channels, &fakeSessionResetter{}, nil,
+		testLoops(cfg, fixedAgents(agents), nil))
 
 	s.curateGroup(context.Background(), "lineworks", "g1")
 
@@ -152,7 +155,7 @@ func TestCadenceElapsed(t *testing.T) {
 	}
 }
 
-// trimAfterSuccess must re-list pending FRESH so messages that arrive DURING the
+// trimBatch must re-list pending FRESH so messages that arrive DURING the
 // curation turn are counted as recent and never deleted (continuity invariant).
 func TestCurateGroup_TrimReListsFreshMidRunArrivals(t *testing.T) {
 	cfg := newTestCfg() // KeepRecent = 3
@@ -169,6 +172,7 @@ func TestCurateGroup_TrimReListsFreshMidRunArrivals(t *testing.T) {
 		k := keyOf("lineworks", "g1")
 		pending.byKey[k] = append(pending.byKey[k], newArrivals...)
 	}
+	curatorWrites(t, cfg, sched, "g1")
 	s := newTestSweeper(cfg, pending, sched)
 
 	s.curateGroup(context.Background(), "lineworks", "g1")
