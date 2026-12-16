@@ -141,6 +141,20 @@ func TestUntrash_PlannedOnlyRestoredOnlyWhenTrashed(t *testing.T) {
 	}
 }
 
+// One failed restore among successes must still fail the run.
+func TestUntrash_AnyRestoreFailureIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "batch-00000.jsonl", logL("a1", "trashed"), logL("a2", "trashed"), logL("a3", "trashed"))
+	f := &fakeRestorer{err: map[string]error{"a2": errors.New("boom")}}
+	rep, err := Untrash(context.Background(), f, untrashCfg(t, dir, true))
+	if err == nil {
+		t.Fatal("a failed restore must be an error")
+	}
+	if rep.Restored != 2 || rep.Failed != 1 {
+		t.Fatalf("report = %+v", rep)
+	}
+}
+
 // The post-run conflicts file can name a planned-only id.
 func TestUntrash_PlannedOnlyListedInOnlyIDs(t *testing.T) {
 	dir := t.TempDir()
@@ -274,8 +288,9 @@ func TestUntrash_WritesRestoreLogAndResumes(t *testing.T) {
 		return c.Err()
 	}
 	rep, err := Untrash(ctx, f, cfg)
-	if err != nil {
-		t.Fatalf("interrupted run: %v", err)
+	// Ids are left in the trash, so the run must not report success.
+	if !errors.Is(err, ErrRestoreInterrupted) {
+		t.Fatalf("interrupted run: err = %v, want ErrRestoreInterrupted", err)
 	}
 	if !rep.Interrupted || strings.Join(f.restored, ",") != "a1,a2" {
 		t.Fatalf("report = %+v restored = %v", rep, f.restored)

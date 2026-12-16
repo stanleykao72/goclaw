@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -261,9 +262,19 @@ func runNLMUntrash(ctx context.Context, o *nlmCleanupOpts) error {
 		fmt.Printf("restricted to %d ids from %s\n", len(ucfg.OnlyIDs), o.OnlyIDsFile)
 	}
 	rep, err := nlmcleanup.Untrash(ctx, drive, ucfg)
-	fmt.Printf("candidates (trashed lines) %d | planned-only (restored only if trashed) %d, of which not in trash %d | listed but not in logs (NOT touched) %d | already restored %d | restored %d | failed %d | interrupted %v\n",
-		rep.Candidates, rep.PlannedOnly, rep.NotTrashed, rep.NotInLog, rep.AlreadyRestored, rep.Restored, rep.Failed, rep.Interrupted)
+	fmt.Println(untrashSummary(rep, o.Apply))
 	return err
+}
+
+// untrashSummary renders the restore counts. Only an apply run reads Drive, so
+// a dry run cannot say how many planned-only ids are outside the trash.
+func untrashSummary(rep nlmcleanup.UntrashReport, applied bool) string {
+	notTrashed := "not checked"
+	if applied {
+		notTrashed = strconv.Itoa(rep.NotTrashed)
+	}
+	return fmt.Sprintf("candidates (trashed lines) %d | planned-only (restored only if trashed) %d, of which not in trash: %s | listed but not in logs (NOT touched) %d | already restored %d | restored %d | failed %d | interrupted %v",
+		rep.Candidates, rep.PlannedOnly, notTrashed, rep.NotInLog, rep.AlreadyRestored, rep.Restored, rep.Failed, rep.Interrupted)
 }
 
 // runNLMVerifyLog checks the batch logs against nlm_notebooks. No Drive access:

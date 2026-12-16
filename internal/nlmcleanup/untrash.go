@@ -33,6 +33,9 @@ var (
 	restoreLogName = regexp.MustCompile(`^restore-\d{5,}\.jsonl$`)
 )
 
+// ErrRestoreInterrupted means the run stopped before every id was handled.
+var ErrRestoreInterrupted = errors.New("restore interrupted before every id was handled")
+
 // validFileID is the whitelist for a Drive file id read from a log or an ids
 // file: letters, digits, '_' and '-' only (anything else is not an id this tool
 // ever wrote, and must never reach a URL path).
@@ -288,8 +291,11 @@ func Untrash(ctx context.Context, d Restorer, cfg UntrashConfig) (rep UntrashRep
 		}
 	}()
 
+	interrupted := func() (UntrashReport, error) {
+		rep.Interrupted = true
+		return rep, ErrRestoreInterrupted
+	}
 	streak := 0
-	unresolved := 0 // planned-only ids whose state could not be settled
 	certain := len(ids)
 	for i, id := range append(ids, plannedOnly...) {
 		plannedOnlyID := i >= certain
@@ -298,12 +304,10 @@ func Untrash(ctx context.Context, d Restorer, cfg UntrashConfig) (rep UntrashRep
 			continue
 		}
 		if ctx.Err() != nil {
-			rep.Interrupted = true
-			return rep, nil
+			return interrupted()
 		}
 		if werr := wait(ctx); werr != nil {
-			rep.Interrupted = true
-			return rep, nil
+			return interrupted()
 		}
 		var uerr error
 		if plannedOnlyID {
@@ -316,8 +320,7 @@ func Untrash(ctx context.Context, d Restorer, cfg UntrashConfig) (rep UntrashRep
 			}
 			uerr = merr
 			if uerr == nil && wait(ctx) != nil {
-				rep.Interrupted = true
-				return rep, nil
+				return interrupted()
 			}
 		}
 		if uerr == nil {
@@ -328,13 +331,9 @@ func Untrash(ctx context.Context, d Restorer, cfg UntrashConfig) (rep UntrashRep
 		}
 		if uerr != nil {
 			if ctx.Err() != nil {
-				rep.Interrupted = true
-				return rep, nil
+				return interrupted()
 			}
 			rep.Failed++
-			if plannedOnlyID {
-				unresolved++
-			}
 			if errors.Is(uerr, ErrQuotaExhausted) {
 				return rep, fmt.Errorf("untrash %s: %w", id, uerr)
 			}
@@ -350,8 +349,8 @@ func Untrash(ctx context.Context, d Restorer, cfg UntrashConfig) (rep UntrashRep
 			return rep, lerr
 		}
 	}
-	if unresolved > 0 {
-		return rep, fmt.Errorf("%d planned-only ids could not be resolved: check them in the Drive trash by hand", unresolved)
+	if rep.Failed > 0 {
+		return rep, fmt.Errorf("%d ids could not be restored: run again, or restore them from the Drive trash by hand", rep.Failed)
 	}
 	return rep, nil
 }

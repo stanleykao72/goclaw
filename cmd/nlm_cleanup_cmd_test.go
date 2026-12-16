@@ -4,7 +4,21 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nextlevelbuilder/goclaw/internal/nlmcleanup"
 )
+
+// A dry run never asks Drive, so it must not report a "not in trash" count.
+func TestUntrashSummary_DryRunSaysNotChecked(t *testing.T) {
+	rep := nlmcleanup.UntrashReport{PlannedOnly: 1}
+	if got := untrashSummary(rep, false); !strings.Contains(got, "not in trash: not checked") {
+		t.Fatalf("dry run summary = %q", got)
+	}
+	rep.NotTrashed = 1
+	if got := untrashSummary(rep, true); !strings.Contains(got, "not in trash: 1 ") {
+		t.Fatalf("apply summary = %q", got)
+	}
+}
 
 func TestNLMCleanupOpts_Validate(t *testing.T) {
 	ok := func() *nlmCleanupOpts {
