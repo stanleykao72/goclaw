@@ -220,8 +220,9 @@ func TestUntrash_DryRunTouchesNothing(t *testing.T) {
 	}
 }
 
-// Only ids that have a trashed line in the batch logs are ever acted on.
-func TestUntrash_OnlyLoggedTrashedIDsAreRestored(t *testing.T) {
+// Trashed ids are restored; a planned-only id that Drive does not report as
+// trashed is left alone.
+func TestUntrash_OnlyTrashedIDsAreRestored(t *testing.T) {
 	dir := t.TempDir()
 	writeLog(t, dir, "batch-00000.jsonl", logL("a1", "planned"), logL("a1", "trashed"), logL("p1", "planned"))
 	writeLog(t, dir, "batch-00001.jsonl", logL("b1", "planned"), logL("b1", "trashed"))
@@ -232,7 +233,7 @@ func TestUntrash_OnlyLoggedTrashedIDsAreRestored(t *testing.T) {
 	}
 	sort.Strings(f.restored)
 	if strings.Join(f.restored, ",") != "a1,b1" {
-		t.Fatalf("restored = %v, want exactly a1,b1 (p1 is planned-only, must not be touched)", f.restored)
+		t.Fatalf("restored = %v, want exactly a1,b1 (p1 is not in the trash)", f.restored)
 	}
 	if rep.Restored != 2 || rep.PlannedOnly != 1 {
 		t.Fatalf("report = %+v", rep)
