@@ -293,21 +293,33 @@ func (s *curationSweeper) resolveChannelAgent(ctx context.Context) *store.AgentD
 // bare LINE WORKS type (rows recorded before history was named per instance) and
 // the LINE WORKS instances of the curating agent. Other agents' instances are
 // left alone: two bots in one group share a history key, so sweeping them would
-// write one bot's conversation into the memory another reads.
+// write one bot's conversation into the memory another reads. An instance can
+// be named like the bare type; its rows are its own, so that name is covered
+// only if the instance is one of the curator's. Without the instance list the
+// owner of a name cannot be told, and nothing is covered.
 func (s *curationSweeper) curatedChannelNames(ctx context.Context, curator *store.AgentData) map[string]bool {
 	names := map[string]bool{curationChannelName: true}
-	if curator == nil || s.channels == nil {
+	if s.channels == nil {
 		return names
 	}
 	instances, err := s.channels.ListEnabled(ctx)
 	if err != nil {
-		slog.Warn("group curation: list channel instances failed", "error", err)
-		return names
+		slog.Warn("group curation: list channel instances failed, not curating", "error", err)
+		return nil
 	}
+	typeNameTaken := false
 	for _, inst := range instances {
-		if inst.ChannelType == curationChannelName && inst.AgentID == curator.ID {
+		switch {
+		case curator != nil && inst.ChannelType == curationChannelName && inst.AgentID == curator.ID:
 			names[inst.Name] = true
+		case inst.Name == curationChannelName:
+			typeNameTaken = true
 		}
+	}
+	if typeNameTaken {
+		slog.Warn("group curation: an instance the curator does not run is named like the channel type, leaving its rows",
+			"name", curationChannelName)
+		delete(names, curationChannelName)
 	}
 	return names
 }
@@ -577,7 +589,7 @@ type curationRun struct {
 	channelNames                  []string
 	historyKey, scope, sessionKey string
 	agentKey                      string
-	tenantID                     uuid.UUID
+	tenantID                      uuid.UUID
 	providerOverride              providers.Provider
 	messageLimit                  int // bytes the curator's loop takes untruncated
 }
