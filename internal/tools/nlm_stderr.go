@@ -2,6 +2,7 @@ package tools
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -53,6 +54,24 @@ func sanitizeNLMStderr(b []byte) string {
 	return s
 }
 
+// nlmFailure builds the error for a failed nlm run from both output streams:
+// nlm prints its own errors on stdout, other failures land on stderr. Each
+// stream is sanitized before it is carried, and the login is judged on the
+// whole text of both, since truncation may drop the line.
+func nlmFailure(err error, stderr, stdout []byte) error {
+	wrapped := err
+	if s := sanitizeNLMStderr(stderr); s != "" {
+		wrapped = fmt.Errorf("%w: %s", wrapped, s)
+	}
+	if s := sanitizeNLMStderr(stdout); s != "" {
+		wrapped = fmt.Errorf("%w: stdout: %s", wrapped, s)
+	}
+	if textSaysNLMAuth(string(stderr)) || textSaysNLMAuth(string(stdout)) {
+		return &nlmAuthRejected{wrapped}
+	}
+	return wrapped
+}
+
 // logNLMAuthRejected emits an explicit ERROR when a provisioning step failed
 // because nlm's login was rejected, so a dead login is not buried in WARN
 // lines. No-op for any other failure. err is already stderr-sanitized.
@@ -85,9 +104,10 @@ var nlmAuthMarkers = []string{
 	"unauthorized",
 }
 
-// textSaysNLMAuth reports whether text reads like a rejected nlm login.
+// textSaysNLMAuth reports whether text reads like a rejected nlm login. Line
+// breaks are folded first: nlm wraps long lines, which can split a marker.
 func textSaysNLMAuth(text string) bool {
-	msg := strings.ToLower(text)
+	msg := strings.Join(strings.Fields(strings.ToLower(text)), " ")
 	for _, m := range nlmAuthMarkers {
 		if strings.Contains(msg, m) {
 			return true

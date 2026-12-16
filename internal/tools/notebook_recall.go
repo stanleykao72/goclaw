@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -74,16 +73,9 @@ func defaultNLMRunner(ctx context.Context, binary string, args []string) ([]byte
 	cmd := exec.CommandContext(ctx, binary, args...)
 	out, err := cmd.Output()
 	if err != nil {
-		// cmd.Output captures stderr into ExitError.Stderr. Carry a sanitized
-		// excerpt so the log says WHY nlm failed, not just "exit status 1".
 		var ee *exec.ExitError
-		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-			wrapped := fmt.Errorf("%w: %s", err, sanitizeNLMStderr(ee.Stderr))
-			// Judge the login on the whole stderr: truncation may drop the line.
-			if textSaysNLMAuth(string(ee.Stderr)) {
-				return out, &nlmAuthRejected{wrapped}
-			}
-			return out, wrapped
+		if errors.As(err, &ee) {
+			return out, nlmFailure(err, ee.Stderr, out)
 		}
 	}
 	return out, err
@@ -438,11 +430,7 @@ func parseNLMAnswer(out []byte) (string, bool) {
 func stderrSnippet(err error) string {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
-		s := string(exitErr.Stderr)
-		if len(s) > 500 {
-			s = s[:500]
-		}
-		return s
+		return sanitizeNLMStderr(exitErr.Stderr)
 	}
 	return ""
 }

@@ -85,7 +85,7 @@ func (r *execNLMNotebookRunner) CreateNotebook(ctx context.Context, title string
 	// would be passed as the notebook id to source add / delete and fail).
 	id := extractNotebookID(string(out))
 	if id == "" {
-		return "", fmt.Errorf("nlm notebook create: no notebook id in output: %q", strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("nlm notebook create: no notebook id in output: %q", sanitizeNLMStderr(out))
 	}
 	return id, nil
 }

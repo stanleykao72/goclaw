@@ -154,6 +154,80 @@ func TestDefaultNLMRunner_FakeCookieNeverInError(t *testing.T) {
 	}
 }
 
+// nlm prints its errors with a Rich console on STDOUT, wrapped at 80 columns
+// when not on a terminal. These are the shapes its source produces.
+func TestDefaultNLMRunner_AuthReportedOnStdout(t *testing.T) {
+	for name, out := range map[string]string{
+		"missing profile": "Error: Profile 'default' not found. Run 'nlm login' first.",
+		"load failure":    "Authentication error: bad profile\nPlease run: nlm login",
+		"api error":       "Error: Authentication expired. Run 'nlm login' in your terminal to \nre-authenticate.",
+		"auth handler":    "\n✗ Authentication Error\n  cookies rejected\n\n→ Run nlm login to re-authenticate",
+		"json":            `{"status": "error", "error": "RPC Error 16: Authentication expired"}`,
+		"wrapped hint":    "Hint: Your session may have \nexpired.",
+	} {
+		_, err := defaultNLMRunner(context.Background(), "sh",
+			[]string{"-c", `printf '%s\n' "$0"; exit 1`, out})
+		if err == nil {
+			t.Fatalf("%s: expected error", name)
+		}
+		if !isNLMAuthError(fmt.Errorf("nlm notebook create: %w", err)) {
+			t.Errorf("%s: auth rejection on stdout not detected: %s", name, err)
+		}
+	}
+}
+
+func TestDefaultNLMRunner_BothStreamsRedactedInError(t *testing.T) {
+	_, err := defaultNLMRunner(context.Background(), "sh", []string{"-c",
+		"echo 'out: rejected for alice@example.org token=FAKEOUTTOKEN123456'; " +
+			"echo 'err: rejected for bob@example.org token=FAKEERRTOKEN123456' >&2; exit 1"})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"exit status 1", "out: rejected", "err: rejected"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("missing %q: %s", want, msg)
+		}
+	}
+	for _, leak := range []string{"alice@example.org", "bob@example.org", "FAKEOUTTOKEN", "FAKEERRTOKEN"} {
+		if strings.Contains(msg, leak) {
+			t.Fatalf("%q leaked: %s", leak, msg)
+		}
+	}
+}
+
+// The recall warning logs stderr on its own field; that must be redacted too.
+func TestStderrSnippet_IsRedacted(t *testing.T) {
+	_, err := defaultNLMRunner(context.Background(), "sh", []string{"-c",
+		"echo 'rejected for dave@example.org token=FAKESNIPTOKEN123456' >&2; exit 1"})
+	got := stderrSnippet(err)
+	if !strings.Contains(got, "rejected") {
+		t.Fatalf("snippet lost the reason: %q", got)
+	}
+	for _, leak := range []string{"dave@example.org", "FAKESNIPTOKEN"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("%q leaked: %s", leak, got)
+		}
+	}
+}
+
+// A successful exit with no id quotes the output; it must be redacted too.
+func TestCreateNotebook_NoIDErrorIsRedacted(t *testing.T) {
+	r := NewExecNLMNotebookRunner("nlm")
+	r.run = func(context.Context, string, []string) ([]byte, error) {
+		return []byte("unexpected output for carol@example.org token=FAKENOIDTOKEN123456"), nil
+	}
+	_, err := r.CreateNotebook(context.Background(), "t")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	for _, leak := range []string{"carol@example.org", "FAKENOIDTOKEN"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("%q leaked: %s", leak, err)
+		}
+	}
+}
+
 func TestIsNLMAuthError(t *testing.T) {
 	yes := []string{
 		"exit status 1: Authentication expired. Run 'nlm login'",
