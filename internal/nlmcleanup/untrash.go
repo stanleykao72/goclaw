@@ -17,8 +17,10 @@ import (
 
 // SAFETY MODEL (restore)
 //   - The only Drive mutation is PATCH {"trashed":false}.
-//   - Only ids that carry a "trashed" line in this tool's own batch-NNNNN.jsonl
-//     logs are ever acted on. Any other file name, unknown JSON field, unknown
+//   - Only ids named in this tool's own batch-NNNNN.jsonl logs are ever acted
+//     on. An id with a "trashed" line is restored; one with only a "planned"
+//     line is restored only if Drive reports it as trashed (metadata read
+//     first). Any other file name, unknown JSON field, unknown
 //     state, missing timestamp or odd id makes the whole run fail before any
 //     Drive call.
 //   - Dry-run by default; Apply is explicit. Every call goes through the same
@@ -61,8 +63,10 @@ func ReadIDsFile(path string) ([]string, error) {
 	return ids, nil
 }
 
-// Restorer is the narrow Drive surface for restoring: move out of the trash only.
+// Restorer is the narrow Drive surface for restoring: read one file's metadata
+// and move it out of the trash.
 type Restorer interface {
+	GetMeta(ctx context.Context, fileID string) (File, error)
 	Untrash(ctx context.Context, fileID string) error
 }
 
@@ -87,8 +91,9 @@ type UntrashConfig struct {
 // UntrashReport is the outcome of a restore run.
 type UntrashReport struct {
 	Candidates      int // ids with a trashed line in the batch logs
-	PlannedOnly     int // ids with only a planned line: NOT touched, check Drive by hand
-	NotInLog        int // ids from the --only-ids-file list that have no trashed line: NOT touched
+	PlannedOnly     int // ids with only a planned line: restored only if Drive says they are trashed
+	NotTrashed      int // planned-only ids found outside the trash: nothing to do
+	NotInLog        int // ids from the --only-ids-file list that no batch log names: NOT touched
 	AlreadyRestored int // skipped: a restore log already records them as restored
 	Restored        int
 	Failed          int
@@ -224,24 +229,26 @@ func Untrash(ctx context.Context, d Restorer, cfg UntrashConfig) (rep UntrashRep
 	if err != nil {
 		return rep, fmt.Errorf("nlmcleanup: %w", err)
 	}
-	rep.PlannedOnly = len(plannedOnly)
 	if cfg.OnlyIDs != nil {
-		inLog := make(map[string]struct{}, len(ids))
-		var picked []string
-		for _, id := range ids {
-			inLog[id] = struct{}{}
-			if _, ok := cfg.OnlyIDs[id]; ok {
-				picked = append(picked, id)
+		inLog := make(map[string]struct{}, len(ids)+len(plannedOnly))
+		pick := func(all []string) (picked []string) {
+			for _, id := range all {
+				inLog[id] = struct{}{}
+				if _, ok := cfg.OnlyIDs[id]; ok {
+					picked = append(picked, id)
+				}
 			}
+			return picked
 		}
+		ids, plannedOnly = pick(ids), pick(plannedOnly)
 		for id := range cfg.OnlyIDs {
 			if _, ok := inLog[id]; !ok {
 				rep.NotInLog++
 			}
 		}
-		ids = picked
 	}
 	rep.Candidates = len(ids)
+	rep.PlannedOnly = len(plannedOnly)
 	if !cfg.Apply {
 		return rep, nil
 	}
@@ -282,7 +289,10 @@ func Untrash(ctx context.Context, d Restorer, cfg UntrashConfig) (rep UntrashRep
 	}()
 
 	streak := 0
-	for _, id := range ids {
+	unresolved := 0 // planned-only ids whose state could not be settled
+	certain := len(ids)
+	for i, id := range append(ids, plannedOnly...) {
+		plannedOnlyID := i >= certain
 		if _, ok := done[id]; ok {
 			rep.AlreadyRestored++
 			continue
@@ -295,15 +305,36 @@ func Untrash(ctx context.Context, d Restorer, cfg UntrashConfig) (rep UntrashRep
 			rep.Interrupted = true
 			return rep, nil
 		}
-		if lerr := write(logLine{ID: id, State: "planned", At: nowStamp()}); lerr != nil {
-			return rep, lerr
+		var uerr error
+		if plannedOnlyID {
+			// The log cannot say whether the trash call was made; Drive can.
+			meta, merr := d.GetMeta(ctx, id)
+			if merr == nil && !meta.Trashed {
+				streak = 0
+				rep.NotTrashed++
+				continue
+			}
+			uerr = merr
+			if uerr == nil && wait(ctx) != nil {
+				rep.Interrupted = true
+				return rep, nil
+			}
 		}
-		if uerr := d.Untrash(ctx, id); uerr != nil {
+		if uerr == nil {
+			if lerr := write(logLine{ID: id, State: "planned", At: nowStamp()}); lerr != nil {
+				return rep, lerr
+			}
+			uerr = d.Untrash(ctx, id)
+		}
+		if uerr != nil {
 			if ctx.Err() != nil {
 				rep.Interrupted = true
 				return rep, nil
 			}
 			rep.Failed++
+			if plannedOnlyID {
+				unresolved++
+			}
 			if errors.Is(uerr, ErrQuotaExhausted) {
 				return rep, fmt.Errorf("untrash %s: %w", id, uerr)
 			}
@@ -318,6 +349,9 @@ func Untrash(ctx context.Context, d Restorer, cfg UntrashConfig) (rep UntrashRep
 		if lerr := write(logLine{ID: id, State: "restored", At: nowStamp()}); lerr != nil {
 			return rep, lerr
 		}
+	}
+	if unresolved > 0 {
+		return rep, fmt.Errorf("%d planned-only ids could not be resolved: check them in the Drive trash by hand", unresolved)
 	}
 	return rep, nil
 }

@@ -42,7 +42,7 @@ type nlmCleanupOpts struct {
 	// UntrashFromLog is the batch-log directory to restore from (restore mode).
 	UntrashFromLog string
 	// OnlyIDsFile (restore mode only) limits --untrash-from-log to the ids in
-	// this file that also have a trashed line in the batch logs.
+	// this file that the batch logs also name.
 	OnlyIDsFile string
 	// VerifyLog is the batch-log directory to check against nlm_notebooks
 	// (verify mode: database only, never Drive).
@@ -191,7 +191,8 @@ func nlmCleanupCmd() *cobra.Command {
 			"moved to the Drive TRASH (recoverable ~30 days; never permanently deleted), in logged batches.\n" +
 			"Re-run after an interrupt: trashed docs drop out of the listing, so it resumes.\n" +
 			"--untrash-from-log <dir> restores what this tool trashed (ids with a trashed line in its own\n" +
-			"batch logs; dry-run unless --apply; writes restore-NNNNN.jsonl and resumes).\n" +
+			"batch logs, plus planned-only ids that Drive reports as trashed; dry-run unless --apply;\n" +
+			"writes restore-NNNNN.jsonl and resumes).\n" +
 			"--verify-log <dir> re-checks those logs against nlm_notebooks (database only, no Drive); run it\n" +
 			"again after the service is back, and treat a non-zero exit as a conflict to restore.\n\n" +
 			"BEFORE --apply:\n" +
@@ -229,7 +230,7 @@ func nlmCleanupCmd() *cobra.Command {
 	f.StringVar(&o.CreatedBefore, "created-before", "", "only docs created before this (RFC3339 or YYYY-MM-DD, UTC); required with --apply")
 	f.StringVar(&o.VerifyLog, "verify-log", "", "verify mode: compare the ids in the batch logs of this directory with the current nlm_notebooks (database only, never Drive); exits non-zero on any overlap")
 	f.BoolVar(&o.InspectPointers, "inspect-pointers", false, "read-only: look up each nlm_notebooks doc on Drive (GET only) and report status, folder and title shape; needs --tenant-slug to say whether it sits in the listed user folder")
-	f.StringVar(&o.OnlyIDsFile, "only-ids-file", "", "with --untrash-from-log: restore only the ids listed in this file (one per line) that also have a trashed line in the logs; --verify-log writes such a file (conflicts-*.txt) when it finds conflicts")
+	f.StringVar(&o.OnlyIDsFile, "only-ids-file", "", "with --untrash-from-log: restore only the ids listed in this file (one per line) that the batch logs also name; --verify-log writes such a file (conflicts-*.txt) when it finds conflicts")
 	f.StringVar(&o.UntrashFromLog, "untrash-from-log", "", "restore mode: batch-log directory; moves the ids this tool trashed back out of the Drive trash (dry-run unless --apply)")
 	f.BoolVar(&o.AllowNoPointerOverlap, "allow-no-pointer-overlap", false, "skip the strict pointer gate (apply normally requires: pointer docs found in the listing == user-kind pointers in nlm_notebooks, and both non-zero); a mismatch normally means the wrong DB or folder, or a missing pointer doc. Do not use it unless that is understood")
 	return cmd
@@ -260,11 +261,8 @@ func runNLMUntrash(ctx context.Context, o *nlmCleanupOpts) error {
 		fmt.Printf("restricted to %d ids from %s\n", len(ucfg.OnlyIDs), o.OnlyIDsFile)
 	}
 	rep, err := nlmcleanup.Untrash(ctx, drive, ucfg)
-	fmt.Printf("candidates (trashed lines) %d | planned-only (NOT touched) %d | listed but not in logs (NOT touched) %d | already restored %d | restored %d | failed %d | interrupted %v\n",
-		rep.Candidates, rep.PlannedOnly, rep.NotInLog, rep.AlreadyRestored, rep.Restored, rep.Failed, rep.Interrupted)
-	if rep.PlannedOnly > 0 {
-		fmt.Println("planned-only ids have no trashed line: check them in the Drive trash by hand; the tool does not touch them.")
-	}
+	fmt.Printf("candidates (trashed lines) %d | planned-only (restored only if trashed) %d, of which not in trash %d | listed but not in logs (NOT touched) %d | already restored %d | restored %d | failed %d | interrupted %v\n",
+		rep.Candidates, rep.PlannedOnly, rep.NotTrashed, rep.NotInLog, rep.AlreadyRestored, rep.Restored, rep.Failed, rep.Interrupted)
 	return err
 }
 

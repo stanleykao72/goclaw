@@ -110,6 +110,80 @@ type fakeRestorer struct {
 	restored []string
 	err      map[string]error
 	ops      []string
+	trashed  map[string]bool // what GetMeta reports
+	metaErr  map[string]error
+}
+
+func (f *fakeRestorer) GetMeta(ctx context.Context, id string) (File, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ops = append(f.ops, "getmeta:"+id)
+	if e := f.metaErr[id]; e != nil {
+		return File{}, e
+	}
+	return File{ID: id, Trashed: f.trashed[id]}, nil
+}
+
+// A planned-only id was sent to Drive or not; only Drive knows, so ask it.
+func TestUntrash_PlannedOnlyRestoredOnlyWhenTrashed(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "batch-00000.jsonl", logL("p1", "planned"), logL("p2", "planned"))
+	f := &fakeRestorer{trashed: map[string]bool{"p1": true}}
+	rep, err := Untrash(context.Background(), f, untrashCfg(t, dir, true))
+	if err != nil {
+		t.Fatalf("Untrash: %v", err)
+	}
+	if strings.Join(f.restored, ",") != "p1" {
+		t.Fatalf("restored = %v, want p1 only", f.restored)
+	}
+	if rep.PlannedOnly != 2 || rep.Restored != 1 || rep.NotTrashed != 1 || rep.Failed != 0 {
+		t.Fatalf("report = %+v", rep)
+	}
+}
+
+// The post-run conflicts file can name a planned-only id.
+func TestUntrash_PlannedOnlyListedInOnlyIDs(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "batch-00000.jsonl", logL("a1", "trashed"), logL("p1", "planned"))
+	f := &fakeRestorer{trashed: map[string]bool{"p1": true}}
+	cfg := untrashCfg(t, dir, true)
+	cfg.OnlyIDs = map[string]struct{}{"p1": {}}
+	rep, err := Untrash(context.Background(), f, cfg)
+	if err != nil {
+		t.Fatalf("Untrash: %v", err)
+	}
+	if strings.Join(f.restored, ",") != "p1" || rep.NotInLog != 0 {
+		t.Fatalf("restored = %v, report = %+v", f.restored, rep)
+	}
+}
+
+func TestUntrash_PlannedOnlyFailureIsAnError(t *testing.T) {
+	for name, f := range map[string]*fakeRestorer{
+		"metadata": {metaErr: map[string]error{"p1": errors.New("boom")}},
+		"restore":  {trashed: map[string]bool{"p1": true}, err: map[string]error{"p1": errors.New("boom")}},
+	} {
+		dir := t.TempDir()
+		writeLog(t, dir, "batch-00000.jsonl", logL("p1", "planned"))
+		rep, err := Untrash(context.Background(), f, untrashCfg(t, dir, true))
+		if err == nil {
+			t.Errorf("%s: unresolved planned-only id must be an error", name)
+		}
+		if rep.Failed != 1 || rep.Restored != 0 {
+			t.Errorf("%s: report = %+v", name, rep)
+		}
+	}
+}
+
+func TestUntrash_PlannedOnlyDryRunSendsNothing(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "batch-00000.jsonl", logL("p1", "planned"))
+	f := &fakeRestorer{}
+	if _, err := Untrash(context.Background(), f, untrashCfg(t, dir, false)); err != nil {
+		t.Fatalf("Untrash: %v", err)
+	}
+	if len(f.ops) != 0 {
+		t.Fatalf("ops = %v, want none", f.ops)
+	}
 }
 
 func (f *fakeRestorer) Untrash(ctx context.Context, id string) error {
@@ -301,15 +375,15 @@ func TestUntrash_OnlyIDsFilterRestoresIntersectionOnly(t *testing.T) {
 		t.Fatalf("Untrash: %v", err)
 	}
 	if strings.Join(f.restored, ",") != "a2" {
-		t.Fatalf("restored = %v, want only a2 (a1,a3 not listed; ghost/foreign not in the logs; p1 never trashed)", f.restored)
+		t.Fatalf("restored = %v, want only a2 (a1,a3 not listed; ghost/foreign not in the logs; p1 not in the trash)", f.restored)
 	}
 	for _, op := range f.ops {
-		if strings.Contains(op, "ghost") || strings.Contains(op, "foreign") || strings.Contains(op, "p1") {
-			t.Fatalf("touched an id that has no trashed line: %v", f.ops)
+		if strings.Contains(op, "ghost") || strings.Contains(op, "foreign") || op == "untrash:p1" {
+			t.Fatalf("touched an id it must not: %v", f.ops)
 		}
 	}
-	if rep.Candidates != 1 || rep.Restored != 1 || rep.NotInLog != 3 {
-		t.Fatalf("report = %+v, want 1 candidate, 1 restored, 3 listed ids not in the logs", rep)
+	if rep.Candidates != 1 || rep.Restored != 1 || rep.NotInLog != 2 || rep.NotTrashed != 1 {
+		t.Fatalf("report = %+v, want 1 candidate, 1 restored, 2 listed ids not in the logs, p1 not trashed", rep)
 	}
 }
 
