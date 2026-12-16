@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -67,18 +68,51 @@ func TestSanitizeNLMStderr_TruncatesByRune(t *testing.T) {
 	if !utf8.ValidString(got) {
 		t.Fatalf("truncation split a multibyte rune: %q", got)
 	}
-	if n := utf8.RuneCountInString(strings.TrimSuffix(got, "…(truncated)")); n > nlmStderrMaxLen {
+	if n := utf8.RuneCountInString(strings.ReplaceAll(got, nlmTruncatedMark, "")); n > nlmStderrMaxLen {
 		t.Fatalf("kept %d runes, want <= %d", n, nlmStderrMaxLen)
+	}
+}
+
+// The reason nlm failed is usually the last thing it prints (a traceback or
+// progress lines come first), so truncation keeps both ends.
+func TestSanitizeNLMStderr_KeepsHeadAndTail(t *testing.T) {
+	got := sanitizeNLMStderr([]byte("first line " + strings.Repeat("noise ", 200) + "Authentication expired. Run 'nlm login'"))
+	if !strings.HasPrefix(got, "first line") {
+		t.Fatalf("head lost: %q", got)
+	}
+	if !strings.HasSuffix(got, "Run 'nlm login'") {
+		t.Fatalf("tail lost: %q", got)
 	}
 }
 
 func TestSanitizeNLMStderr_Truncates(t *testing.T) {
 	got := sanitizeNLMStderr([]byte(strings.Repeat("a b ", 1000)))
-	if len(got) > nlmStderrMaxLen+len("…(truncated)") {
-		t.Fatalf("len = %d, want <= %d", len(got), nlmStderrMaxLen+len("…(truncated)"))
+	if len(got) > nlmStderrMaxLen+len(nlmTruncatedMark) {
+		t.Fatalf("len = %d, want <= %d", len(got), nlmStderrMaxLen+len(nlmTruncatedMark))
 	}
-	if !strings.HasSuffix(got, "(truncated)") {
-		t.Fatalf("missing truncation marker: %q", got[len(got)-20:])
+	if !strings.Contains(got, nlmTruncatedMark) {
+		t.Fatalf("missing truncation marker: %q", got)
+	}
+}
+
+// A login rejection in the part that truncation drops must still be detected.
+func TestDefaultNLMRunner_AuthDetectedBeforeTruncation(t *testing.T) {
+	_, err := defaultNLMRunner(context.Background(), "sh", []string{"-c",
+		"i=0; while [ $i -lt 100 ]; do echo noise >&2; i=$((i+1)); done; " +
+			"echo 'Error: Authentication expired' >&2; " +
+			"i=0; while [ $i -lt 100 ]; do echo noise >&2; i=$((i+1)); done; exit 1"})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), "Authentication expired") {
+		t.Fatalf("precondition: the line should have been truncated away: %s", err)
+	}
+	if !isNLMAuthError(fmt.Errorf("create notebook: %w", err)) {
+		t.Fatalf("auth rejection not detected: %s", err)
+	}
+	var ee interface{ ExitCode() int }
+	if !errors.As(err, &ee) {
+		t.Fatalf("wrapped error must still unwrap to *exec.ExitError")
 	}
 }
 
@@ -127,13 +161,23 @@ func TestIsNLMAuthError(t *testing.T) {
 		"exit status 1: not authenticated",
 		"exit status 1: HTTP 401 Unauthorized",
 		"exit status 1: please run nlm login again",
+		"exit status 1: request failed with status 401",
+		"exit status 1: HTTP status code: 401",
+		"exit status 1: ✗ Authentication Error",
+		"exit status 1: Your session may have expired.",
 	}
 	for _, s := range yes {
 		if !isNLMAuthError(errors.New(s)) {
 			t.Errorf("want auth error: %q", s)
 		}
 	}
-	no := []string{"exit status 1: notebook not found", "context deadline exceeded", "exit status 2: usage"}
+	no := []string{
+		"exit status 1: notebook not found", "context deadline exceeded", "exit status 2: usage",
+		"exit status 1: request took 401 ms",
+		"exit status 1: source doc-401-abc not found",
+		"exit status 1: the query deadline expired before the next request",
+		"exit status 1: query id not found, it may have been evicted as expired",
+	}
 	for _, s := range no {
 		if isNLMAuthError(errors.New(s)) {
 			t.Errorf("want NOT auth error: %q", s)

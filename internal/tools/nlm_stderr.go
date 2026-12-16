@@ -10,6 +10,9 @@ import (
 // nlmStderrMaxLen caps how much nlm stderr is carried into an error message.
 const nlmStderrMaxLen = 300
 
+// nlmTruncatedMark stands where the middle of an over-long stderr was dropped.
+const nlmTruncatedMark = "…(truncated)…"
+
 var (
 	// emailRe matches mailbox addresses (never logged in full).
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
@@ -31,8 +34,9 @@ var (
 
 // sanitizeNLMStderr makes nlm's stderr safe to put in an error / log line:
 // redacts emails and anything cookie/token-like, collapses whitespace, and
-// truncates to nlmStderrMaxLen. Redaction runs BEFORE truncation so a secret
-// cut in half is never emitted.
+// truncates to nlmStderrMaxLen, keeping both ends (the failure reason is
+// usually printed last). Redaction runs BEFORE truncation so a secret cut in
+// half is never emitted.
 func sanitizeNLMStderr(b []byte) string {
 	s := string(b)
 	s = bearerRe.ReplaceAllString(s, "[REDACTED]")
@@ -43,7 +47,8 @@ func sanitizeNLMStderr(b []byte) string {
 	s = strings.Join(strings.Fields(s), " ")
 	// Truncate by rune: a byte cut can split a multibyte character.
 	if r := []rune(s); len(r) > nlmStderrMaxLen {
-		s = string(r[:nlmStderrMaxLen]) + "…(truncated)"
+		head := nlmStderrMaxLen / 2
+		s = string(r[:head]) + nlmTruncatedMark + string(r[len(r)-(nlmStderrMaxLen-head):])
 	}
 	return s
 }
@@ -59,40 +64,59 @@ func logNLMAuthRejected(step, scopeKind, scopeID string, err error) {
 		"step", step, "scope_kind", scopeKind, "scope_id", scopeID, "error", err)
 }
 
-// http401Re matches a standalone "401" (not a fragment of an id).
-var http401Re = regexp.MustCompile(`\b401\b`)
+// http401Re matches 401 only when it is named as an HTTP status, so a duration
+// or an id fragment containing 401 does not count.
+var http401Re = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?|status(?:[ _-]?code)?)\s*[:=]?\s*401\b`)
 
 // nlmAuthMarkers are lower-cased substrings that indicate nlm rejected the
 // stored login (expired/invalid cookies, 401) rather than a transient failure.
 var nlmAuthMarkers = []string{
 	"authentication expired",
 	"authentication failed",
+	"authentication error",
 	"not authenticated",
 	"cookies have expired",
 	"cookie has expired",
 	"session expired",
+	"session may have expired",
 	"login required",
 	"nlm login",
 	"unauthorized",
-	"expired",
 }
 
-// isNLMAuthError reports whether err looks like an nlm authentication
-// rejection (judged from the sanitized stderr carried in the error message).
-func isNLMAuthError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var msg string
-	// Unwrap-friendly: the message already carries "…: <stderr>".
-	msg = strings.ToLower(err.Error())
-	for e := errors.Unwrap(err); e != nil; e = errors.Unwrap(e) {
-		msg += " " + strings.ToLower(e.Error())
-	}
+// textSaysNLMAuth reports whether text reads like a rejected nlm login.
+func textSaysNLMAuth(text string) bool {
+	msg := strings.ToLower(text)
 	for _, m := range nlmAuthMarkers {
 		if strings.Contains(msg, m) {
 			return true
 		}
 	}
 	return http401Re.MatchString(msg)
+}
+
+// nlmAuthRejected marks an nlm failure whose full stderr showed a rejected
+// login. The runner decides this before truncation; the message is unchanged.
+type nlmAuthRejected struct{ err error }
+
+func (e *nlmAuthRejected) Error() string { return e.err.Error() }
+func (e *nlmAuthRejected) Unwrap() error { return e.err }
+
+// isNLMAuthError reports whether err is an nlm authentication rejection: marked
+// by the runner, or readable from the error message.
+func isNLMAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var marked *nlmAuthRejected
+	if errors.As(err, &marked) {
+		return true
+	}
+	var msg string
+	// Unwrap-friendly: the message already carries "…: <stderr>".
+	msg = err.Error()
+	for e := errors.Unwrap(err); e != nil; e = errors.Unwrap(e) {
+		msg += " " + e.Error()
+	}
+	return textSaysNLMAuth(msg)
 }

@@ -78,7 +78,12 @@ func defaultNLMRunner(ctx context.Context, binary string, args []string) ([]byte
 		// excerpt so the log says WHY nlm failed, not just "exit status 1".
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-			return out, fmt.Errorf("%w: %s", err, sanitizeNLMStderr(ee.Stderr))
+			wrapped := fmt.Errorf("%w: %s", err, sanitizeNLMStderr(ee.Stderr))
+			// Judge the login on the whole stderr: truncation may drop the line.
+			if textSaysNLMAuth(string(ee.Stderr)) {
+				return out, &nlmAuthRejected{wrapped}
+			}
+			return out, wrapped
 		}
 	}
 	return out, err
