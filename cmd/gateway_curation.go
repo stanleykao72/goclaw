@@ -716,6 +716,8 @@ func (s *curationSweeper) curateBatch(ctx context.Context, run curationRun, batc
 // never carries reply or message text.
 func (s *curationSweeper) keepPendingReason(vaultDir, scope, stampBefore string, result *agent.RunResult) string {
 	switch {
+	case vaultDir == "": // reloaded away since the pre-run check
+		return "no memory vault configured"
 	case result == nil:
 		return "no run result"
 	case result.LoopKilled || result.StopReason != "":

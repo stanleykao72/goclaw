@@ -1,0 +1,60 @@
+package cmd
+
+import (
+	"context"
+	"testing"
+
+	"github.com/nextlevelbuilder/goclaw/internal/agent"
+	"github.com/nextlevelbuilder/goclaw/internal/scheduler"
+	"github.com/nextlevelbuilder/goclaw/internal/tools"
+)
+
+// notALoop is an agent curation cannot inspect.
+type notALoop struct{ agent.Agent }
+
+func (notALoop) ID() string { return "other" }
+
+// The gateway wires curation to the router the scheduler runs turns with.
+func TestRouterCurationLoops(t *testing.T) {
+	router := agent.NewRouter()
+	router.SetResolver(func(_ context.Context, key string) (agent.Agent, error) {
+		if key == "other" {
+			return notALoop{}, nil
+		}
+		return agent.NewLoop(agent.LoopConfig{
+			ID: key, Provider: namedProvider{}, Tools: tools.NewRegistry(),
+			MemoryBackend: "vault", MemoryVaultDir: "set", MaxMessageChars: 1234,
+		}), nil
+	})
+	loops := routerCurationLoops(router)
+
+	loop, err := loops(context.Background(), "hub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loop.WritesVaultMemory() || loop.MessageByteLimit() != 1234 || loop.OffersTool(&agent.RunRequest{}, "write_file") {
+		t.Error("the loop does not answer from its own configuration")
+	}
+	if _, err := loops(context.Background(), "other"); err == nil {
+		t.Error("an agent that is not a loop must be an error")
+	}
+}
+
+// The vault setting can be reloaded between batches: without a vault there is
+// nothing to verify against, so later batches keep their messages.
+func TestCurateGroup_VaultRemovedBetweenBatchesKeepsPending(t *testing.T) {
+	cfg, pending, sched := batchFixture(t, numberedMsgs(12, 0), 5, 5)
+	cfg.Channels.GroupCuration.KeepRecent = 1
+	sched.outcome = scheduler.RunOutcome{Result: &agent.RunResult{Content: curationNoUpdateReply}}
+	sched.onSchedule = func() {
+		if len(sched.captured) == 1 {
+			cfg.Agents.Defaults.Memory = nil
+		}
+	}
+
+	newTestSweeper(cfg, pending, sched).curateGroup(context.Background(), "lineworks", "g1")
+
+	if len(pending.deleted) != 1 || len(remaining(pending)) != 7 {
+		t.Fatalf("expected only the first batch trimmed, got %d delete calls, %d pending", len(pending.deleted), len(remaining(pending)))
+	}
+}
