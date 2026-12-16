@@ -80,6 +80,7 @@ func TestCurationStop_CompletedRun_TrimmedAfterResult(t *testing.T) {
 		byKey:  map[string][]store.PendingMessage{keyOf("lineworks", "g1"): mkMsgs("g1", 10)},
 	}
 	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	curatorWrites(t, cfg, sched, "g1")
 	s := newTestSweeper(cfg, pending, sched)
 
 	// The run finishes BEFORE the stop signal (a stop that arrives mid-result is

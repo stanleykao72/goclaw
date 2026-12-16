@@ -11,6 +11,7 @@ import (
 	"github.com/nextlevelbuilder/goclaw/internal/config"
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
+	"github.com/nextlevelbuilder/goclaw/internal/tools"
 )
 
 // Default memory flush prompts matching TS memory-flush.ts.
@@ -113,7 +114,7 @@ func (l *Loop) shouldRunMemoryFlush(ctx context.Context, sessionKey string, tota
 
 // runMemoryFlush executes a memory flush turn: sends flush prompt to LLM with tools
 // so it can write memory files. Matching TS agent-runner-memory.ts.
-func (l *Loop) runMemoryFlush(ctx context.Context, sessionKey string, settings *MemoryFlushSettings) {
+func (l *Loop) runMemoryFlush(ctx context.Context, sessionKey string, toolAllow []string, settings *MemoryFlushSettings) {
 	slog.Info("memory flush: starting", "session", sessionKey)
 
 	flushCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -175,16 +176,24 @@ func (l *Loop) runMemoryFlush(ctx context.Context, sessionKey string, settings *
 		Content: flushPrompt,
 	})
 
-	// Build tool list — only file tools needed for memory flush
-	var toolDefs []providers.ToolDefinition
-	if l.toolPolicy != nil {
-		toolDefs = l.toolPolicy.FilterTools(l.tools, l.id, l.provider.Name(), nil, nil, false, false)
-	} else {
-		toolDefs = l.tools.ProviderDefs()
-	}
-
 	// Run LLM iteration loop (max 5 iterations for flush)
 	maxFlushIter := 5
+
+	// Same gate as the main loop: global and agent policy, the request's allow
+	// list, tenant exclusions and the other per-agent filters decide what is
+	// offered. As in ThinkStage, the execution allow list is rebuilt from the
+	// offered definitions, so a tool hidden from the model cannot run either.
+	offered, _, _ := l.buildFilteredTools(&RunRequest{SessionKey: sessionKey, ToolAllow: toolAllow}, false, 0, maxFlushIter, nil, nil)
+	toolDefs := make([]providers.ToolDefinition, 0, len(offered))
+	allowedTools := make(map[string]bool, len(offered))
+	for _, td := range offered {
+		// Provider-native entries (image_generation) have no place here.
+		if td.Function != nil && td.Type != imageGenToolDef.Type {
+			toolDefs = append(toolDefs, td)
+			allowedTools[td.Function.Name] = true
+		}
+	}
+
 	for range maxFlushIter {
 		chatReq := providers.ChatRequest{
 			Messages: messages,
@@ -226,7 +235,13 @@ func (l *Loop) runMemoryFlush(ctx context.Context, sessionKey string, settings *
 			argsJSON, _ := json.Marshal(tc.Arguments)
 			slog.Info("memory flush: tool call", "tool", tc.Name, "args_len", len(argsJSON))
 
-			result := l.tools.ExecuteWithContext(flushCtx, tc.Name, tc.Arguments, "", "", "", sessionKey, nil)
+			var result *tools.Result
+			if name := l.resolveToolCallName(tc.Name); !allowedTools[name] {
+				slog.Warn("security.memory_flush_tool_denied", "tool", name, "session", sessionKey)
+				result = tools.ErrorResult("tool not allowed by policy: " + name)
+			} else {
+				result = l.tools.ExecuteWithContext(flushCtx, name, tc.Arguments, "", "", "", sessionKey, nil)
+			}
 
 			messages = append(messages, providers.Message{
 				Role:       "tool",

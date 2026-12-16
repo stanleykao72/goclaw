@@ -128,7 +128,8 @@ func (f *fakePendingStore) ResolveGroupTitles(ctx context.Context, groups []stor
 type fakeScheduler struct {
 	captured   []agent.RunRequest
 	outcome    scheduler.RunOutcome
-	onSchedule func() // optional: runs inside Schedule before the outcome is returned (simulate mid-run state changes)
+	outcomes   []scheduler.RunOutcome // optional: per-call outcomes, then outcome
+	onSchedule func()                 // optional: runs inside Schedule before the outcome is returned (simulate mid-run state changes)
 }
 
 func (f *fakeScheduler) Schedule(ctx context.Context, lane string, req agent.RunRequest) <-chan scheduler.RunOutcome {
@@ -137,7 +138,11 @@ func (f *fakeScheduler) Schedule(ctx context.Context, lane string, req agent.Run
 		f.onSchedule()
 	}
 	ch := make(chan scheduler.RunOutcome, 1)
-	ch <- f.outcome
+	if n := len(f.captured); n <= len(f.outcomes) {
+		ch <- f.outcomes[n-1]
+	} else {
+		ch <- f.outcome
+	}
 	close(ch)
 	return ch
 }
@@ -161,6 +166,18 @@ func (f *fakeAgentResolver) GetByID(ctx context.Context, id uuid.UUID) (*store.A
 		}
 	}
 	return f.agent, f.err
+}
+
+func (f *fakeAgentResolver) GetByKey(ctx context.Context, key string) (*store.AgentData, error) {
+	for _, a := range f.byID {
+		if a.AgentKey == key {
+			return a, nil
+		}
+	}
+	if f.agent != nil && f.agent.AgentKey == key {
+		return f.agent, nil
+	}
+	return nil, fmt.Errorf("agent not found: %s", key)
 }
 
 // fakeChannelResolver returns a fixed channel-instance list for channel→agent mapping.
@@ -187,6 +204,13 @@ func (f *fakeSessionResetter) Save(ctx context.Context, key string) error {
 
 // --- helpers ---
 
+// curateGroup runs one group the way sweep does, choosing the curator itself.
+func (s *curationSweeper) curateGroup(ctx context.Context, channelName, historyKey string) {
+	if curator, ok := s.resolveCurator(ctx); ok {
+		s.curate(ctx, curator, historyKey, []string{channelName})
+	}
+}
+
 func newTestCfg() *config.Config {
 	enabled := true
 	cfg := &config.Config{}
@@ -196,16 +220,21 @@ func newTestCfg() *config.Config {
 		KeepRecent: 3,
 		Model:      "cheap-model",
 	}
+	// Configured but absent: reads find nothing. curatorWrites replaces it.
+	cfg.Agents.Defaults.Memory = &config.MemoryConfig{VaultDir: "/nonexistent/curation-vault"}
 	return cfg
 }
 
 func newTestSweeper(cfg *config.Config, pending store.PendingMessageStore, sched curationScheduler) *curationSweeper {
-	return newCurationSweeper(cfg, pending, sched,
+	s := newCurationSweeper(cfg, pending, sched,
 		&fakeAgentResolver{agent: &store.AgentData{AgentKey: "default", TenantID: store.MasterTenantID}},
 		&fakeChannelResolver{}, // empty → resolveChannelAgent nil → default agent (existing behavior)
 		&fakeSessionResetter{},
 		nil, // provReg unused unless Provider set
+		nil,
 	)
+	s.loops = testLoops(cfg, func() curationAgentResolver { return s.agents }, nil)
+	return s
 }
 
 func mkMsgs(historyKey string, n int) []store.PendingMessage {
@@ -286,6 +315,64 @@ func TestSweep_OnlyLineworksChannel(t *testing.T) {
 	}
 	if sched.captured[0].ChannelType != "lineworks" {
 		t.Fatalf("expected lineworks channel, got %q", sched.captured[0].ChannelType)
+	}
+}
+
+// History is named per channel instance, so the sweep must cover the instances
+// of the curating agent, and only those: a group shared with another agent's bot
+// has the same history key and would merge into the same memory file.
+func TestSweep_CoversOnlyCuratorAgentInstances(t *testing.T) {
+	hub := &store.AgentData{BaseModel: store.BaseModel{ID: uuid.New()}, AgentKey: "hub", TenantID: store.MasterTenantID}
+	finance := &store.AgentData{BaseModel: store.BaseModel{ID: uuid.New()}, AgentKey: "finance", TenantID: store.MasterTenantID}
+	instances := []store.ChannelInstanceData{ // ordered by name, as the store returns them
+		{Name: "line-hub", ChannelType: "line", AgentID: hub.ID},
+		{Name: "lineworks-a-hub", ChannelType: "lineworks", AgentID: hub.ID},
+		{Name: "lineworks-b-finance", ChannelType: "lineworks", AgentID: finance.ID},
+	}
+	cfg := newTestCfg() // KeepRecent = 3
+	pending := &fakePendingStore{byKey: map[string][]store.PendingMessage{}}
+	for _, channel := range []string{"lineworks", "lineworks-a-hub", "lineworks-b-finance", "line-hub"} {
+		pending.groups = append(pending.groups, store.PendingMessageGroup{ChannelName: channel, HistoryKey: "g1", MessageCount: 10})
+		pending.byKey[keyOf(channel, "g1")] = mkMsgs("g1", 10)
+	}
+	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	curatorWrites(t, cfg, sched, "g1")
+	// Each run must rewrite the file; keep the stamps of successive writes apart.
+	write := sched.onSchedule
+	runs := 0
+	sched.onSchedule = func() {
+		write()
+		runs++
+		path := filepath.Join(cfg.Agents.Defaults.Memory.VaultDir, "lineworks", "group-g1", "LONGTERM.md")
+		at := time.Now().Add(time.Duration(runs) * time.Minute)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agents := &fakeAgentResolver{agent: hub, byID: map[uuid.UUID]*store.AgentData{hub.ID: hub, finance.ID: finance}}
+	s := newCurationSweeper(cfg, pending, sched, agents,
+		&fakeChannelResolver{instances: instances}, &fakeSessionResetter{}, nil,
+		testLoops(cfg, fixedAgents(agents), nil))
+
+	s.sweep(context.Background())
+
+	if len(sched.captured) != 1 {
+		t.Fatalf("expected the legacy and hub instance rows curated as one group, got %d runs", len(sched.captured))
+	}
+	for _, req := range sched.captured {
+		if req.ChannelType != "lineworks" || !strings.Contains(req.SessionKey, "hub") {
+			t.Errorf("run used channel type %q, session %q", req.ChannelType, req.SessionKey)
+		}
+	}
+	// keep_recent = 3 is shared by the two curated names.
+	left := len(pending.byKey[keyOf("lineworks", "g1")]) + len(pending.byKey[keyOf("lineworks-a-hub", "g1")])
+	if left != 3 {
+		t.Errorf("curated names: %d pending left, want 3", left)
+	}
+	for _, channel := range []string{"lineworks-b-finance", "line-hub"} {
+		if got := len(pending.byKey[keyOf(channel, "g1")]); got != 10 {
+			t.Errorf("%s: %d pending left, want 10", channel, got)
+		}
 	}
 }
 
@@ -402,6 +489,7 @@ func TestCurateGroup_TrimsOnSuccess(t *testing.T) {
 		},
 	}
 	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	curatorWrites(t, cfg, sched, "g1")
 	s := newTestSweeper(cfg, pending, sched)
 
 	s.curateGroup(context.Background(), "lineworks", "g1")
@@ -451,12 +539,162 @@ func TestCurateGroup_NoTrimWhenBelowKeepRecent(t *testing.T) {
 		},
 	}
 	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	curatorWrites(t, cfg, sched, "g1")
 	s := newTestSweeper(cfg, pending, sched)
 
 	s.curateGroup(context.Background(), "lineworks", "g1")
 
 	if len(pending.deleted) != 0 {
 		t.Fatalf("expected no trim when count <= keepRecent, got %d delete calls", len(pending.deleted))
+	}
+}
+
+// curatorWrites points cfg at a temp vault and makes the fake run write the
+// group's LONGTERM.md, as a successful curator turn does through write_file.
+func curatorWrites(t *testing.T, cfg *config.Config, sched *fakeScheduler, historyKey string) {
+	t.Helper()
+	vaultDir := t.TempDir()
+	cfg.Agents.Defaults.Memory = &config.MemoryConfig{VaultDir: vaultDir}
+	before := sched.onSchedule
+	sched.onSchedule = func() {
+		if before != nil {
+			before()
+		}
+		// Grow the file each turn: the write check compares mtime and size, and
+		// identical writes microseconds apart may share both.
+		content := "curated" + strings.Repeat("!", len(sched.captured))
+		if err := writeTempLongterm(t, vaultDir, "lineworks/group-"+historyKey, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A run that ends without error but never wrote the memory file must keep the
+// pending messages: they are the only copy of what was said.
+func TestCurateGroup_NoTrimWhenMemoryNotWritten(t *testing.T) {
+	for name, seed := range map[string]string{"no file": "", "file untouched": "OLD_FACT"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := newTestCfg()
+			vaultDir := t.TempDir()
+			cfg.Agents.Defaults.Memory = &config.MemoryConfig{VaultDir: vaultDir}
+			if seed != "" {
+				if err := writeTempLongterm(t, vaultDir, "lineworks/group-g1", seed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pending := &fakePendingStore{
+				byKey: map[string][]store.PendingMessage{keyOf("lineworks", "g1"): mkMsgs("g1", 10)},
+			}
+			sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{Content: "No update was needed."}}}
+			s := newTestSweeper(cfg, pending, sched)
+
+			s.curateGroup(context.Background(), "lineworks", "g1")
+
+			if len(pending.deleted) != 0 {
+				t.Fatalf("expected NO trim when LONGTERM.md was not written, got %d delete calls", len(pending.deleted))
+			}
+		})
+	}
+}
+
+func TestCurateGroup_NoTrimWithoutVault(t *testing.T) {
+	cfg := newTestCfg()
+	cfg.Agents.Defaults.Memory = nil // no vault configured, so a write cannot be verified
+	pending := &fakePendingStore{
+		byKey: map[string][]store.PendingMessage{keyOf("lineworks", "g1"): mkMsgs("g1", 10)},
+	}
+	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	s := newTestSweeper(cfg, pending, sched)
+
+	s.curateGroup(context.Background(), "lineworks", "g1")
+
+	if len(sched.captured) != 0 || len(pending.deleted) != 0 {
+		t.Fatalf("expected no run and NO trim without a vault, got %d runs, %d delete calls", len(sched.captured), len(pending.deleted))
+	}
+}
+
+// Without a write, only an explicit no-update reply lets the messages go;
+// everything else keeps them.
+func TestCurateGroup_NoUpdateReply(t *testing.T) {
+	const token = "CURATION_NO_UPDATE"
+	cases := []struct {
+		name       string
+		result     agent.RunResult
+		wantTrim   bool
+		wantReason string
+	}{
+		{name: "explicit reply", result: agent.RunResult{Content: token + "\n"}, wantTrim: true},
+		{name: "reply buried in prose", result: agent.RunResult{Content: "Nothing new, so " + token}, wantReason: "no no-update reply"},
+		{name: "empty reply", result: agent.RunResult{}, wantReason: "no no-update reply"},
+		{name: "loop killed", result: agent.RunResult{Content: token, LoopKilled: true}, wantReason: "run ended early"},
+		{name: "stopped by pipeline", result: agent.RunResult{Content: token, StopReason: "budget"}, wantReason: "run ended early"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			defer slog.SetDefault(prev)
+
+			cfg := newTestCfg()
+			cfg.Agents.Defaults.Memory = &config.MemoryConfig{VaultDir: t.TempDir()}
+			msgs := mkMsgs("g1", 10)
+			msgs[0].Body = "SECRET-BODY"
+			pending := &fakePendingStore{
+				byKey: map[string][]store.PendingMessage{keyOf("lineworks", "g1"): msgs},
+			}
+			sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &tc.result}}
+			s := newTestSweeper(cfg, pending, sched)
+
+			s.curateGroup(context.Background(), "lineworks", "g1")
+
+			if got := len(pending.deleted) == 1; got != tc.wantTrim {
+				t.Fatalf("trimmed = %v, want %v\nlogs: %s", got, tc.wantTrim, logs.String())
+			}
+			if tc.wantTrim {
+				return
+			}
+			out := logs.String()
+			for _, want := range []string{"level=WARN", "not trimming", "history_key=g1", tc.wantReason} {
+				if !strings.Contains(out, want) {
+					t.Errorf("log missing %q:\n%s", want, out)
+				}
+			}
+			if strings.Contains(out, "SECRET-BODY") {
+				t.Errorf("log leaks message content:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestCurationPromptNamesNoUpdateReply(t *testing.T) {
+	if !strings.Contains(curationExtraSystemPrompt, "CURATION_NO_UPDATE") {
+		t.Fatal("curator prompt must tell the model the exact no-update reply")
+	}
+}
+
+// Rewriting the file with identical content is still a write.
+func TestCurateGroup_TrimsOnIdenticalRewrite(t *testing.T) {
+	cfg := newTestCfg()
+	pending := &fakePendingStore{
+		byKey: map[string][]store.PendingMessage{keyOf("lineworks", "g1"): mkMsgs("g1", 10)},
+	}
+	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
+	curatorWrites(t, cfg, sched, "g1")
+	path := filepath.Join(cfg.Agents.Defaults.Memory.VaultDir, "lineworks/group-g1")
+	if err := writeTempLongterm(t, cfg.Agents.Defaults.Memory.VaultDir, "lineworks/group-g1", "curated"); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(path, "LONGTERM.md"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSweeper(cfg, pending, sched)
+
+	s.curateGroup(context.Background(), "lineworks", "g1")
+
+	if len(pending.deleted) != 1 {
+		t.Fatalf("expected trim after a rewrite, got %d delete calls", len(pending.deleted))
 	}
 }
 
@@ -471,11 +709,12 @@ func TestCurateGroup_ProviderOverrideResolved(t *testing.T) {
 	}
 	sched := &fakeScheduler{outcome: scheduler.RunOutcome{Result: &agent.RunResult{}}}
 	provReg := &fakeProviderResolver{}
-	s := newCurationSweeper(cfg, pending, sched,
-		&fakeAgentResolver{agent: &store.AgentData{AgentKey: "default", TenantID: store.MasterTenantID}},
+	agents := &fakeAgentResolver{agent: &store.AgentData{AgentKey: "default", TenantID: store.MasterTenantID}}
+	s := newCurationSweeper(cfg, pending, sched, agents,
 		&fakeChannelResolver{},
 		&fakeSessionResetter{},
 		provReg,
+		testLoops(cfg, fixedAgents(agents), nil),
 	)
 
 	s.curateGroup(context.Background(), "lineworks", "g1")

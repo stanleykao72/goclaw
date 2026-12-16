@@ -417,10 +417,7 @@ func (l *Loop) injectContext(ctx context.Context, req *RunRequest) (contextSetup
 	ctx = tools.WithDeliveredMedia(ctx, tools.NewDeliveredMedia())
 
 	// Security: truncate oversized user messages gracefully (feed truncation notice into LLM)
-	maxChars := l.maxMessageChars
-	if maxChars <= 0 {
-		maxChars = config.DefaultMaxMessageChars
-	}
+	maxChars := l.MessageByteLimit()
 	if len(req.Message) > maxChars {
 		originalLen := len(req.Message)
 		req.Message = req.Message[:maxChars] +
