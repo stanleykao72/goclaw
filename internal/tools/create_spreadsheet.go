@@ -432,7 +432,7 @@ var errTooManyDigits = fmt.Errorf("the number has more than %d digits and Excel 
 	"If it is a calculated result, such as an average, round it and send it again. "+
 	"If it is a code, document number or account number, send it as a string in a text column", sheetMaxDigits)
 
-var plainNumber =regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
+var plainNumber = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
 
 // parseCell converts one value according to its column's declared kind. It never
 // guesses: a value that does not fit is an error.
