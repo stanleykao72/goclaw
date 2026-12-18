@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nextlevelbuilder/goclaw/internal/hostpaths"
 )
@@ -50,7 +53,8 @@ const (
 // contents of this project?" gate. The gate carries neither readyMarker nor
 // busyMarker, so without this detection it would look like a perpetual
 // not-ready screen.
-var trustMarkers = []string{"Do you trust", "trust the contents", "trust"}
+// The word alone is not enough: a directory on screen may be named after it.
+var trustMarkers = []string{"Do you trust", "trust the contents"}
 
 // Session defaults.
 const (
@@ -122,6 +126,8 @@ type Session struct {
 	// conversation is the transcript this session was first matched to.
 	conversation string
 
+	foreground foreground // when agy was ready
+
 	mu     sync.Mutex
 	closed bool
 }
@@ -174,6 +180,8 @@ func NewSession(ctx context.Context, binary string, opts SessionOptions) (*Sessi
 		return nil, fmt.Errorf("agycli: agy never became ready: %w\n--- last pane ---\n%s", err, final)
 	}
 
+	s.foreground = foregroundOf(name)
+	slog.Info("agycli: agy is ready", "command", s.foreground.command)
 	return s, nil
 }
 
@@ -270,7 +278,7 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return TurnResult{}, errors.New("agycli: session is closed")
+		return TurnResult{}, fmt.Errorf("%w: session is closed", ErrNotSent)
 	}
 
 	start := time.Now()
@@ -285,17 +293,24 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 		return TurnResult{}, fmt.Errorf("agycli: send prompt: %w", err)
 	}
 
-	timedOut := s.awaitTurn(ctx, s.opts.TurnTimeout) != nil
+	turnErr := s.awaitTurn(ctx, s.opts.TurnTimeout)
+	timedOut := turnErr != nil
 
 	raw, capErr := tmuxCapturePane(s.name, 0, false)
 	if capErr != nil {
-		// agy has ended; a turn it finished is still in its transcript.
 		slog.Warn("agycli: no screen after the turn", "error", capErr)
 		timedOut = timedOut || s.opts.ScreenOnly
 	}
 
 	answer, conf := "", ConfidenceLow
 	switch {
+	case errors.Is(turnErr, errEnded) && !s.opts.ScreenOnly:
+		// It may have finished first: then the answer is in the transcript.
+		answer, s.conversation = finishedAnswer(s.opts.Workdir, text, start, s.conversation)
+		if timedOut = s.conversation == ""; !timedOut {
+			conf = ConfidenceHigh
+		}
+		slog.Warn("agycli: agy ended during the turn", "answered", !timedOut)
 	case timedOut:
 		// A half-drawn screen holds narration and tool output. The turn may
 		// still be running, so the caller must not reuse this session.
@@ -333,15 +348,23 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 func (s *Session) awaitInput(ctx context.Context) error {
 	start, escaped := time.Now(), false
 	for {
-		screen, err := tmuxCapturePane(s.name, 0, false)
-		if err != nil {
-			return fmt.Errorf("%w: agy has ended: %w", ErrNotSent, err)
+		raw, err := tmuxCapturePane(s.name, 0, false)
+		if err != nil && !tmuxHasSession(s.name) {
+			return fmt.Errorf("%w: %w", ErrNotSent, errEnded)
 		}
-		if takesInput(string(StripANSI([]byte(screen)))) {
+		if now := foregroundOf(s.name); now.shellInsteadOf(s.foreground) {
+			slog.Warn("agycli: a shell has taken agy's place, message not sent",
+				"command", now.command, "at_start", s.foreground.command, "bottom", screenShape(raw, 6))
+			return fmt.Errorf("%w: %w", ErrNotSent, errEnded)
+		}
+		screen := string(StripANSI([]byte(raw)))
+		if err == nil && takesInput(screen) {
 			return nil
 		}
 		waited := time.Since(start)
 		if waited > inputWait {
+			slog.Warn("agycli: agy does not take input, message not sent",
+				"command", foregroundOf(s.name).command, "at_start", s.foreground.command, "bottom", screenShape(screen, 6))
 			return fmt.Errorf("%w: agy does not take input", ErrNotSent)
 		}
 		if !escaped && waited > inputWait/2 {
@@ -370,6 +393,60 @@ func takesInput(clean string) bool {
 		}
 	}
 	return classifyState(strings.Join(bottom, "\n")) == stateReady
+}
+
+// foreground is what has a pane's terminal: the command as tmux names it, and
+// its process group, "" when ps does not tell.
+type foreground struct{ command, group string }
+
+func foregroundOf(session string) foreground {
+	cmd, err := tmuxCmd("display-message", "-p", "-t", session, "#{pane_pid} #{pane_current_command}")
+	if err != nil {
+		return foreground{}
+	}
+	out, err := cmd.Output()
+	pid, command, ok := strings.Cut(strings.TrimSpace(string(out)), " ")
+	if err != nil || !ok {
+		return foreground{}
+	}
+	group, _ := exec.Command("ps", "-o", "tpgid=", "-p", pid).Output()
+	return foreground{command, strings.TrimSpace(string(group))}
+}
+
+var shells = []string{"sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "csh", "tcsh", "nu", "pwsh"}
+
+// shellInsteadOf reports whether a shell has the terminal that agy had. exec
+// leaves no shell behind agy, but one it was started from inside another remains.
+// The name alone does not tell, as agy may be started by a script, nor does a
+// change alone: what agy is called in tmux is not known for every installation.
+func (f foreground) shellInsteadOf(atStart foreground) bool {
+	return f != atStart && slices.Contains(shells, strings.TrimPrefix(f.command, "-"))
+}
+
+var (
+	letters = regexp.MustCompile(`[\pL\pM]+`)
+	digits  = regexp.MustCompile(`\pN+`)
+	repeats = regexp.MustCompile(`\s+|─+|═+|━+`)
+)
+
+// screenShape describes the last n lines that are not blank without their words,
+// to tell from a log why a screen was not recognised.
+func screenShape(screen string, n int) string {
+	var shape []string
+	lines := strings.Split(screen, "\n")
+	for i := len(lines) - 1; i >= 0 && len(shape) < n; i-- {
+		l := strings.TrimSpace(lines[i])
+		if l == "" {
+			continue
+		}
+		l = digits.ReplaceAllString(letters.ReplaceAllString(l, "a"), "0")
+		l = repeats.ReplaceAllStringFunc(l, func(r string) string { _, size := utf8.DecodeRuneInString(r); return r[:size] })
+		if r := []rune(l); len(r) > 80 {
+			l = string(r[:80])
+		}
+		shape = append([]string{l}, shape...)
+	}
+	return strings.Join(shape, " | ")
 }
 
 // working reports whether the screen shows agy busy.
@@ -416,8 +493,9 @@ func (s *Session) awaitReady(ctx context.Context, timeout time.Duration) error {
 }
 
 // awaitTurn polls the pane until the footer returns to the ready state after a
-// prompt was sent. It still guards against (and auto-accepts) a trust gate in
-// case one surfaces mid-session, and enforces the 2-consecutive-idle rule.
+// prompt was sent, and enforces the 2-consecutive-idle rule. The trust gate is
+// not looked for here: it belongs to startup, and accepting it presses Enter,
+// which would approve a permission prompt that mentions trust.
 // Returns a non-nil error on timeout/cancel (the caller maps it to TimedOut).
 //
 // requireLeaveReady is TRUE here: immediately after send-keys the pane is still
@@ -428,7 +506,7 @@ func (s *Session) awaitReady(ctx context.Context, timeout time.Duration) error {
 // guard makes the loop first observe a non-ready (busy / re-rendering) frame
 // before any ready streak can count.
 func (s *Session) awaitTurn(ctx context.Context, timeout time.Duration) error {
-	return s.pollUntilReady(ctx, timeout, true, true)
+	return s.pollUntilReady(ctx, timeout, false, true)
 }
 
 // pollUntilReady is the shared polling loop. It waits for two consecutive idle
@@ -520,8 +598,10 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 			}
 		}
 	}
-	return errors.New("agy has ended")
+	return errEnded
 }
+
+var errEnded = errors.New("agy has ended")
 
 // paneState classifies the rendered footer into the three Phase 0 Q3 states.
 type paneState int

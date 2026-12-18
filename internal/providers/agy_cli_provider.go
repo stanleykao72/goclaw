@@ -494,6 +494,13 @@ var ErrAgyNoAnswer error = agyNoAnswer{}
 // AgyNoAnswerNotice is what the user is told.
 const AgyNoAnswerNotice = "（這次沒有取得回覆內容，請再問一次。）"
 
+// IsAgyNoReply reports whether a chat should show AgyNoAnswerNotice for err:
+// there is no answer, or no agy took the message. In the second case nothing was
+// done, so err may still be retried.
+func IsAgyNoReply(err error) bool {
+	return errors.Is(err, ErrAgyNoAnswer) || errors.Is(err, agycli.ErrNotSent)
+}
+
 // OptSideEffects marks a request without a session whose turn can still act,
 // such as a subagent's.
 const OptSideEffects = "side_effects"

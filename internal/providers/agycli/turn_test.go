@@ -292,3 +292,113 @@ func TestSendPromptOnlyTypesWhereAgyTakesInput(t *testing.T) {
 		}
 	})
 }
+
+// agy ends right after its answer: the finished turn in the transcript counts.
+func TestSendPromptAgyEndsAfterTheAnswer(t *testing.T) {
+	t.Setenv(appDirEnv, t.TempDir())
+	sess := fakeAgy(t, screenReply("q1", "done")+"\nexit 0")
+	record(sess, "q1", "finished answer")
+	if r := turn(t, sess, "q1"); r.Answer != "finished answer" || r.TimedOut {
+		t.Errorf("answer=%q timedOut=%v", r.Answer, r.TimedOut)
+	}
+}
+
+func TestSendPromptOnAClosedSession(t *testing.T) {
+	sess := fakeAgy(t)
+	sess.Close()
+	if _, err := sess.SendPrompt(context.Background(), "q1"); !errors.Is(err, ErrNotSent) {
+		t.Errorf("err=%v, want ErrNotSent", err)
+	}
+}
+
+// The startup question is answered at startup only: later Enter could approve a
+// command that mentions trust.
+func TestSendPromptNeverAcceptsTrustDuringATurn(t *testing.T) {
+	t.Setenv(appDirEnv, t.TempDir())
+	sess := fakeAgy(t, "draw; printf 'Run this command?\\n  echo Do you trust me\\n> 1. Yes\\n  2. No\\n'; read answer; echo \"[$answer]\" > pressed")
+	turn(t, sess, "q1")
+	if _, err := os.Stat(filepath.Join(sess.opts.Workdir, "pressed")); err == nil {
+		t.Error("Enter was pressed on a question")
+	}
+}
+
+// A startup file may have opened a shell inside the shell, which then is still
+// there when agy has ended, below what looks like agy's footer.
+func TestSendPromptNeverTypesIntoAnOuterShell(t *testing.T) {
+	if !tmuxAvailable() {
+		t.Skip("tmux not available on PATH")
+	}
+	if _, err := os.Stat("/bin/bash"); err != nil {
+		t.Skip("no bash")
+	}
+	t.Setenv(appDirEnv, t.TempDir())
+	dir := t.TempDir()
+	bin := writeStub(t, dir, "agy.sh", "#!/bin/sh\nstty -echo\necho '? for shortcuts'\nread line\nprintf 'esc to cancel\\n'; sleep 1\n"+
+		"printf '\\033[2J\\033[H\\033[3J> q1\\n  done\\n? for shortcuts\\n'\nsleep 3\nstty echo\n")
+	name := uniqueSessionName()
+	if err := newTmuxSession(name, 120, 40, dir); err != nil {
+		t.Fatal(err)
+	}
+	sess := &Session{name: name, opts: applySessionDefaults(SessionOptions{Workdir: dir, TurnTimeout: 10 * time.Second})}
+	t.Cleanup(func() { sess.Close() })
+	tmuxSendKeys(name, "exec env PS1='$ ' /bin/bash --norc --noprofile", true)
+	time.Sleep(time.Second)
+	tmuxSendKeys(name, "env PS1='$ ' /bin/bash --norc --noprofile", true)
+	time.Sleep(time.Second)
+	tmuxSendKeys(name, buildInteractiveLaunch(bin, sess.opts), true)
+	if err := sess.awaitReady(context.Background(), 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	sess.foreground = foregroundOf(name)
+	record(sess, "q1", "done")
+	if r := turn(t, sess, "q1"); r.Answer != "done" {
+		t.Fatalf("answer=%q", r.Answer)
+	}
+	time.Sleep(4 * time.Second)
+	if screen, _ := tmuxCapturePane(name, 0, false); !takesInput(screen) {
+		t.Fatalf("the shell is to show agy's old footer:\n%s", screen)
+	}
+	_, err := sess.SendPrompt(context.Background(), "touch ran")
+	time.Sleep(time.Second)
+	if _, statErr := os.Stat(filepath.Join(dir, "ran")); statErr == nil {
+		t.Error("the message was run as a shell command")
+	}
+	if !errors.Is(err, ErrNotSent) {
+		t.Errorf("err=%v, want ErrNotSent", err)
+	}
+}
+
+// The layout of agy 1.6.0, idle and at work.
+func TestTakesInput(t *testing.T) {
+	rule := strings.Repeat("─", 200)
+	footer := func(left string) string {
+		return left + strings.Repeat(" ", 150) + "auto · Orchestrator · Gemini 4 Neon · high"
+	}
+	screen := func(lines ...string) string {
+		return strings.Join(append([]string{"> 今天星期幾", "", "▸ Thought for 2s", "", "  星期三。", ""}, lines...), "\n") + "\n\n\n"
+	}
+	for name, tc := range map[string]struct {
+		screen string
+		want   bool
+	}{
+		"idle":                   {screen(rule, ">", rule, footer("? for shortcuts")), true},
+		"idle with a hint":       {screen(rule, "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", rule, footer("? for shortcuts")), true},
+		"two lines below":        {screen(rule, ">", rule, footer("? for shortcuts"), "update available", "run agy update"), true},
+		"at work":                {screen("⣯  Generating...", rule, ">", rule, footer("esc to cancel")), false},
+		"footer only quoted":     {screen("  ? for shortcuts", "Run this command?", "> 1. Yes", "  2. No"), false},
+		"idle, work quoted high": {screen("  esc to cancel", rule, ">", rule, footer("? for shortcuts")), true},
+		"empty":                  {"", false},
+	} {
+		if got := takesInput(tc.screen); got != tc.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// What is logged of a screen shows its layout and none of its words.
+func TestScreenShape(t *testing.T) {
+	got := screenShape("gone\n秘密 token-123\n\n────────\n> /home/someone\n────────\n? for shortcuts   high\n", 5)
+	if got != "a a-0 | ─ | > /a/a | ─ | ? a a a" {
+		t.Errorf("shape=%q", got)
+	}
+}
