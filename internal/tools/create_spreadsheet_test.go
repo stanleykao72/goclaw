@@ -263,6 +263,8 @@ func TestCreateSpreadsheet_RefusesWrongValues(t *testing.T) {
 		{"16 digits sent as a number", "number", float64(1234567890123456), "text"},
 		{"17 digits with decimals sent as a number", "number", 123456789012345.67, "text"},
 		{"17 digits with decimals sent as a number to text", "text", 123456789012345.67, "string"},
+		// 100000000000000001 arrives as this; the last digit is already gone.
+		{"whole number too long to arrive intact", "number", float64(100000000000000000), "as a string"},
 		{"too small to store", "number", "0." + strings.Repeat("0", 400) + "1", "text"},
 		{"stored only roughly", "number", "0." + strings.Repeat("0", 319) + "123456789", "text"},
 		{"thousands separator", "number", "1,234", "number"},
@@ -355,10 +357,63 @@ func TestCreateSpreadsheet_RefusesBadShape(t *testing.T) {
 	}
 }
 
+// The registry masks whatever looks like a secret in a tool's answer. The name
+// the assistant has to send must come through that unchanged.
+func TestCreateSpreadsheet_NameSurvivesMasking(t *testing.T) {
+	AddDynamicScrubValues("203.0.113.77")
+	t.Cleanup(ResetDynamicScrubValues)
+	for _, name := range []string{
+		"sk-" + strings.Repeat("a1", 15),
+		"token=abcdefgh",
+		"token=a", // a match only with the extension and a number behind it
+		"API_KEY=monthly",
+		strings.Repeat("ab", 40),
+		"203.0.113.77",
+	} {
+		ctx, ws := sheetCtx(t, sheetDMKey, "direct", "u-1")
+		reg := NewRegistry()
+		reg.Register(sheetTool(""))
+		for range 2 { // the second file gets a number
+			res := reg.Execute(ctx, createSpreadsheetName, simpleArgs(name))
+			if res.IsError {
+				t.Fatalf("%s: %s", name, res.ForLLM)
+			}
+			_, rest, _ := strings.Cut(res.ForLLM, "MEDIA:")
+			file, _, _ := strings.Cut(rest, ".xlsx")
+			if info, err := os.Stat(filepath.Join(ws, file+".xlsx")); err != nil || !info.Mode().IsRegular() {
+				t.Errorf("%s: the answer names no file that exists: %s", name, res.ForLLM)
+			}
+			if !strings.Contains(res.ForLLM, "looked like a password or key") {
+				t.Errorf("%s: the new name is not explained: %s", name, res.ForLLM)
+			}
+		}
+	}
+	ctx, _ := sheetCtx(t, sheetDMKey, "direct", "u-1")
+	if res := sheetTool("").Execute(ctx, simpleArgs("銷售")); !strings.Contains(res.ForLLM, "銷售.xlsx") || strings.Contains(res.ForLLM, "looked like") {
+		t.Errorf("an ordinary name was changed: %s", res.ForLLM)
+	}
+}
+
+// A MEDIA: line in the final answer is removed without sending the file, and
+// command line engines tend to reach for their own commands.
+func TestCreateSpreadsheet_SaysHowToSend(t *testing.T) {
+	ctx, _ := sheetCtx(t, sheetDMKey, "direct", "u-1")
+	answer := sheetTool("").Execute(ctx, simpleArgs("f")).ForLLM
+	for name, text := range map[string]string{"description": sheetTool("").Description(), "answer": answer} {
+		for _, want := range []string{"message tool", "MEDIA:", "not in your final answer", "commands"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s lacks %q: %s", name, want, text)
+			}
+		}
+	}
+}
+
 // Every number that is accepted reads back as the same number.
 func TestCreateSpreadsheet_NumbersAreNeverChanged(t *testing.T) {
-	values := []any{"123456789012.345", "0.000001", "-0.1", "999999999999999", "1.10", "0.0000000123456789", 0.1, 1234567.89, float64(-3)}
-	want := []float64{123456789012.345, 0.000001, -0.1, 999999999999999, 1.1, 0.0000000123456789, 0.1, 1234567.89, -3}
+	values := []any{"123456789012.345", "0.000001", "-0.1", "999999999999999", "1.10", "0.0000000123456789", 0.1, 1234567.89, float64(-3),
+		"1000000000000000", "-1234567890123450", "123456789012345000000000", float64(1000000000000000)}
+	want := []float64{123456789012.345, 0.000001, -0.1, 999999999999999, 1.1, 0.0000000123456789, 0.1, 1234567.89, -3,
+		1000000000000000, -1234567890123450, 123456789012345000000000, 1000000000000000}
 	ctx, ws := sheetCtx(t, sheetDMKey, "direct", "u-1")
 	var rows []any
 	for _, v := range values {

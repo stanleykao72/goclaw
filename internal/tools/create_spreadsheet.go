@@ -58,6 +58,11 @@ const (
 		"Tell the user that Excel files are not available in this conversation. " + spreadsheetNoPaste
 )
 
+// spreadsheetHowToSend goes before the MEDIA: reference. Such a reference in the
+// final answer is taken out without sending anything.
+const spreadsheetHowToSend = "Make and send the file with these tools only, never with commands or scripts: " +
+	"send it by calling the message tool, not in your final answer. The message to send is "
+
 // CreateSpreadsheetTool turns tabular data the assistant already holds into an
 // .xlsx file in the conversation's own directory. It does not send the file.
 type CreateSpreadsheetTool struct {
@@ -80,7 +85,7 @@ func (t *CreateSpreadsheetTool) Description() string {
 		"Every row must come from a query result: copy values exactly and never fill in, estimate or invent a value. "+
 		"Limits: %d data rows over all sheets, %d columns, %d cells, %d sheets, %d characters per cell, %d MB. "+
 		"If there is more data, do not copy part of it: tell the user how many rows there are and ask them to narrow the query. "+
-		"The file is not sent: send it to the current conversation, for example with the message tool as MEDIA:<filename>.",
+		"The file is not sent. "+spreadsheetHowToSend+"MEDIA:<filename>.",
 		sheetMaxRows, sheetMaxColumns, sheetMaxCells, sheetMaxSheets, sheetMaxCellChars, sheetMaxBytes>>20)
 }
 
@@ -159,6 +164,11 @@ func (t *CreateSpreadsheetTool) Execute(ctx context.Context, args map[string]any
 	if stem == "" {
 		return ErrorResult("filename is required")
 	}
+	renamed := ""
+	if maskedInAnswers(stem) {
+		stem = "spreadsheet"
+		renamed = " The requested file name looked like a password or key, so it was replaced."
+	}
 	sheets, rows, err := parseSheets(args["sheets"])
 	if err != nil {
 		return ErrorResult(err.Error())
@@ -177,8 +187,16 @@ func (t *CreateSpreadsheetTool) Execute(ctx context.Context, args map[string]any
 		slog.Warn("create_spreadsheet: write failed", "error", err)
 		return ErrorResult("the Excel file could not be saved")
 	}
-	return NewResult(fmt.Sprintf("Created %s (%d sheet(s), %d data row(s)). It has not been sent yet: "+
-		"send it to the current conversation, for example with the message tool as MEDIA:%s.", file, len(sheets), rows, file))
+	return NewResult(fmt.Sprintf("Created %s (%d sheet(s), %d data row(s)).%s It has not been sent yet. %sMEDIA:%s",
+		file, len(sheets), rows, renamed, spreadsheetHowToSend, file))
+}
+
+// maskedInAnswers reports whether the registry would mask a file called stem in
+// the tool's answer, which would leave the assistant with a name that does not
+// exist. The number is the longest one writeNewFile may add.
+func maskedInAnswers(stem string) bool {
+	name := stem + "_1000.xlsx"
+	return ScrubCredentials(name) != name
 }
 
 // --- Who may use it ---
@@ -446,9 +464,10 @@ func parseCell(v any, kind string) (any, error) {
 	case json.Number:
 		s = val.String()
 	case float64:
-		// Past 15 digits the number may already differ from the one sent.
+		// Past 15 digits, or past the whole numbers float64 can tell apart, the
+		// number may already differ from the one sent.
 		s = strconv.FormatFloat(val, 'f', -1, 64)
-		if significantDigits(s) > sheetMaxDigits {
+		if significantDigits(s) > sheetMaxDigits || math.Abs(val) >= 1<<53 {
 			return nil, errTooManyDigits
 		}
 	case bool:
@@ -497,12 +516,9 @@ func parseNumber(s string) (any, error) {
 }
 
 // significantDigits counts the digits of a plain number that a cell must keep.
+// Zeros at either end only place the point.
 func significantDigits(s string) int {
-	s = strings.TrimPrefix(s, "-")
-	if strings.Contains(s, ".") {
-		s = strings.TrimRight(s, "0")
-	}
-	return len(strings.TrimLeft(strings.Replace(s, ".", "", 1), "0"))
+	return len(strings.Trim(strings.Replace(strings.TrimPrefix(s, "-"), ".", "", 1), "0"))
 }
 
 func parseTime(s, want string, layouts ...string) (any, error) {
