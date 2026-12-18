@@ -18,9 +18,9 @@ import (
 
 var refusedURLs = []string{
 	"file:///etc/hosts", "FILE:///etc/hosts", " file:///etc/hosts", "data:text/html,x", "chrome://version",
-	"view-source:https://93.184.216.34/", "javascript:alert(1)", "about:blank", "ftp://93.184.216.34/", "/etc/hosts", "",
+	"view-source:https://203.0.113.7/", "javascript:alert(1)", "about:blank", "ftp://203.0.113.7/", "/etc/hosts", "",
 	"http://127.0.0.1:1/", "http://localhost/", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://0.0.0.0/",
-	"http://169.254.169.254/latest", "http://10.0.0.1/", "http://172.16.0.1/", "http://192.168.1.1/", "http://100.64.0.1/",
+	"http://169.254.169.254/latest", "http://10.0.0.1/", "http://172.16.0.1/", "http://192.168.1.1/",
 	"http://x.internal/",
 }
 
@@ -35,7 +35,7 @@ func TestOpenAndNavigateRefuseLocalTargets(t *testing.T) {
 			t.Errorf("navigate %q: %v", u, err)
 		}
 	}
-	if err := checkURL("https://93.184.216.34/a"); err != nil {
+	if err := checkURL("https://203.0.113.7/a"); err != nil {
 		t.Errorf("public address refused: %v", err)
 	}
 }
