@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"regexp"
@@ -217,6 +218,13 @@ func tmuxSendText(name, text string) error {
 	load.Stdin = strings.NewReader(text)
 	if out, err := load.CombinedOutput(); err != nil {
 		return fmt.Errorf("tmux load-buffer %q: %w: %s", name, err, strings.TrimSpace(string(out)))
+	}
+	if strings.Contains(text, "\n") {
+		// For the log only: an older tmux has no such flag and prints nothing.
+		if cmd, err := tmuxCmd("display-message", "-p", "-t", name, "#{bracket_paste_flag}"); err == nil {
+			flag, _ := cmd.Output()
+			slog.Info("agycli: pasting several lines", "bracket_paste_flag", strings.TrimSpace(string(flag)))
+		}
 	}
 	paste, err := tmuxCmd("paste-buffer", "-t", name, "-b", buf, "-d", "-p")
 	if err != nil {

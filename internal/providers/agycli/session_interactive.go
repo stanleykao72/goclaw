@@ -284,7 +284,14 @@ func (s *Session) SendPrompt(ctx context.Context, text string) (TurnResult, erro
 	return s.sendAndAwait(ctx, asMessage(text))
 }
 
-var fileReference = regexp.MustCompile(`(^|[^\pL\pN._%+-])@(\S)`)
+var (
+	mention = regexp.MustCompile(`\S*@\S*`)
+	// email is the only text in which @ is no file reference to agy.
+	email = regexp.MustCompile(`^[^A-Za-z0-9@]*[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+([^A-Za-z0-9@/\\~.-].*|\.)?$`)
+	// commandLine is a line agy would take for a command if it came by itself;
+	// \p{Cf} are the characters without width.
+	commandLine = regexp.MustCompile(`^[\s\p{Z}\p{Cf}]*[!/@！／＠]`)
+)
 
 // asMessage makes text a plain message to agy, whose input line gives a meaning
 // of its own to a first character such as / or !, to @ before a file name, and
@@ -302,12 +309,25 @@ func asMessage(text string) string {
 		}
 		return r
 	}, text)
-	text = fileReference.ReplaceAllString(text, "$1@ $2")
+	text = mention.ReplaceAllStringFunc(text, func(word string) string {
+		if email.MatchString(word) && strings.Count(word, "@") == 1 {
+			return word
+		}
+		return strings.TrimSuffix(strings.ReplaceAll(word, "@", "@ "), " ") // a last @ has nothing behind it
+	})
 	first, _ := utf8.DecodeRuneInString(strings.TrimSpace(text))
 	if strings.TrimSpace(text) != "" && !unicode.IsLetter(first) && !unicode.IsDigit(first) {
 		text = "Message: " + strings.TrimSpace(text)
 	}
-	return text
+	// Further lines are part of one paste, unless agy has not asked for bracketed
+	// paste: then each is submitted by itself. > has no meaning to agy.
+	lines := strings.Split(text, "\n")
+	for i := 1; i < len(lines); i++ {
+		if commandLine.MatchString(lines[i]) {
+			lines[i] = "> " + lines[i]
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // SendSlash sends a slash command (e.g. "/clear", "/model gemini-3-pro"). Some

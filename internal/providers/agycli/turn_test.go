@@ -410,15 +410,34 @@ func TestAsMessage(t *testing.T) {
 		"hello": "hello", "你好 /clear": "你好 /clear", "": "", "3 件": "3 件",
 		"/clear": "Message: /clear", "  /clear": "Message: /clear", "!ls": "Message: !ls", "?": "Message: ?",
 		"！ls": "Message: ！ls", "／clear": "Message: ／clear", "\u3000!ls": "Message: !ls", "\u200b!ls": "Message: \u200b!ls",
-		"\n!ls":                    "Message: !ls",
-		"\x1b!ls":                  "Message: !ls",
-		"看\r!ls":                   "看 !ls",
-		"看\n!ls\n/clear":           "看\n!ls\n/clear",
-		"@/etc/passwd":             "Message: @ /etc/passwd",
-		"看 @notes.md":              "看 @ notes.md",
-		"（@a.txt）":                 "Message: （@ a.txt）",
-		"mail a.b@example.com":     "mail a.b@example.com",
-		"a\x03b\x1b[201~c\r\nd\te": "ab[201~c\nd e",
+		"\n!ls":                     "Message: !ls",
+		"\x1b!ls":                   "Message: !ls",
+		"看\r!ls":                    "看 !ls",
+		"看\n!ls\n/clear":            "看\n> !ls\n> /clear",
+		"看\n  !ls\n\n\u200b/clear":  "看\n>   !ls\n\n> \u200b/clear",
+		"看\r\n！ls\n／x\n＠y\n@z":      "看\n> ！ls\n> ／x\n> ＠y\n> @ z",
+		"!a\n!b":                    "Message: !a\n> !b",
+		"看\n- a!\n  b/c\n":          "看\n- a!\n  b/c\n",
+		"@/etc/passwd":              "Message: @ /etc/passwd",
+		"看 @notes.md":               "看 @ notes.md",
+		"（@a.txt）":                  "Message: （@ a.txt）",
+		"mail a.b@example.com":      "mail a.b@example.com",
+		"請寄到a.b@example.com。謝謝":     "請寄到a.b@example.com。謝謝",
+		"Mail <a.b@example.com>, x": "Mail <a.b@example.com>, x",
+		"Mail a.b@example.com.":     "Mail a.b@example.com.",
+		"請看@notes.md":               "請看@ notes.md",
+		"看@/etc/passwd":             "看@ /etc/passwd",
+		"請讀@../x":                   "請讀@ ../x",
+		"讀@~/x":                     "讀@ ~/x",
+		"x1@/etc/passwd":            "x1@ /etc/passwd",
+		"x@../y":                    "x@ ../y",
+		"x@etc/passwd":              "x@ etc/passwd",
+		"x@etc.d/passwd":            "x@ etc.d/passwd",
+		"a@example.com@/etc/x":      "a@ example.com@ /etc/x",
+		"a@example.com,@/etc/x":     "a@ example.com,@ /etc/x",
+		"@@/etc/x":                  "Message: @ @ /etc/x",
+		"5 @ 3":                     "5 @ 3",
+		"a\x03b\x1b[201~c\r\nd\te":  "ab[201~c\nd e",
 	} {
 		if got := asMessage(in); got != want {
 			t.Errorf("%q: got %q want %q", in, got, want)
@@ -447,7 +466,7 @@ func TestSendPromptPastesLinesAsOneMessage(t *testing.T) {
 		t.Skip("tmux not available on PATH")
 	}
 	t.Setenv(appDirEnv, t.TempDir())
-	want := "\x1b[200~first\r!touch x\r/clear [201~\r!y\x1b[201~\r"
+	want := "\x1b[200~first\r> !touch x\r> /clear [201~\r> !y\x1b[201~\r"
 	dir := t.TempDir()
 	bin := writeStub(t, t.TempDir(), "agy.sh", fmt.Sprintf("#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h? for shortcuts\\r\\n'\n"+
 		"dd bs=1 count=%d of=typed 2>/dev/null\nsleep 60\n", len(want)))
@@ -459,6 +478,30 @@ func TestSendPromptPastesLinesAsOneMessage(t *testing.T) {
 	turn(t, sess, "first\n!touch x\r\n/clear \x1b[201~\n!y")
 	if typed, _ := os.ReadFile(filepath.Join(dir, "typed")); string(typed) != want {
 		t.Errorf("typed=%q want %q", typed, want)
+	}
+}
+
+// Should agy not have asked for bracketed paste, each line is submitted by itself:
+// none may then be a command. This agy runs lines that begin with !.
+func TestSendPromptLinesAreNoCommandsWithoutBracketedPaste(t *testing.T) {
+	if !tmuxAvailable() {
+		t.Skip("tmux not available on PATH")
+	}
+	t.Setenv(appDirEnv, t.TempDir())
+	dir := t.TempDir()
+	bin := writeStub(t, t.TempDir(), "agy.sh", "#!/bin/sh\nstty -echo\necho '? for shortcuts'\n"+
+		"while read -r line; do printf '%s\\n' \"$line\" >> typed; case \"$line\" in '!'*) sh -c \"${line#!}\";; esac; done\n")
+	sess, err := NewSession(context.Background(), bin, SessionOptions{Workdir: dir, ReadyTimeout: 15 * time.Second, TurnTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	turn(t, sess, "first\n!touch ran\n  !touch ran\nlast")
+	if typed, _ := os.ReadFile(filepath.Join(dir, "typed")); string(typed) != "first\n> !touch ran\n>   !touch ran\nlast\n" {
+		t.Errorf("typed=%q", typed)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Error("a line of the message was run as a command")
 	}
 }
 
