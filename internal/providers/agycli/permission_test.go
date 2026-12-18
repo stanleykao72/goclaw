@@ -55,6 +55,7 @@ func TestRefusalKey(t *testing.T) {
 		"never a saved rule": {"Run this command?\n> 1. Yes\n  2. No, and always deny for ls (Persist to y)\n", true, ""},
 		"never a text entry": {"Run this command?\n> 1. Yes\n  2. No, and tell agy what to do differently\n", true, ""},
 		"ready":              {strings.Replace(commandPrompt, busyMarker, readyMarker, 1), false, ""},
+		"both markers":       {commandPrompt + "\n" + readyMarker, true, "4"},
 		"numbered answer":    {"  要先做哪個？\n  1. Yes 的意思\n  2. No 的意思\n  esc to cancel", false, ""},
 		"choice menu":        {"Which city?\n  1. Taipei\n  2. Tokyo\n  ↑/↓ Navigate · enter Select · esc Skip", false, ""},
 		"scrolled past":      {commandPrompt + "\n" + strings.Repeat("● 其他工作\n", 10), false, ""},

@@ -54,11 +54,12 @@ var (
 // findPermissionPrompt looks for a prompt waiting at the bottom of the visible
 // screen: a header or question, then options numbered from a "Yes" to a "No".
 func findPermissionPrompt(screen string) (permissionPrompt, bool) {
+	// Both markers at once count as busy, as in classifyState.
+	if strings.Contains(screen, readyMarker) && !strings.Contains(screen, busyMarker) {
+		return permissionPrompt{}, false
+	}
 	var lines []string
 	for _, l := range screenLines(screen) {
-		if strings.Contains(l, readyMarker) {
-			return permissionPrompt{}, false
-		}
 		if l = strings.Trim(l, promptBoxEdges); l != "" && !isBoxDrawingOnly(l) {
 			lines = append(lines, l)
 		}
