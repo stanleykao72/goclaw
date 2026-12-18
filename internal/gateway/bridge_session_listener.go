@@ -201,6 +201,7 @@ func (m *BridgeSessionListeners) CloseAll() {
 func (s *Server) agyLimits() mcpbridge.AgyLimits {
 	return mcpbridge.AgyLimits{
 		ExternalServers: s.cfg.Providers.AgyCLI.ExternalMCPServers(),
+		ExternalTools:   s.cfg.Providers.AgyCLI.BridgeMCPTools,
 		CronCommands:    s.cfg.Cron.CommandEnabled,
 	}
 }

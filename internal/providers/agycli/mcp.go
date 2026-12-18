@@ -82,6 +82,10 @@ func BuildAgyBridgeServers(bridgeURL, gatewayToken string) map[string]any {
 	return map[string]any{bridgeServerName: entry}
 }
 
+// NoAgyBridgeServers removes the bridge entry when merged: an agy started for a
+// call without an identity must not find the one of an earlier session.
+func NoAgyBridgeServers() map[string]any { return map[string]any{bridgeServerName: nil} }
+
 // MergeAgyMCPConfig merges servers into agy's global MCP config and atomically
 // writes it back, returning the config path.
 //
@@ -92,7 +96,8 @@ func BuildAgyBridgeServers(bridgeURL, gatewayToken string) map[string]any {
 //   - Merges servers into the top-level "mcpServers" map BY KEY: the caller's
 //     entries win on a key collision, while existing entries for keys the caller
 //     does not mention are left untouched. Each server entry is the stdio shape
-//     agy expects, e.g. {"command": "...", "args": [...], "env": {...}}.
+//     agy expects, e.g. {"command": "...", "args": [...], "env": {...}}. A nil
+//     entry removes the server.
 //   - The AgyConfigDir() directory is created (MkdirAll 0700) and tightened to
 //     0700 if it already existed with looser perms (tighten-only — a deliberately
 //     read-only dir is left alone, see hardenDirPerms).
@@ -120,8 +125,12 @@ func MergeAgyMCPConfig(servers map[string]any) (string, error) {
 		return "", fmt.Errorf("agycli: read %s: %w", path, readErr)
 	}
 
-	// Empty servers + no existing file => nothing to do.
-	if len(servers) == 0 && !hadFile {
+	adds := false
+	for _, entry := range servers {
+		adds = adds || entry != nil
+	}
+	// Nothing to add + no existing file => nothing to do.
+	if !adds && !hadFile {
 		return "", nil
 	}
 
@@ -143,6 +152,10 @@ func MergeAgyMCPConfig(servers map[string]any) (string, error) {
 	}
 	// Merge by key: caller wins on collision, existing untouched keys preserved.
 	for name, entry := range servers {
+		if entry == nil {
+			delete(mcpServers, name)
+			continue
+		}
 		mcpServers[name] = entry
 	}
 	top["mcpServers"] = mcpServers

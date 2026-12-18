@@ -309,7 +309,7 @@ func makeToolHandler(reg *tools.Registry, toolName string, msgBus *bus.MessageBu
 		}
 
 		args := req.GetArguments()
-		if why := agyCronRefusal(ctx, toolName, args); why != "" {
+		if why := agyCallRefusal(ctx, toolName, args); why != "" {
 			return mcpgo.NewToolResultError(why), nil
 		}
 

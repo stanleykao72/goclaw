@@ -3,9 +3,17 @@ package mcp
 import (
 	"context"
 	"log/slog"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 
+	"github.com/google/uuid"
+
+	"github.com/nextlevelbuilder/goclaw/internal/bootstrap"
+	"github.com/nextlevelbuilder/goclaw/internal/config"
+	"github.com/nextlevelbuilder/goclaw/internal/store"
 	"github.com/nextlevelbuilder/goclaw/internal/tools"
 )
 
@@ -19,6 +27,9 @@ type AgyLimits struct {
 	// ExternalServers names the external MCP servers, as registered in GoClaw,
 	// whose tools agy may use. Every other server is refused.
 	ExternalServers []string
+	// ExternalTools says, by server name, which of their tools agy may use; see
+	// agyMayUseExternal for the tools it does not name.
+	ExternalTools map[string]config.AgyMCPToolRules
 	// CronCommands says that cron jobs may be shell commands on this gateway:
 	// cron is refused then.
 	CronCommands bool
@@ -36,23 +47,25 @@ func WithAgyLimits(ctx context.Context, l AgyLimits) context.Context {
 // through an agent that can, with nobody approving (exec approval is off by
 // default): exec, workstation_exec, delegate and team_tasks (work for another
 // agent), sessions_send (answered by the agent the "system" channel is routed
-// to, normally the default one).
+// to, normally the default one). browser is left out because it works from inside
+// the host's network.
 var agyBridgeTools = map[string]bool{
 	"read_file": true, "write_file": true, "list_files": true, "edit": true,
 	"create_spreadsheet": true, "message": true,
-	"web_search": true, "web_fetch": true, "browser": true,
+	"web_search": true, "web_fetch": true,
 	"memory_search": true, "memory_get": true, "notebook_recall": true,
 	"remember_shared": true, "remember_agent": true, "skill_search": true, "use_skill": true,
 	"read_image": true, "create_image": true, "tts": true,
 	"sessions_list": true, "session_status": true, "sessions_history": true,
-	"cron": true, // see agyCronRefusal
+	"cron": true, // see agyCallRefusal
 }
 
 // agyAllowsTool reports whether the caller may use a tool of GoClaw's own; true
-// for every caller that is not agy.
+// for every caller that is not agy. Without an agent agy may use nothing: there
+// is nobody whose rights could be checked.
 func agyAllowsTool(ctx context.Context, name string) bool {
 	l, agy := ctx.Value(agyLimitsKey{}).(AgyLimits)
-	return !agy || agyBridgeTools[name] && !(name == "cron" && l.CronCommands)
+	return !agy || store.AgentIDFromContext(ctx) != uuid.Nil && agyBridgeTools[name] && !(name == "cron" && l.CronCommands)
 }
 
 var agyHiddenServers sync.Map // servers already logged
@@ -72,7 +85,9 @@ func agyExternalTools(ctx context.Context, all []tools.Tool) []tools.Tool {
 			continue
 		}
 		if slices.Contains(l.ExternalServers, bt.ServerName()) {
-			out = append(out, t)
+			if agyMayUseExternal(l.ExternalTools[bt.ServerName()], bt.OriginalName()) {
+				out = append(out, t)
+			}
 		} else if _, logged := agyHiddenServers.LoadOrStore(bt.ServerName(), true); !logged {
 			slog.Warn("mcp.bridge: external server is not in providers.agy_cli.bridge_mcp_servers, agy cannot use it",
 				"server", bt.ServerName())
@@ -81,15 +96,56 @@ func agyExternalTools(ctx context.Context, all []tools.Tool) []tools.Tool {
 	return out
 }
 
+var (
+	toolNameWord = regexp.MustCompile(`[A-Z]+[a-z0-9]*|[a-z0-9]+`)
+	readingVerbs = []string{"get", "list", "search", "read", "count", "find", "fetch", "lookup", "query", "aggregate",
+		"describe", "show", "view"}
+	writingVerbs = []string{"create", "write", "update", "delete", "unlink", "remove", "add", "set", "edit", "insert",
+		"upsert", "patch", "put", "post", "replace", "clear", "reset", "archive", "cancel", "approve", "confirm",
+		"validate", "execute", "exec", "run", "call", "invoke", "send", "reply", "submit", "upload", "import", "save",
+		"sync", "move", "copy", "mark", "toggle", "apply", "start", "stop", "end", "link", "log", "register", "publish",
+		"enable", "disable", "and", "or"}
+)
+
+// agyMayUseExternal reports whether agy may use a tool of a listed server. What
+// the lists do not name goes by its name: it must start with a verb that reads
+// and hold none that writes. A name that says neither is refused.
+func agyMayUseExternal(rules config.AgyMCPToolRules, name string) bool {
+	if slices.Contains(rules.Deny, name) {
+		return false
+	}
+	if slices.Contains(rules.Allow, name) {
+		return true
+	}
+	words := toolNameWord.FindAllString(name, -1)
+	for i, w := range words {
+		words[i] = strings.ToLower(w)
+	}
+	return len(words) > 0 && slices.Contains(readingVerbs, words[0]) &&
+		!slices.ContainsFunc(words, func(w string) bool { return slices.Contains(writingVerbs, w) })
+}
+
 // agyCronFields are the fields of a cron job agy may set. Others are refused:
 // a job can name another agent or model provider, which may run commands, or be
 // a command itself.
 var agyCronFields = []string{"name", "schedule", "message", "deliver", "channel", "to",
 	"deliverChannel", "deliverTo", "deleteAfterRun", "enabled", "stateless"}
 
-// agyCronRefusal returns why a cron call from agy is refused, "" when it is not.
-func agyCronRefusal(ctx context.Context, name string, args map[string]any) string {
-	if _, agy := ctx.Value(agyLimitsKey{}).(AgyLimits); !agy || name != "cron" {
+// agyCallRefusal returns why a call from agy is refused for what it asks, ""
+// when it is not.
+func agyCallRefusal(ctx context.Context, name string, args map[string]any) string {
+	if _, agy := ctx.Value(agyLimitsKey{}).(AgyLimits); !agy {
+		return ""
+	}
+	if name == "write_file" || name == "edit" {
+		// Agents may change it otherwise, but it is one file for all their users
+		// and tells the agent what to do on its own.
+		path, _ := args["path"].(string)
+		if filepath.Base(path) == bootstrap.HeartbeatFile && store.AgentTypeFromContext(ctx) != store.AgentTypeOpen {
+			return bootstrap.HeartbeatFile + " is shared by every user of this agent and cannot be changed here"
+		}
+	}
+	if name != "cron" {
 		return ""
 	}
 	for _, part := range []string{"job", "patch"} {

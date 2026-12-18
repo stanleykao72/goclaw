@@ -110,9 +110,9 @@ func TestAgyCLITellsAgyAboutTheBridge(t *testing.T) {
 	p.Chat(context.Background(), askWith(map[string]any{OptSessionKey: "without"}))
 	p.writeBridgeConfig = func(map[string]any) (string, error) { return "", nil }
 	p.SetBridge(&fakeBridgeListeners{}, "token")
-	p.Chat(context.Background(), askWith(map[string]any{OptSessionKey: "with"}))
+	p.Chat(context.Background(), askWith(map[string]any{OptSessionKey: "with", OptAgentID: "11111111-1111-1111-1111-111111111111"}))
 	p.DenyBridgeTools("cron")
-	p.Chat(context.Background(), askWith(map[string]any{OptSessionKey: "denied"}))
+	p.Chat(context.Background(), askWith(map[string]any{OptSessionKey: "denied", OptAgentID: "11111111-1111-1111-1111-111111111111"}))
 	if d := (*opened)[2].BridgeDenied; len(d) != 1 || d[0] != "cron" {
 		t.Errorf("denied=%v", d)
 	}

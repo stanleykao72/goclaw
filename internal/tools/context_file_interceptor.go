@@ -234,6 +234,12 @@ func (b *ContextFileInterceptor) WriteFile(ctx context.Context, path, content st
 		return true, err
 	}
 
+	// Which files are shared depends on the agent type, so without one nothing is
+	// written: the fallback below would change them for every user.
+	if agentType != store.AgentTypeOpen && agentType != store.AgentTypePredefined {
+		return true, fmt.Errorf("this file (%s) cannot be changed here: the agent's type is not known", fileName)
+	}
+
 	// Predefined agent: block writes to shared files (only USER.md + HEARTBEAT.md allowed).
 	// Exception: SOUL.md and CAPABILITIES.md are allowed when self_evolve is enabled.
 	if agentType == store.AgentTypePredefined && fileName != bootstrap.UserFile && fileName != bootstrap.HeartbeatFile {

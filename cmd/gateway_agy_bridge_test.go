@@ -36,7 +36,7 @@ func TestWireAgyBridgeDeniesCommandCrons(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second) // the stand-in never answers
 		_, _ = agy.Chat(ctx, providers.ChatRequest{Messages: []providers.Message{{Role: "user", Content: "q"}},
-			Options: map[string]any{providers.OptSessionKey: "k"}})
+			Options: map[string]any{providers.OptSessionKey: "k", providers.OptAgentID: "11111111-1111-1111-1111-111111111111"}})
 		cancel()
 		_ = agy.Close()
 		listeners.CloseAll()

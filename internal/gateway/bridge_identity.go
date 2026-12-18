@@ -88,6 +88,13 @@ func injectBridgeIdentity(ctx context.Context, id ResolvedIdentity, agentStore s
 				// bridge otherwise injects only the agent UUID, leaving the key empty
 				// -> session tools fail with "agent context required".
 				ctx = tools.WithToolAgentKey(ctx, ag.AgentKey)
+				// As the agent loop does: the kind of agent decides which context
+				// files (SOUL.md, AGENTS.md, ...) are a user's own and which are
+				// shared by all its users and not theirs to change.
+				ctx = store.WithAgentType(ctx, ag.AgentType)
+				if ag.ParseSelfEvolve() {
+					ctx = store.WithSelfEvolve(ctx, true)
+				}
 				// Propagate the per-agent memory backend ("db" | "vault")
 				// so bridge memory tools (write_file/read_file/list_files/
 				// memory_search/memory_get on MEMORY.md & the vault layout)

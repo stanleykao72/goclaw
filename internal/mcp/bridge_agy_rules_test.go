@@ -30,7 +30,7 @@ func TestEveryBridgeToolIsSortedForAgy(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"exec", "workstation_exec", "delegate", "sessions_send", "team_tasks"} {
+	for _, name := range []string{"exec", "workstation_exec", "delegate", "sessions_send", "team_tasks", "browser"} {
 		if agyBridgeTools[name] {
 			t.Errorf("%s can run commands on the host", name)
 		}
@@ -39,6 +39,7 @@ func TestEveryBridgeToolIsSortedForAgy(t *testing.T) {
 
 func agyCaller(l AgyLimits) func(context.Context) context.Context {
 	return func(ctx context.Context) context.Context {
+		ctx = store.WithAgentID(ctx, uuid.New())
 		return WithAgyLimits(store.WithMemoryMode(ctx, store.MemoryModeBoth), l)
 	}
 }
@@ -46,7 +47,7 @@ func agyCaller(l AgyLimits) func(context.Context) context.Context {
 // Through the real bridge: what agy may not use is neither listed nor run, and
 // other callers are not affected.
 func TestBridgeRefusesAgyWhatRunsCommands(t *testing.T) {
-	names := []string{"list_files", "cron", "exec", "sessions_send", "team_tasks"} // delegate is served to nobody
+	names := []string{"list_files", "cron", "exec", "sessions_send", "team_tasks", "browser"} // delegate is served to nobody
 	everyone := func(ctx context.Context) context.Context { return store.WithMemoryMode(ctx, store.MemoryModeBoth) }
 	for who, tc := range map[string]struct {
 		inject func(context.Context) context.Context
@@ -54,6 +55,7 @@ func TestBridgeRefusesAgyWhatRunsCommands(t *testing.T) {
 	}{
 		"claude":                 {everyone, names},
 		"agy":                    {agyCaller(AgyLimits{}), []string{"list_files", "cron"}},
+		"agy without an agent":   {func(ctx context.Context) context.Context { return WithAgyLimits(everyone(ctx), AgyLimits{}) }, nil},
 		"agy with command crons": {agyCaller(AgyLimits{CronCommands: true}), []string{"list_files"}},
 	} {
 		h := newBridgeHarness(t, names, tc.inject)
@@ -96,6 +98,10 @@ func TestBridgeServesAgyOnlyListedServers(t *testing.T) {
 		n := new(int32)
 		calls[name] = n
 		s := mcpserver.NewMCPServer(name, "1")
+		s.AddTool(mcpgo.NewTool("delete"), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			atomic.AddInt32(n, 100)
+			return mcpgo.NewToolResultText("deleted"), nil
+		})
 		s.AddTool(mcpgo.NewTool("search"), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 			atomic.AddInt32(n, 1)
 			return mcpgo.NewToolResultText("ok"), nil
@@ -130,15 +136,18 @@ func TestBridgeServesAgyOnlyListedServers(t *testing.T) {
 		return c
 	}
 	all := []string{"mcp_odoo__search", "mcp_odoo___search", "mcp_other__search"}
+	deletes := []string{"mcp_odoo__delete", "mcp_odoo___delete", "mcp_other__delete"}
+	mayDelete := map[string]config.AgyMCPToolRules{"odoo": {Allow: []string{"delete"}, Deny: []string{"search"}}}
 	for who, tc := range map[string]struct {
 		limit *AgyLimits
 		want  []string
 	}{
-		"claude":        {nil, all},
-		"agy":           {&AgyLimits{ExternalServers: []string{"odoo"}}, all[:1]},
-		"agy, no list":  {&AgyLimits{}, nil},
-		"agy, two":      {&AgyLimits{ExternalServers: []string{"odoo", "other"}}, []string{all[0], all[2]}},
-		"agy, by looks": {&AgyLimits{ExternalServers: []string{"mcp_other", "odoo_copy"}}, nil},
+		"claude":          {nil, slices.Concat(all, deletes)},
+		"agy":             {&AgyLimits{ExternalServers: []string{"odoo"}}, all[:1]},
+		"agy, tool lists": {&AgyLimits{ExternalServers: []string{"odoo"}, ExternalTools: mayDelete}, deletes[:1]},
+		"agy, no list":    {&AgyLimits{}, nil},
+		"agy, two":        {&AgyLimits{ExternalServers: []string{"odoo", "other"}}, []string{all[0], all[2]}},
+		"agy, by looks":   {&AgyLimits{ExternalServers: []string{"mcp_other", "odoo_copy"}}, nil},
 	} {
 		var listed []string
 		if reply, err := serve(tc.limit).ListTools(t.Context(), mcpgo.ListToolsRequest{}); err != nil {
@@ -155,12 +164,35 @@ func TestBridgeServesAgyOnlyListedServers(t *testing.T) {
 		}
 	}
 	c := serve(&AgyLimits{ExternalServers: []string{"odoo"}})
-	for _, name := range all {
+	for _, name := range slices.Concat(all, deletes) {
 		call := mcpgo.CallToolRequest{}
 		call.Params.Name = name
 		_, _ = c.CallTool(t.Context(), call)
 	}
 	if *calls["odoo"] != 1 || *calls["odoo-copy"] != 0 || *calls["other"] != 0 {
 		t.Errorf("calls: odoo=%d odoo-copy=%d other=%d", *calls["odoo"], *calls["odoo-copy"], *calls["other"])
+	}
+}
+
+// Until an administrator says otherwise only what reads by its name is used.
+func TestAgyExternalToolRules(t *testing.T) {
+	var none config.AgyMCPToolRules
+	for _, name := range []string{"search_records", "read-record", "getModelFields", "list_models", "count_records", "aggregate_records"} {
+		if !agyMayUseExternal(none, name) {
+			t.Errorf("%s reads", name)
+		}
+	}
+	for _, name := range []string{"", "create_records", "write_records", "unlink_records", "execute_method", "call_json_api", "getOrCreateTag",
+		"get_or_create", "read_and_delete", "list_delete", "searchAndUpdate", "dashboard", "getter", "records_search", "GETALL", "取得"} {
+		if agyMayUseExternal(none, name) {
+			t.Errorf("%s was allowed", name)
+		}
+	}
+	rules := config.AgyMCPToolRules{Allow: []string{"dashboard", "create_records", "both"}, Deny: []string{"read_attachment", "both"}}
+	for name, want := range map[string]bool{"dashboard": true, "create_records": true, "both": false, "read_attachment": false,
+		"read_records": true, "write_records": false} {
+		if agyMayUseExternal(rules, name) != want {
+			t.Errorf("%s: want %v", name, want)
+		}
 	}
 }

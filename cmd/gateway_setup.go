@@ -31,6 +31,14 @@ import (
 	"github.com/nextlevelbuilder/goclaw/pkg/protocol"
 )
 
+// gatewayOwnFiles are the gateway's files and directories in the workspace
+// root. An agent that shares the root must not read or send them.
+var gatewayOwnFiles = []string{
+	"config.json", "memory.db", "memory.db-wal", "memory.db-shm",
+	"goclaw.db", "goclaw.db-wal", "goclaw.db-shm",
+	"memory/", "delegate/",
+}
+
 // setupToolRegistry creates the tool registry and registers all tools.
 // Returns the registry, exec approval manager, MCP manager, sandbox manager,
 // browser manager (caller must defer Close), web fetch tool, TTS tool,
@@ -277,14 +285,9 @@ func setupToolRegistry(
 	}
 	// read_file: allow .media/ access (uploaded documents accessed via AllowPaths
 	// for backward compat; new uploads go to per-user .uploads/ within workspace).
-	readFileDenyPaths := []string{
-		"config.json", "memory.db", "memory.db-wal", "memory.db-shm",
-		"goclaw.db", "goclaw.db-wal", "goclaw.db-shm",
-		"memory/", "delegate/",
-	}
 	if rf, ok := toolsReg.Get("read_file"); ok {
 		if t, ok := rf.(*tools.ReadFileTool); ok {
-			t.DenyPaths(readFileDenyPaths...)
+			t.DenyPaths(gatewayOwnFiles...)
 		}
 	}
 	if wf, ok := toolsReg.Get("write_file"); ok {

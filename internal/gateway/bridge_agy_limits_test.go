@@ -4,6 +4,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -46,7 +47,7 @@ func TestBridgeSessionListenerAppliesAgyLimits(t *testing.T) {
 	listeners := NewBridgeSessionListeners(bridge, "gw-token", nil, (&Server{cfg: cfg}).agyLimits)
 	for _, commands := range []bool{false, true} {
 		cfg.Cron.CommandEnabled = commands
-		url, closer, err := listeners.Start(ResolvedIdentity{UserID: "u"})
+		url, closer, err := listeners.Start(ResolvedIdentity{AgentID: uuid.New(), UserID: "u"})
 		if err != nil {
 			t.Fatal(err)
 		}

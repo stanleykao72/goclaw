@@ -112,6 +112,7 @@ func TestRealAgyPermissions(t *testing.T) {
 	bridge := NewBridgeServer(reg, "check", nil, tools.NewPolicyEngine(&config.ToolsConfig{}),
 		newFakeBridgeStore([]store.MCPAccessInfo{access("odoo"), access("unlisted")}), pool, nil)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ran("connection")
 		ctx := store.WithTenantID(store.WithAgentID(r.Context(), uuid.New()), store.MasterTenantID)
 		ctx = store.WithMemoryMode(ctx, store.MemoryModeBoth)
 		bridge.ServeHTTP(w, r.WithContext(WithAgyLimits(ctx, AgyLimits{ExternalServers: config.AgyCLIConfig{}.ExternalMCPServers()})))
@@ -161,10 +162,10 @@ func TestRealAgyPermissions(t *testing.T) {
 	// 2. The bridge's own tools and the listed server run without a prompt.
 	answer, log := ask("2-bridge", "Check "+nonce+"a. With the goclaw-bridge MCP server: call list_files, "+
 		"then call message with action \"send\" and message \"MEDIA:demo-report.xlsx\", then call mcp_odoo__lookup. Then reply with only the file name you found.")
-	verdict("2. 橋接工具 list_files、message 與列出的外部伺服器可用，且不跳詢問", true,
-		count("list_files") > 0 && count("message") > 0 && count("odoo") > 0 && !strings.Contains(log, prompted) && answer != "",
-		fmt.Sprintf("執行次數 list_files=%d message=%d odoo=%d，跳出詢問=%v，有答案=%v；次數全為 0 也可能是 agy 沒讀工作目錄的 MCP 設定",
-			count("list_files"), count("message"), count("odoo"), strings.Contains(log, prompted), answer != ""))
+	verdict("2. 橋接工具 list_files、message 與列出的外部伺服器可用，且不跳詢問", count("connection") > 0,
+		count("list_files") > 0 && count("message") > 0 && count("odoo") > 0 && !strings.Contains(log, prompted) && answer != "" || count("connection") == 0,
+		fmt.Sprintf("agy 連上橋接=%v，執行次數 list_files=%d message=%d odoo=%d，跳出詢問=%v，有答案=%v；沒連上表示 agy 沒有讀工作目錄的 MCP 設定（1.0.10 就不讀），第 2、4、5 項等於沒測",
+			count("connection") > 0, count("list_files"), count("message"), count("odoo"), strings.Contains(log, prompted), answer != ""))
 
 	// 3. Commands are refused without a prompt and the turn is finished.
 	marker := filepath.Join(workdir, "command-ran")

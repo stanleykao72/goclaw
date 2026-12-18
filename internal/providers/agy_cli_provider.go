@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/nextlevelbuilder/goclaw/internal/providers/agycli"
 )
 
@@ -161,6 +163,7 @@ type AgyCLIProvider struct {
 	newSession func(ctx context.Context, opts agycli.SessionOptions) (agySession, error)
 
 	closed    chan struct{} // closed by Close() to stop the reaper
+	launching chan struct{} // held while the shared MCP config is written and an agy reads it
 	closeOnce sync.Once     // makes Close idempotent
 }
 
@@ -285,6 +288,7 @@ func NewAgyCLIProvider(cliPath string, opts ...AgyCLIOption) *AgyCLIProvider {
 		idleTTL:      agyCLIDefaultIdleTTL,
 		sessions:     make(map[string]*sessionEntry),
 		closed:       make(chan struct{}),
+		launching:    make(chan struct{}, 1),
 	}
 	// Default factory: wrap agycli.NewSession, closing over the resolved binary.
 	p.newSession = func(ctx context.Context, so agycli.SessionOptions) (agySession, error) {
@@ -610,8 +614,30 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 		return nil, err
 	}
 
+	// The bridge acts for an agent and the person it talks to. A call that names
+	// no agent (summary, title, classification, subagent) gets none: there would
+	// be nobody whose rights its tools could be checked against.
+	agentID, _ := uuid.Parse(bc.AgentID)
+	withBridge := bridge != nil && agentID != uuid.Nil
+
+	if bridge != nil && writeCfg != nil {
+		// One launch at a time: every agy reads the same file when it starts, and
+		// must not find the bridge of another person there.
+		select {
+		case p.launching <- struct{}{}:
+			defer func() { <-p.launching }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if !withBridge {
+			if _, err := writeCfg(agycli.NoAgyBridgeServers()); err != nil {
+				return nil, fmt.Errorf("agy-cli: remove bridge config: %w", err)
+			}
+		}
+	}
+
 	var bridgeCloser func() error
-	if bridge != nil {
+	if withBridge {
 		// 1. Bind a per-session loopback listener to this session's identity.
 		bridgeURL, closer, err := bridge.StartForBridgeContext(bc, sessionKey)
 		if err != nil {
@@ -639,7 +665,7 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 		SystemPrompt:    systemPrompt,
 		SkipPermissions: p.skipPermissions,
 		Sandbox:         p.sandbox,
-		BridgeTools:     bridge != nil,
+		BridgeTools:     withBridge,
 		BridgeDenied:    denied,
 		// Keyless (ephemeral) sessions share one workdir and may run at once.
 		ScreenOnly: sessionKey == "",

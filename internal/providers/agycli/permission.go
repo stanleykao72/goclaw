@@ -204,15 +204,17 @@ const agyBridgeDirective = "\n\n# Files and commands\n" +
 const bridgeToolRule = "mcp(" + bridgeServerName + "/*)"
 
 // BridgeToolsDenied are the bridge tools that can run commands on the host,
-// directly or through another agent. The bridge itself refuses them to agy, and
+// directly or through another agent, or act from inside the host's network
+// (browser). The bridge itself refuses them to agy, and
 // every tool or external server not listed there (internal/mcp, bridge_agy.go);
 // these rules say so to agy as well. agy applies deny before allow.
-var BridgeToolsDenied = []string{"exec", "workstation_exec", "delegate", "sessions_send", "team_tasks"}
+var BridgeToolsDenied = []string{"exec", "workstation_exec", "delegate", "sessions_send", "team_tasks", "browser"}
 
 // deniedRules turns off, without a prompt, what must not run in a chat session.
 // Auto mode would otherwise run some commands and edits without asking.
 func deniedRules(alsoDenied []string) []string {
-	rules := []string{"command(*)", "write_file(*)"}
+	// The MCP config holds the gateway's token.
+	rules := []string{"command(*)", "write_file(*)", "read_file(" + AgyMCPConfigPath() + ")"}
 	for _, tool := range slices.Concat(BridgeToolsDenied, alsoDenied) {
 		rules = append(rules, "mcp("+bridgeServerName+"/"+tool+")")
 	}

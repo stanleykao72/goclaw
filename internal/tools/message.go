@@ -23,6 +23,7 @@ var embeddedMediaPattern = regexp.MustCompile(`MEDIA:\S+`)
 
 // MessageTool allows the agent to proactively send messages to channels.
 type MessageTool struct {
+	deniedPrefixes []string
 	workspace      string
 	restrict       bool
 	sender         ChannelSender
@@ -36,6 +37,12 @@ type MessageTool struct {
 
 func NewMessageTool(workspace string, restrict bool) *MessageTool {
 	return &MessageTool{workspace: workspace, restrict: restrict}
+}
+
+// DenyPaths adds path prefixes, relative to the workspace root, whose files are
+// never sent as an attachment.
+func (t *MessageTool) DenyPaths(prefixes ...string) {
+	t.deniedPrefixes = append(t.deniedPrefixes, prefixes...)
 }
 
 func (t *MessageTool) SetChannelSender(s ChannelSender)               { t.sender = s }
@@ -675,6 +682,9 @@ func (t *MessageTool) resolveMediaPath(ctx context.Context, s string) (string, b
 	// by linked agents or team members without granting mutation access.
 	resolved, err := resolvePathWithAllowed(raw, workspace, restrict, allowedWithTeamWorkspace(ctx, nil))
 	if err != nil {
+		return "", false
+	}
+	if checkDeniedPath(resolved, t.workspace, t.deniedPrefixes) != nil {
 		return "", false
 	}
 
