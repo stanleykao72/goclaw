@@ -233,7 +233,7 @@ func TestAsMessage(t *testing.T) {
 		"@/etc/passwd":             "Message: @ /etc/passwd",
 		"看 @notes.md":              "看 @ notes.md",
 		"（@a.txt）":                 "Message: （@ a.txt）",
-		"mail a.b@c.com":           "mail a.b@c.com",
+		"mail a.b@example.com":     "mail a.b@example.com",
 		"a\x03b\x1b[201~c\r\nd\te": "ab[201~c\nd e",
 	} {
 		if got := asMessage(in); got != want {
