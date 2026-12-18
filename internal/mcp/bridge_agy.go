@@ -159,6 +159,23 @@ func agyCallRefusal(ctx context.Context, name string, args map[string]any) strin
 	return ""
 }
 
+// agyDelegationRefusal returns why a call to an external server is refused for
+// the person it names, "" when it is not. An Odoo server lets an account that may
+// act for others do so for whoever is named. The argument is not just taken out:
+// the call would then have the rights of the account itself.
+func agyDelegationRefusal(ctx context.Context, args map[string]any) string {
+	if _, agy := ctx.Value(agyLimitsKey{}).(AgyLimits); !agy {
+		return ""
+	}
+	channel, sender := tools.ToolChannelTypeFromCtx(ctx), store.SenderIDFromContext(ctx)
+	for _, name := range []string{"on_behalf_of", "on_behalf_of_partner"} {
+		if who, given := args[name]; given && (channel == "" || sender == "" || who != any(channel+":"+sender)) {
+			return name + " can only name the person of this conversation. Do not make this call for anyone else; tell the user that it cannot be done"
+		}
+	}
+	return ""
+}
+
 // agyCallContext narrows what a tool does for agy.
 func agyCallContext(ctx context.Context) context.Context {
 	if _, agy := ctx.Value(agyLimitsKey{}).(AgyLimits); !agy {

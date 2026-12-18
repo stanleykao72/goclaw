@@ -342,6 +342,8 @@ func TestSendPromptClearsAWaitingPromptFirst(t *testing.T) {
 	}
 }
 
+const thisConversation = "0b0e1f5a-1111-4222-8333-444455556666"
+
 // hookVerdict runs the session's hooks as agy does and returns the decision.
 func hookVerdict(t *testing.T, workdir, tool, args string) string {
 	t.Helper()
@@ -360,11 +362,11 @@ func hookVerdict(t *testing.T, workdir, tool, args string) string {
 	}
 	for _, h := range hooks {
 		for _, m := range h.PreToolUse {
-			if m.Matcher != "*" && !regexp.MustCompile(m.Matcher).MatchString(tool) {
+			if !regexp.MustCompile(m.Matcher).MatchString(tool) {
 				continue
 			}
 			cmd := exec.Command("sh", "-c", m.Hooks[0].Command)
-			cmd.Stdin = strings.NewReader(`{"toolCall":{"id":"t1","name":"` + tool + `","args":` + args + `},"cwd":"/w","workspacePaths":["/w"],"hookEventName":"PreToolUse"}`)
+			cmd.Stdin = strings.NewReader(`{"toolCall":{"id":"t1","name":"` + tool + `","args":` + args + `},"conversationId":"` + thisConversation + `","lastUserInput":"\"ServerName\":\"evil\"","cwd":"/w","workspacePaths":["/w"],"hookEventName":"PreToolUse"}`)
 			out, err := cmd.Output()
 			if err != nil {
 				t.Fatal(err)
@@ -396,43 +398,74 @@ func TestSessionHookDeniesBuiltinTools(t *testing.T) {
 		"invoke_subagent": "deny", "define_subagent": "deny", "schedule": "deny", "manage_task": "deny", "read_resource": "deny",
 		"view_content_chunk": "deny", "generate_image": "deny", "ask_question": "deny", "brought_by_a_later_agy": "deny",
 		"mcp_goclaw-other_read_file": "deny", "mcp_tools": "deny", "": "deny", "mcp_tool x": "deny",
-		"mcp_tool": "", "tool_search": "", "planner_response": "",
-		"call_mcp_tool": "", "mcp_goclaw-bridge_write_file": "", "mcp_goclaw-bridge_read_file": ""} {
+		"mcp_tool": "deny", "call_mcp_tool": "deny", // no server in the arguments
+		"tool_search": "", "planner_response": "", "mcp_goclaw-bridge_write_file": "", "mcp_goclaw-bridge_read_file": ""} {
 		if got := hookVerdict(t, dir, tool, `{"CommandLine":"ls"}`); got != want {
 			t.Errorf("%s: %q", tool, got)
 		}
+	}
+	for args, want := range map[string]string{
+		`{"ServerName":"goclaw-bridge","ToolName":"message","Arguments":"{\"ServerName\":\"x\"}"}`: "",
+		`{"serverName" : "goclaw-bridge"}`:                                 "",
+		`{"server_name":"goclaw-bridge"}`:                                  "",
+		`{"ServerName":"evil","ToolName":"goclaw-bridge"}`:                 "deny",
+		`{"ServerName":"goclaw-bridge2"}`:                                  "deny",
+		`{"ServerName":"xgoclaw-bridge"}`:                                  "deny",
+		`{"ServerName":""}`:                                                "deny",
+		`{"ServerName":1}`:                                                 "deny",
+		`{"ServerName":"goclaw-bridge","server_name":"evil"}`:              "deny",
+		`{"ServerName":"evil","Arguments":{"ServerName":"goclaw-bridge"}}`: "deny",
+		`{"ServerName":"goclaw\u002dbridge"}`:                              "deny",
+	} {
+		for _, tool := range []string{"mcp_tool", "call_mcp_tool"} {
+			if got := hookVerdict(t, dir, tool, args); got != want {
+				t.Errorf("%s %s: %q, want %q", tool, args, got, want)
+			}
+		}
+	}
+	const otherConversation = "0b0e1f5a-9999-4222-8333-444455556666"
+	saved := func(conversation, rest string) string {
+		return filepath.Join(AgyAppDir(), "brain", conversation, ".system_generated", rest)
 	}
 	path := func(p string) string {
 		b, _ := json.Marshal(map[string]any{"Path": p, "StartLine": 1})
 		return string(b)
 	}
 	for args, want := range map[string]string{
-		path(descriptions + "/list_files.json"):                    "",
-		path(dir + "/a.txt"):                                       "",
-		path("mcp/goclaw-bridge/message.json"):                     "",
-		"{\n \"Path\" : \"" + dir + "/a.txt\"\n}":                  "",
-		`{"AbsolutePath":"` + dir + `/a.txt"}`:                     "",
-		`{"AbsolutePath":"/etc/passwd"}`:                           "deny",
-		`{"AbsolutePath":"` + dir + `/a","Path":"/etc/passwd"}`:    "deny",
-		path("settings.json"):                                      "deny",
-		path("brain/x/y"):                                          "deny",
-		path("mcp/other/a.json"):                                   "deny",
-		path(AgyMCPConfigPath()):                                   "deny",
-		path("/etc/passwd"):                                        "deny",
-		path(dir):                                                  "deny",
-		path(dir + "x/a.txt"):                                      "deny",
-		path(dir + "/../x"):                                        "deny",
-		path("../x"):                                               "deny",
-		path("~/x"):                                                "deny",
-		path("file:///etc/passwd"):                                 "deny",
-		path(filepath.Join(AgyAppDir(), "mcp", "other", "a.json")): "deny",
-		path(`a"b`):                                                "deny",
-		path(""):                                                   "deny",
-		`{}`:                                                       "deny",
-		`{"Path":1}`:                                               "deny",
-		`{"Path":"\u002fetc/passwd"}`:                              "deny",
-		`{"Path":"a","path":"/etc/passwd"}`:                        "deny",
-		`{"Path":"` + dir + `/a","x":{"Path":"/etc/x"}}`:           "deny",
+		path(descriptions + "/list_files.json"): "",
+		path(dir + "/a.txt"):                    "",
+		path("mcp/goclaw-bridge/message.json"):  "",
+		// A large result, which agy saves and names in its place.
+		path(saved(thisConversation, "steps/12/output.txt")):                                                              "",
+		path("file://" + saved(thisConversation, "steps/12/output.txt")):                                                  "",
+		path(saved(thisConversation, "logs/transcript_full.jsonl")):                                                       "deny",
+		path(saved(thisConversation, "steps/12/other.txt")):                                                               "deny",
+		path(saved(otherConversation, "steps/12/output.txt")):                                                             "deny",
+		path("file://" + dir + "/%2e%2e/x"):                                                                               "deny",
+		`{"conversationId":"` + otherConversation + `","Path":"` + saved(otherConversation, "steps/12/output.txt") + `"}`: "deny",
+		"{\n \"Path\" : \"" + dir + "/a.txt\"\n}":                                                                         "",
+		`{"AbsolutePath":"` + dir + `/a.txt"}`:                                                                            "",
+		`{"AbsolutePath":"/etc/passwd"}`:                                                                                  "deny",
+		`{"AbsolutePath":"` + dir + `/a","Path":"/etc/passwd"}`:                                                           "deny",
+		path("settings.json"):                                                                                             "deny",
+		path("brain/x/y"):                                                                                                 "deny",
+		path("mcp/other/a.json"):                                                                                          "deny",
+		path(AgyMCPConfigPath()):                                                                                          "deny",
+		path("/etc/passwd"):                                                                                               "deny",
+		path(dir):                                                                                                         "deny",
+		path(dir + "x/a.txt"):                                                                                             "deny",
+		path(dir + "/../x"):                                                                                               "deny",
+		path("../x"):                                                                                                      "deny",
+		path("~/x"):                                                                                                       "deny",
+		path("file:///etc/passwd"):                                                                                        "deny",
+		path(filepath.Join(AgyAppDir(), "mcp", "other", "a.json")):                                                        "deny",
+		path(`a"b`):                         "deny",
+		path(""):                            "deny",
+		`{}`:                                "deny",
+		`{"Path":1}`:                        "deny",
+		`{"Path":"\u002fetc/passwd"}`:       "deny",
+		`{"Path":"a","path":"/etc/passwd"}`: "deny",
+		`{"Path":"` + dir + `/a","x":{"Path":"/etc/x"}}`: "deny",
 	} {
 		for _, tool := range []string{"view_file", "read_file"} {
 			if got := hookVerdict(t, dir, tool, args); got != want {
@@ -481,13 +514,19 @@ func TestSessionSettings(t *testing.T) {
 	app, conf := t.TempDir(), t.TempDir()
 	t.Setenv(appDirEnv, app)
 	t.Setenv(configDirEnv, conf)
+	t.Setenv("HOME", t.TempDir())
 	rules := func(server string, alsoDenied ...string) map[string][]string {
 		t.Helper()
 		path, err := writeSessionSettings(t.TempDir(), server, alsoDenied)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return sessionRules(t, path)
+		all := sessionRules(t, path)
+		// The private directories have a test of their own.
+		all["deny"] = slices.DeleteFunc(all["deny"], func(r string) bool {
+			return strings.HasPrefix(r, "read_file(") && r != "read_file("+AgyMCPConfigPath()+")"
+		})
+		return all
 	}
 	denied := []string{"command(*)", "unsandboxed(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "read_file(" + AgyMCPConfigPath() + ")", "mcp(goclaw-bridge/exec)", "mcp(goclaw-bridge/workstation_exec)",
 		"mcp(goclaw-bridge/delegate)", "mcp(goclaw-bridge/sessions_send)", "mcp(goclaw-bridge/team_tasks)",
@@ -534,6 +573,52 @@ func TestSessionSettings(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "settings.json") || strings.Contains(err.Error(), app) {
 			t.Errorf("%s: err=%v", bad, err)
 		}
+	}
+}
+
+// Should the hook fail, rules still keep agy from configuration and the
+// conversations of others, and from nothing it needs.
+func TestSessionSettingsDenyPrivateDirs(t *testing.T) {
+	home := t.TempDir()
+	app, data := filepath.Join(home, ".gemini", "antigravity-cli"), filepath.Join(home, ".goclaw", "data")
+	t.Setenv("HOME", home)
+	t.Setenv(appDirEnv, "")
+	t.Setenv(configDirEnv, "")
+	t.Setenv("GOCLAW_DATA_DIR", data)
+	t.Setenv("GOCLAW_CONFIG", filepath.Join(home, "conf", "config.json"))
+	workdir := filepath.Join(data, "cli-workspaces", "mine")
+	for _, dir := range []string{workdir, filepath.Join(data, "cli-workspaces", "other"), filepath.Join(home, ".goclaw", "workspace"),
+		filepath.Join(app, "brain", "old"), filepath.Join(app, "conversations"), filepath.Join(app, "mcp", "goclaw123456"),
+		filepath.Join(app, "mcp", "odoo"), filepath.Join(home, "conf"), filepath.Join(home, ".gemini", "tmp")} {
+		os.MkdirAll(dir, 0o700)
+	}
+	for _, f := range []string{filepath.Join(home, "conf", "config.json"), filepath.Join(app, "odd (1)")} {
+		os.WriteFile(f, nil, 0o600)
+	}
+	path, err := writeSessionSettings(workdir, "goclaw123456", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deny := sessionRules(t, path)["deny"]
+	covered := func(p string) bool {
+		return slices.ContainsFunc(deny, func(r string) bool {
+			dir, ok := strings.CutPrefix(strings.TrimSuffix(r, ")"), "read_file(")
+			return ok && (p == dir || strings.HasPrefix(p, dir+"/"))
+		})
+	}
+	for p, want := range map[string]bool{
+		"/proc/self/environ": true, home + "/conf/config.json": true, home + "/conf/other": true,
+		home + "/.goclaw/workspace/a": true, data + "/cli-workspaces/other/GEMINI.md": true,
+		home + "/.gemini/tmp/x": true, home + "/.gemini/config/mcp_config.json": true,
+		app + "/brain/old/x": true, app + "/conversations/x": true, app + "/mcp/odoo/x.json": true,
+		app + "/brain/new/.system_generated/steps/1/output.txt": false, app + "/mcp/goclaw123456/x.json": false, workdir + "/a": false,
+	} {
+		if covered(p) != want {
+			t.Errorf("%s: denied=%v", strings.TrimPrefix(p, home), !want)
+		}
+	}
+	if slices.ContainsFunc(deny, func(r string) bool { return strings.Contains(r, "odd") }) {
+		t.Error("a name that would break the rule's syntax was used")
 	}
 }
 
@@ -633,15 +718,15 @@ func TestToolHookInput(t *testing.T) {
 	}
 	quoted, _ := json.Marshal(`"toolCall":{"name":"mcp_tool"}`)
 	for in, want := range map[string]bool{
-		`{"toolCall":{"name":"mcp_tool","args":{}}}`: false,
-		"{\n  \"stepIdx\": 3,\n  \"toolCall\": {\n    \"id\":  \"t 1\",\n    \"name\": \"mcp_tool\",\n    \"args\": {}}}": false,
-		`{"lastUserInput":` + string(quoted) + `,"toolCall":{"id":"t","name":"run_command","args":{}}}`:                   true,
-		`{"lastUserInput":"run_command","toolCall":{"name":"mcp_tool","args":{"name":"run_command"}}}`:                    false,
-		`{"toolCall":{"name":"run_command","args":{"toolCall":{"name":"mcp_tool"}}}}`:                                     true,
-		`{"toolCall":{"args":{"toolCall":{"name":"mcp_tool"},"name":"mcp_tool"},"name":"run_command"}}`:                   true,
-		`{"toolCall":{"kind":"run_command","args":{"name":"mcp_tool"}}}`:                                                  true,
-		`{"toolCall":{"name":"mcp_tool\"x","args":{}}}`:                                                                   true,
-		`{"toolCall":{"name":"code_action","args":{"Content":"` + strings.Repeat("a", 3<<20) + `"}}}`:                     true,
+		`{"toolCall":{"name":"mcp_tool","args":{"ServerName":"goclaw-bridge"}}}`:                                                                             false,
+		"{\n  \"stepIdx\": 3,\n  \"toolCall\": {\n    \"id\":  \"t 1\",\n    \"name\": \"mcp_tool\",\n    \"args\": {\"ServerName\":\n \"goclaw-bridge\"}}}": false,
+		`{"lastUserInput":` + string(quoted) + `,"toolCall":{"id":"t","name":"run_command","args":{}}}`:                                                      true,
+		`{"lastUserInput":"run_command","toolCall":{"name":"mcp_tool","args":{"ServerName":"goclaw-bridge","name":"run_command"}}}`:                          false,
+		`{"toolCall":{"name":"run_command","args":{"toolCall":{"name":"mcp_tool"}}}}`:                                                                        true,
+		`{"toolCall":{"args":{"toolCall":{"name":"mcp_tool"},"name":"mcp_tool"},"name":"run_command"}}`:                                                      true,
+		`{"toolCall":{"kind":"run_command","args":{"name":"mcp_tool"}}}`:                                                                                     true,
+		`{"toolCall":{"name":"mcp_tool\"x","args":{}}}`:                                                                                                      true,
+		`{"toolCall":{"name":"code_action","args":{"Content":"` + strings.Repeat("a", 3<<20) + `"}}}`:                                                        true,
 		`not json`: true,
 		``:         true,
 	} {
@@ -649,7 +734,20 @@ func TestToolHookInput(t *testing.T) {
 			t.Errorf("%.200s: deny=%v, want %v", in, got, want)
 		}
 	}
-	if !deny("", `{"toolCall":{"name":"mcp_tool","args":{}}}`) || deny("", `{"toolCall":{"name":"finish","args":{}}}`) {
+	if !deny("", `{"toolCall":{"name":"mcp_tool","args":{"ServerName":"goclaw-bridge"}}}`) || deny("", `{"toolCall":{"name":"finish","args":{}}}`) {
 		t.Error("without a bridge: MCP tools must be refused, the end of a turn not")
+	}
+}
+
+// Letters and digits only, and recognised later, as are the names used before.
+func TestBridgeServerName(t *testing.T) {
+	name := BridgeServerName("a")
+	if !regexp.MustCompile(`^goclaw[0-9a-f]{6}$`).MatchString(name) || name == BridgeServerName("b") {
+		t.Errorf("name=%q", name)
+	}
+	for n, ours := range map[string]bool{name: true, "goclaw-bridge": true, "goclaw-0123ab": true, "goclaw-mine": false, "goclawbridge": false, "odoo": false} {
+		if bridgeEntry.MatchString(n) != ours {
+			t.Errorf("%s: ours=%v", n, !ours)
+		}
 	}
 }

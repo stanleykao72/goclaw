@@ -55,14 +55,15 @@ func AgyMCPConfigPath() string {
 // file, the key under "mcpServers". Every session has a name of its own and is
 // allowed that server only: agy may read the shared file after another session
 // has written it, and must then not act as the person that session is for. seed
-// tells the sessions apart. Short, as tool names have a limited length.
+// tells the sessions apart. Short, as tool names have a limited length, and letters
+// and digits only, which agy has no reason to change in the name of a tool.
 func BridgeServerName(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
-	return "goclaw-" + hex.EncodeToString(sum[:3])
+	return "goclaw" + hex.EncodeToString(sum[:3])
 }
 
-// bridgeEntry matches the names above and the one earlier versions used.
-var bridgeEntry = regexp.MustCompile(`^goclaw-(bridge|[0-9a-f]{6})$`)
+// bridgeEntry matches the names above and those earlier versions used.
+var bridgeEntry = regexp.MustCompile(`^goclaw(-bridge|-?[0-9a-f]{6})$`)
 
 // BuildAgyBridgeServers builds the static-shape server map, under name, for
 // agy's global MCP config: a single http-type entry pointing at the per-session

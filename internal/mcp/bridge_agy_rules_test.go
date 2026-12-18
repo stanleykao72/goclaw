@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -211,6 +212,83 @@ func TestAgyExternalToolRules(t *testing.T) {
 		"read_records": true, "write_records": false} {
 		if agyMayUseExternal(rules, name) != want {
 			t.Errorf("%s: want %v", name, want)
+		}
+	}
+}
+
+// The server trusts these arguments of an account that may act for others. From
+// agy they are taken only when they name the person it is talking to.
+func TestAgyActsOnlyForTheVerifiedSender(t *testing.T) {
+	const me = "lineworks:u-1"
+	as := func(channelType, sender string) context.Context {
+		return store.WithSenderID(tools.WithToolChannelType(WithAgyLimits(context.Background(), AgyLimits{}), channelType), sender)
+	}
+	for name, tc := range map[string]struct {
+		ctx     context.Context
+		value   any
+		refused bool
+	}{
+		"me":                 {as("lineworks", "u-1"), me, false},
+		"someone else":       {as("lineworks", "u-1"), "lineworks:u-2", true},
+		"other channel":      {as("telegram", "u-1"), me, true},
+		"empty":              {as("lineworks", "u-1"), "", true},
+		"no string":          {as("lineworks", "u-1"), []any{me}, true},
+		"nobody verified":    {as("lineworks", ""), "lineworks:", true},
+		"no channel":         {as("", "u-1"), ":u-1", true},
+		"not agy, unchanged": {context.Background(), "lineworks:u-2", false},
+	} {
+		for _, arg := range []string{"on_behalf_of", "on_behalf_of_partner"} {
+			if why := agyDelegationRefusal(tc.ctx, map[string]any{"model": "x", arg: tc.value}); (why != "") != tc.refused {
+				t.Errorf("%s, %s: %q", name, arg, why)
+			}
+		}
+	}
+	if why := agyDelegationRefusal(as("lineworks", "u-1"), map[string]any{"model": "x"}); why != "" {
+		t.Errorf("without the arguments: %q", why)
+	}
+}
+
+// Refused through the bridge, the call does not reach the server.
+func TestBridgeRefusesAgyDelegation(t *testing.T) {
+	var got atomic.Value
+	var calls atomic.Int32
+	s := mcpserver.NewMCPServer("odoo", "1")
+	s.AddTool(mcpgo.NewTool("search_records"), func(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		calls.Add(1)
+		got.Store(fmt.Sprint(req.GetArguments()["on_behalf_of"]))
+		return mcpgo.NewToolResultText("ok"), nil
+	})
+	ts := httptest.NewServer(mcpserver.NewStreamableHTTPServer(s))
+	t.Cleanup(ts.Close)
+	st := newFakeBridgeStore([]store.MCPAccessInfo{{Server: store.MCPServerData{BaseModel: store.BaseModel{ID: uuid.New()}, Name: "odoo",
+		Enabled: true, Transport: "streamable-http", URL: ts.URL}}})
+	pool := NewPool(PoolConfig{})
+	t.Cleanup(pool.Stop)
+	bridge := NewBridgeServer(tools.NewRegistry(), "test", nil, tools.NewPolicyEngine(&config.ToolsConfig{}), st, pool, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithTenantID(store.WithAgentID(r.Context(), uuid.New()), store.MasterTenantID)
+		ctx = store.WithSenderID(tools.WithToolChannelType(ctx, "lineworks"), "u-1")
+		bridge.ServeHTTP(w, r.WithContext(WithAgyLimits(ctx, AgyLimits{ExternalServers: []string{"odoo"}})))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := mcpclient.NewStreamableHttpClient(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	if _, err := c.Initialize(t.Context(), mcpgo.InitializeRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	for who, want := range map[string]int32{"lineworks:u-2": 0, "lineworks:u-1": 1} {
+		calls.Store(0)
+		req := mcpgo.CallToolRequest{}
+		req.Params.Name, req.Params.Arguments = "mcp_odoo__search_records", map[string]any{"on_behalf_of": who}
+		res, err := c.CallTool(t.Context(), req)
+		if err != nil || res.IsError != (want == 0) || calls.Load() != want {
+			t.Errorf("%s: calls=%d res=%v err=%v", who, calls.Load(), res, err)
+		}
+		if want == 1 && got.Load() != who {
+			t.Errorf("sent on as %v", got.Load())
 		}
 	}
 }

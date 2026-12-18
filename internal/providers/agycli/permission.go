@@ -2,6 +2,7 @@ package agycli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -245,7 +246,9 @@ const agyBridgeDirective = "\n\n# Files and commands\n" +
 	"- send a file to the user: message with action \"send\" and message \"MEDIA:<path from list_files>\"\n" +
 	"Never use the built-in run_command, write_file or edit_file: they are refused here, and so is the exec " +
 	"tool. Commands cannot be run at all; do the task another way or say that it cannot be done. The built-in read_file " +
-	"reads only the descriptions of the goclaw-bridge tools; everything else is refused."
+	"reads only the descriptions of the goclaw-bridge tools and the output.txt a large result was saved to; everything else is refused.\n" +
+	"When a result says that it was truncated, read the whole output.txt it names before you answer, or ask for less at a time. " +
+	"If you cannot, say that you have seen only a part. Never present a part as the complete result."
 
 // bridgeToolRule lets agy call the bridge's tools without asking. GoClaw checks
 // every bridge call itself, against the rights of the person who asked. It
@@ -259,11 +262,15 @@ func bridgeToolRule(server string) string { return "mcp(" + server + "/*)" }
 // these rules say so to agy as well. agy applies deny before allow.
 var BridgeToolsDenied = []string{"exec", "workstation_exec", "delegate", "sessions_send", "team_tasks", "browser"}
 
+// privateInHome are the private files and directories in the home directory.
+var privateInHome = []string{".gemini", ".goclaw", ".ssh", ".gnupg", ".aws", ".azure", ".config", ".docker", ".kube",
+	".netrc", ".git-credentials", ".npmrc", ".pgpass", ".env", ".env.local"}
+
 // deniedRules turns off, without a prompt, what must not run in a chat session.
 // Auto mode would otherwise run some commands and edits without asking.
 // The other servers of agy's global MCP file belong to its owner, not to the
 // people in a chat.
-func deniedRules(server string, alsoDenied []string) ([]string, error) {
+func deniedRules(workdir, server string, alsoDenied []string) ([]string, error) {
 	// The MCP config holds the gateway's token.
 	rules := []string{"command(*)", "unsandboxed(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "read_file(" + AgyMCPConfigPath() + ")"}
 	if server != "" {
@@ -282,7 +289,76 @@ func deniedRules(server string, alsoDenied []string) ([]string, error) {
 			rules = append(rules, "mcp("+name+"/*)")
 		}
 	}
+	for _, path := range privatePaths(workdir, server) {
+		if !strings.ContainsAny(path, "()*\n") { // the syntax of a rule knows no quoting
+			rules = append(rules, "read_file("+path+")")
+		}
+	}
 	return rules, nil
+}
+
+// privatePaths are the files and directories the built-in read_file must not
+// reach even if the hook fails, which agy takes for consent: keys, the
+// configuration of the gateway and of agy, other sessions and conversations.
+func privatePaths(workdir, server string) []string {
+	app := AgyAppDir()
+	keep := []string{workdir, filepath.Join(app, "brain")}
+	if server != "" {
+		keep = append(keep, filepath.Join(app, "mcp", server))
+	}
+	dirs := []string{"/etc", "/proc", app, AgyConfigDir(), os.Getenv("GOCLAW_DATA_DIR")}
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, name := range privateInHome {
+			dirs = append(dirs, filepath.Join(home, name))
+		}
+	}
+	if file, err := filepath.Abs(cmp.Or(os.Getenv("GOCLAW_CONFIG"), "config.json")); err == nil {
+		if _, err := os.Stat(file); err == nil {
+			dirs = append(dirs, filepath.Dir(file))
+		}
+	}
+	var out []string
+	for _, dir := range dirs {
+		if dir != "" {
+			out = append(out, pathsAround(dir, keep)...)
+		}
+	}
+	// The directory of this session's own conversation, which holds its large
+	// results, does not exist yet: those that do belong to others.
+	entries, _ := os.ReadDir(filepath.Join(app, "brain"))
+	for _, e := range entries {
+		out = append(out, filepath.Join(app, "brain", e.Name()))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// pathsAround covers dir but for what is in keep.
+func pathsAround(dir string, keep []string) []string {
+	inside := func(path, dir string) bool {
+		rel, err := filepath.Rel(dir, path)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+	}
+	if slices.ContainsFunc(keep, func(k string) bool { return inside(dir, k) }) {
+		return nil
+	}
+	if !slices.ContainsFunc(keep, func(k string) bool { return inside(k, dir) }) {
+		return []string{dir}
+	}
+	var out []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		out = append(out, pathsAround(filepath.Join(dir, e.Name()), keep)...)
+	}
+	return out
+}
+
+// withReal is dir and, if that differs, where it really is.
+func withReal(dir string) []string {
+	if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
+		return []string{dir, real}
+	}
+	return []string{dir}
 }
 
 // readJSON reads a file that need not exist.
@@ -319,7 +395,7 @@ func writeSessionSettings(workdir, server string, alsoDenied []string) (string, 
 		return "", fmt.Errorf("agycli: agy is not started because the permission rules in its settings.json cannot be read; "+
 			"the file must be plain JSON with lists of strings for permissions.ask and permissions.deny: %w", err)
 	}
-	denied, err := deniedRules(server, alsoDenied)
+	denied, err := deniedRules(workdir, server, alsoDenied)
 	if err != nil {
 		return "", err
 	}
@@ -382,7 +458,7 @@ func sessionInstructions(o SessionOptions) string {
 const (
 	toolsOff = `{"decision":"deny","reason":"Built-in command and file tools are off in this session. ` +
 		`Use the goclaw-bridge MCP tools: list_files to find files, read_file, write_file, edit, and message with MEDIA:<path> to send a file."}`
-	readOff = `{"decision":"deny","reason":"The built-in read_file reads only the descriptions of the goclaw-bridge tools here. ` +
+	readOff = `{"decision":"deny","reason":"The built-in read_file reads only the descriptions of the goclaw-bridge tools and the output.txt a large result was saved to. ` +
 		`Read the user's files with the read_file tool of the goclaw-bridge MCP server."}`
 )
 
@@ -400,21 +476,33 @@ const toolName = `awk '{ s = s $0 " " } END { i = index(s, "\"toolCall\""); if (
 	`if (match(s, /^[ \t]*:[ \t]*[{][ \t]*("[A-Za-z_]+"[ \t]*:[ \t]*("[^"\\]*"|[0-9]+)[ \t]*,[ \t]*)*"name"[ \t]*:[ \t]*"[A-Za-z0-9_.-]+"/)) ` +
 	`{ s = substr(s, RSTART, RLENGTH); sub(/"$/, "", s); sub(/.*"/, "", s); print s } }'`
 
+// calledServers prints the MCP servers the arguments name, ownConversation the id of
+// agy's conversation. A caller wants exactly one. Such words inside a string are
+// no match: the quotes around them are escaped there.
+const (
+	calledServers   = `tr '\n' ' ' | grep -iEo '"server_?name"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | sort -u`
+	ownConversation = `tr '\n' ' ' | grep -Eo '"conversationId"[[:space:]]*:[[:space:]]*"[0-9a-f-]{36}"' | sed 's/.*"\([^"]*\)"$/\1/' | sort -u`
+)
+
 // toolHook is the command agy runs before every tool. No output leaves the call
 // to the permission rules. Without a bridge its tools are refused as well.
 func toolHook(server string, readDirs []string) string {
 	on, named := slices.Clone(toolsOn), "goclaw-bridge"
 	if server != "" {
 		named = server
-		on = append(on, "mcp_tool", "call_mcp_tool", shellSingleQuote("mcp_"+server+"_")+"*")
+		on = append(on, shellSingleQuote("mcp_"+server+"_")+"*")
 	}
+	refuse := `printf '%s' ` + shellSingleQuote(strings.ReplaceAll(toolsOff, "goclaw-bridge", named))
 	return `in=$(cat); n=$(printf '%s' "$in" | ` + toolName + `) || n=; case "$n" in ` + strings.Join(on, "|") + `) ;; ` +
+		`mcp_tool|call_mcp_tool) s=$(printf '%s' "$in" | ` + calledServers + `) || s=; ` +
+		`[ "$s" = ` + shellSingleQuote(server) + ` ] && [ -n "$s" ] || ` + refuse + ` ;; ` +
 		`view_file|read_file) printf '%s' "$in" | { ` + readHook(named, readDirs) + `; } ;; ` +
-		`*) printf '%s' ` + shellSingleQuote(strings.ReplaceAll(toolsOff, "goclaw-bridge", named)) + ` ;; esac; exit 0`
+		`*) ` + refuse + ` ;; esac; exit 0`
 }
 
 // readHook lets the built-in read_file through in the given directories only. agy
-// needs it for the descriptions of MCP tools, and by itself reads any file of the
+// needs it for the descriptions of MCP tools and for a large result, which it
+// saves in the conversation's directory and shows in part, and by itself reads any file of the
 // account without asking. It refuses whatever it is not sure of: anything but
 // one plain path.
 func readHook(server string, dirs []string) string {
@@ -425,8 +513,13 @@ func readHook(server string, dirs []string) string {
 	for _, dir := range dirs {
 		allowed = append(allowed, shellSingleQuote(dir)+"/*")
 	}
-	return `p=$(tr '\n' ' ' | grep -iEo '"(absolute)?path"[[:space:]]*:[[:space:]]*"[^"]*"') || p=; ` +
+	for _, app := range withReal(AgyAppDir()) {
+		allowed = append(allowed, shellSingleQuote(app+"/brain/")+`"$c"/.system_generated/steps/*/output.txt`)
+	}
+	return `c=$(printf '%s' "$in" | ` + ownConversation + `); case "$c" in ''|*[!0-9a-f-]*) c=none;; esac; ` +
+		`p=$(tr '\n' ' ' | grep -iEo '"(absolute)?path"[[:space:]]*:[[:space:]]*"[^"]*"') || p=; ` +
 		`case "$p" in *'` + "\n" + `'*) p=;; esac; p=${p#*:}; p=${p#*\"}; p=${p%\"}; ` +
+		`case "$p" in file:///*%*) ;; file:///*) p=${p#file://};; esac; ` + // as agy names a saved result
 		`case "$p" in ''|*\\*|*..*|*:*|'~'*) ` + deny + `;; ` +
 		strings.Join(allowed, "|") + `) ;; *) ` + deny + `;; esac`
 }
@@ -439,13 +532,10 @@ func writeBuiltinToolHook(workdir, server string) error {
 	}
 	var dirs []string
 	for _, dir := range allowed {
-		dirs = append(dirs, dir)
-		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
-			dirs = append(dirs, real)
-		}
+		dirs = append(dirs, withReal(dir)...)
 	}
 	data, err := json.MarshalIndent(map[string]any{"goclaw": map[string]any{"PreToolUse": []any{
-		map[string]any{"matcher": "*", "hooks": []any{map[string]any{"command": toolHook(server, dirs), "timeout": 10}}},
+		map[string]any{"matcher": ".*", "hooks": []any{map[string]any{"command": toolHook(server, dirs), "timeout": 10}}},
 	}}}, "", "  ")
 	if err != nil {
 		return err
