@@ -231,7 +231,7 @@ func processSubagentAnnounceLoop(
 			if !errors.Is(outcome.Err, context.Canceled) {
 				slog.Error("subagent announce: lead run failed", "error", outcome.Err, "batch_size", len(entries))
 				errContent := formatAgentError(outcome.Err)
-				if isExternalChannel(r.OrigChannelType) {
+				if hideErrorFrom(r.OrigChannelType, outcome.Err) {
 					slog.Info("subagent announce: suppressed error for external channel",
 						"channel", r.OrigChannel, "type", r.OrigChannelType)
 					errContent = ""
@@ -256,7 +256,7 @@ func processSubagentAnnounceLoop(
 					Content:  out,
 					Metadata: r.OutMeta,
 				}
-				appendMediaToOutbound(&outMsg, outcome.Result.Media)
+				appendResultToOutbound(&outMsg, outcome.Result)
 				msgBus.PublishOutbound(outMsg)
 			}
 		}

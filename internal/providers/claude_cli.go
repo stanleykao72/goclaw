@@ -55,6 +55,10 @@ const OptLocalKey = "local_key"
 // so it cannot be forged; absent for non-channel contexts.
 const OptSenderID = "sender_id"
 
+// OptUserTurn marks a turn that answers a person's own message, not a
+// schedule, heartbeat or other system trigger.
+const OptUserTurn = "user_turn"
+
 // OptChannelType passes the platform discriminator (e.g. "lineworks",
 // "telegram") — distinct from OptChannel which is the instance NAME. Threaded
 // into the HMAC as a trailing extra alongside OptSenderID; consumed by the

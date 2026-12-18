@@ -45,6 +45,10 @@ type OutboundMessage struct {
 	TenantID         uuid.UUID         `json:"tenant_id,omitempty"`          // tenant scope for per-tenant TTS
 	AgentID          uuid.UUID         `json:"agent_id,omitempty"`           // agent scope for per-agent TTS voice override
 	AgentOtherConfig []byte            `json:"agent_other_config,omitempty"` // agent's other_config for TTS voice/model
+	// MentionedFiles are files in the asking conversation's directory that the
+	// reply points at, as host paths: a channel that sends files can tell
+	// which of them never went out.
+	MentionedFiles []string `json:"-"`
 }
 
 // Metadata keys on OutboundMessage.Metadata used to track the origin chat of
@@ -64,6 +68,9 @@ type MediaAttachment struct {
 	URL         string `json:"url"`                    // file path or URL
 	ContentType string `json:"content_type,omitempty"` // MIME type (e.g. "image/jpeg", "video/mp4")
 	Caption     string `json:"caption,omitempty"`      // optional caption for media
+	// Root is the asking conversation's directory, set by the producer. A
+	// channel that uploads local files takes them from nowhere else.
+	Root string `json:"-"`
 }
 
 // Event represents a server-side event to broadcast to WebSocket clients.

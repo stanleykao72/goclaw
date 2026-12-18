@@ -213,8 +213,16 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *Result 
 		return res
 	}
 
+	// Files asked for in a LINE WORKS conversation go back to that conversation only.
+	current := channel == ctxChannel && target == ctxChatID
+	elsewhere := !current && ToolChannelTypeFromCtx(ctx) == "lineworks"
+	refused := func() *Result { return ErrorResult("Files can only be sent to the current conversation.") }
+
 	// Handle MEDIA: prefix — send file as attachment instead of text.
 	if filePath, ok := t.resolveMediaPath(ctx, message); ok {
+		if elsewhere {
+			return refused()
+		}
 		return noticeOnSuccess(t.sendMedia(ctx, channel, target, filePath))
 	}
 
@@ -222,8 +230,17 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *Result 
 	// LLMs may include MEDIA: in conversational text rather than as a standalone prefix.
 	message, embeddedMedia := t.extractEmbeddedMedia(ctx, message)
 
+	if elsewhere && len(embeddedMedia) > 0 {
+		return refused()
+	}
+
 	// If we found embedded media and bus is available, prefer bus path (supports media attachments).
 	if len(embeddedMedia) > 0 && t.msgBus != nil {
+		if current {
+			for i := range embeddedMedia {
+				embeddedMedia[i].Root = ConversationDir(ctx)
+			}
+		}
 		outMsg := bus.OutboundMessage{
 			Channel:  channel,
 			ChatID:   target,
@@ -486,10 +503,14 @@ func (t *MessageTool) sendMedia(ctx context.Context, channel, target, filePath s
 		meta = map[string]string{"group_id": target}
 	}
 
+	root := ""
+	if channel == ToolChannelFromCtx(ctx) && target == ToolChatIDFromCtx(ctx) {
+		root = ConversationDir(ctx)
+	}
 	t.msgBus.PublishOutbound(bus.OutboundMessage{
 		Channel:  channel,
 		ChatID:   target,
-		Media:    []bus.MediaAttachment{{URL: filePath, ContentType: mimeFromPath(filePath)}},
+		Media:    []bus.MediaAttachment{{URL: filePath, ContentType: mimeFromPath(filePath), Root: root}},
 		Metadata: meta,
 	})
 	// Mark delivered so subsequent send_file or message(MEDIA:) calls detect the duplicate.

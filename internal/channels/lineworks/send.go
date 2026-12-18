@@ -51,57 +51,128 @@ func (c *Channel) Send(ctx context.Context, msg bus.OutboundMessage) error {
 
 	userID, channelID := c.routePeer(msg.ChatID, msg.Metadata)
 
-	text := markdownToPlainText(msg.Content)
-	if strings.TrimSpace(text) == "" {
-		// Conversion must never turn a reply into silence.
-		text = strings.TrimSpace(msg.Content)
-	}
-	if text == "" {
-		if len(msg.Media) == 0 {
-			return nil
+	var links []string // web addresses, and captions of local files
+	var files []bus.MediaAttachment
+	var roots []string
+	mentioned := msg.MentionedFiles
+	for _, m := range msg.Media {
+		mentioned = append(mentioned, mediaRefs(m.Caption, m.Root)...)
+		if isRemote(m.URL) {
+			links = append(links, strings.TrimPrefix(m.Caption+"\n"+m.URL, "\n"))
+			continue
 		}
+		if m.Root != "" {
+			roots = append(roots, m.Root)
+		}
+		if m.Caption != "" {
+			links = append(links, hideHostPaths(m.Caption, roots))
+		}
+		files = append(files, m)
 	}
 
-	// In a group, prefix the reply with a mention of the most recent asker so
-	// the reply notifies + addresses them. The <m userId="..."> tag is appended
-	// AFTER markdownToPlainText so it reaches LINE WORKS verbatim (renders @name).
-	if channelID != "" && text != "" {
-		if v, ok := c.groupLastSender.Load(msg.ChatID); ok {
-			if uid, _ := v.(string); uid != "" {
-				text = "<m userId=\"" + uid + "\"> " + text
+	var root string
+	if len(roots) > 0 {
+		root = roots[0]
+	}
+	mentioned = append(mentioned, mediaRefs(msg.Content, root)...)
+	content := hideHostPaths(msg.Content, roots)
+	text := markdownToPlainText(content)
+	if strings.TrimSpace(text) == "" {
+		// Conversion must never turn a reply into silence.
+		text = strings.TrimSpace(content)
+	}
+	if text == "" && len(msg.Media) == 0 {
+		return nil
+	}
+
+	// The asker is the one whose message this answers, whoever spoke since.
+	asker := msg.Metadata[metaAsker]
+	if asker == "" {
+		if v, ok := c.lastAsker.Load(msg.ChatID); ok {
+			asker, _ = v.(string)
+		}
+	}
+	// In a group the first text sent mentions them. A file message cannot
+	// mention anyone, so a message of files alone is announced.
+	mention := ""
+	if channelID != "" && asker != "" {
+		mention = "<m userId=\"" + asker + "\"> "
+	}
+	say := func(line string) error {
+		tag := mention
+		mention = ""
+		return c.post(ctx, userID, channelID, tag, line, roots, nil)
+	}
+	var announce func()
+	if text == "" && mention != "" && len(files) > 0 {
+		announce = func() {
+			label := "檔案如下："
+			if len(files) == 1 {
+				label = "檔案：" + displayName(files[0].URL)
+			}
+			if err := say(label); err != nil {
+				slog.Error("LINEWORKS: failed to announce files", "chatID", msg.ChatID, "err", err)
 			}
 		}
 	}
 
 	if text != "" {
-		chunks, dropped := numberedChunks(text, chunkLength, maxSendChunks)
-		if dropped > 0 {
-			slog.Warn("LINEWORKS: reply truncated", "chatID", msg.ChatID, "sent", len(chunks), "droppedChars", dropped)
-		}
-		for i, chunk := range chunks {
-			// No resend here: a repeat could deliver the same chunk twice.
-			if err := c.sendText(ctx, userID, channelID, chunk); err != nil {
-				slog.Error("LINEWORKS: reply chunk not sent, remaining chunks skipped",
-					"chatID", msg.ChatID, "chunk", i+1, "total", len(chunks))
-				return err
+		tag := mention
+		mention = ""
+		if err := c.post(ctx, userID, channelID, tag, text, roots, func(text string) []string {
+			chunks, dropped := numberedChunks(text, chunkLength, maxSendChunks)
+			if dropped > 0 {
+				slog.Warn("LINEWORKS: reply truncated", "chatID", msg.ChatID, "sent", len(chunks), "droppedChars", dropped)
 			}
+			return chunks
+		}); err != nil {
+			return err
 		}
 	}
 
-	// LINE WORKS v1 scope has no push-by-URL image primitive in this adapter
-	// (the client exposes text sends only). Media attachments are surfaced as
-	// a text line carrying the caption + URL so an agent reply is never
-	// silently dropped. Rich-media upload is out of scope for v1.
-	for _, m := range msg.Media {
-		line := m.URL
-		if m.Caption != "" {
-			line = m.Caption + "\n" + m.URL
-		}
-		if err := c.sendText(ctx, userID, channelID, line); err != nil {
+	// Web addresses go as text; local files are uploaded.
+	for _, line := range links {
+		if err := say(line); err != nil {
 			slog.Error("LINEWORKS: failed to send media line", "chatID", msg.ChatID, "err", err)
 		}
 	}
 
+	state := c.requestState(msg.ChatID, asker)
+	var notices []string
+	if len(files) > 0 {
+		notices = c.sendFiles(ctx, msg.ChatID, userID, channelID, state, files, say, announce)
+	}
+	// A file the reply points at that never went out: the user must not think
+	// it arrived.
+	if len(notices) == 0 && c.unsent(msg.ChatID, mentioned) {
+		notices = append(notices, noticeNotSent)
+	}
+	for _, notice := range notices {
+		if say(notice) != nil {
+			break
+		}
+	}
+
+	return nil
+}
+
+// post is the one way text leaves the channel. Host paths are hidden here,
+// after any conversion that could put one together again and before splitting,
+// so that none survives in two halves. Only tag, the channel's own mention, may
+// mention anyone. A nil split sends one message.
+func (c *Channel) post(ctx context.Context, userID, channelID, tag, text string, roots []string, split func(string) []string) error {
+	text = tag + plainText(hideHostPaths(text, roots))
+	chunks := []string{text}
+	if split != nil {
+		chunks = split(text)
+	}
+	for i, chunk := range chunks {
+		// No resend here: a repeat could deliver the same chunk twice.
+		if err := c.sendText(ctx, userID, channelID, chunk); err != nil {
+			slog.Error("LINEWORKS: chunk not sent, remaining chunks skipped", "chunk", i+1, "total", len(chunks))
+			return err
+		}
+	}
 	return nil
 }
 

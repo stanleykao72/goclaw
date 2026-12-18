@@ -46,7 +46,19 @@ func (l *Loop) runViaPipeline(ctx context.Context, req RunRequest) (*RunResult, 
 	if err != nil {
 		return nil, err
 	}
-	return redactDelegationRunResult(&req, convertRunResult(pResult)), nil
+	result := convertRunResult(pResult)
+	if result != nil {
+		for i := range result.Media {
+			// A generated image already names the one directory it was
+			// written to. No conversation, no files.
+			if req.conversationDir == "" || result.Media[i].Root == "" {
+				result.Media[i].Root = req.conversationDir
+			}
+		}
+		result.MentionedFiles = append(mentionedFiles(req.conversationDir, result.Content, req.hiddenPaths),
+			resolveMediaLines(req.conversationDir, req.mediaLines)...)
+	}
+	return redactDelegationRunResult(&req, result), nil
 }
 
 // buildPipelineDeps maps Loop fields + methods to PipelineDeps callbacks.
@@ -298,6 +310,7 @@ func convertRunResult(pr *pipeline.RunResult) *RunResult {
 			Size:        m.Size,
 			AsVoice:     m.AsVoice,
 			Prompt:      m.Prompt,
+			Root:        m.Root,
 		}
 	}
 	return &RunResult{

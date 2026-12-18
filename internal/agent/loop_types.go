@@ -638,6 +638,10 @@ func NewLoop(cfg LoopConfig) *Loop {
 
 // RunRequest is the input for processing a message through the agent.
 type RunRequest struct {
+	conversationDir            string             // set during context injection, copied onto result media
+	hiddenPaths                []string           // host paths the provider took out of replies
+	mediaLines                 []string           // targets of the replies' MEDIA: references
+	UserTurn                   bool               // answers a person's own message
 	SessionKey                 string             // composite key: agent:{agentId}:{channel}:{peerKind}:{chatId}
 	Message                    string             // user message
 	Media                      []bus.MediaFile    // local media files with MIME types
@@ -711,6 +715,7 @@ type RunRequest struct {
 
 // RunResult is the output of a completed agent run.
 type RunResult struct {
+	MentionedFiles []string              `json:"-"` // files in the conversation directory the reply points at
 	Content        string                `json:"content"`
 	Thinking       string                `json:"thinking,omitempty"` // reasoning content from thinking models (Claude, o3, DeepSeek-R1, Kimi)
 	RunID          string                `json:"runId"`
@@ -736,6 +741,7 @@ type MediaResult struct {
 	// Prompt is the generation prompt for AI-generated media (e.g. create_image).
 	// Empty for user-uploaded or non-generated files.
 	Prompt string `json:"prompt,omitempty"`
+	Root   string `json:"-"` // the asking conversation's directory, see tools.ConversationDir
 }
 
 // runState encapsulates all mutable state for a single agent run.

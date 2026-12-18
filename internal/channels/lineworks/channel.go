@@ -98,12 +98,15 @@ type Channel struct {
 	// of mis-sending the channelId to the 1:1 user endpoint.
 	groupChats sync.Map
 
-	// groupLastSender remembers the most recent asker per group chat (chatID →
-	// LINE WORKS userId). The agent's group reply is prefixed with a mention of
-	// that user (<m userId="...">) so the reply notifies + addresses whoever
-	// asked. Best-effort: in a busy group the "last sender" may differ from the
-	// exact triggering message, but conversations are typically sequential.
-	groupLastSender sync.Map
+	// sentFiles holds, per chat and asker, the files the current request has
+	// received (*sentState).
+	sentFiles sync.Map
+	// lastAsker is, per chat, who asked the last question given to the agent.
+	// It stands in for messages that do not say whose they are: a tool's, since
+	// a long-lived agent process keeps the sender it was started with.
+	lastAsker sync.Map
+	// filesTimeout overrides defaultFilesTimeout in tests.
+	filesTimeout time.Duration
 
 	// --- Command-reply localization (i18n) ---
 	//
@@ -444,12 +447,9 @@ func (c *Channel) SendText(ctx context.Context, userID, channelID, text string) 
 	if text == "" {
 		return nil
 	}
-	for _, chunk := range splitMessage(text, chunkLength) {
-		if err := c.sendText(ctx, userID, channelID, chunk); err != nil {
-			return err
-		}
-	}
-	return nil
+	return c.post(ctx, userID, channelID, "", text, nil, func(text string) []string {
+		return splitMessage(text, chunkLength)
+	})
 }
 
 // scheduleAck arms a delayed "processing" ack for an agent-bound message. If

@@ -121,9 +121,6 @@ func (c *Channel) handleMessageEvent(ev callbackEvent) {
 	chatID, peerKind := peerOf(ev.Source)
 	if peerKind == peerGroup {
 		c.groupChats.Store(chatID, struct{}{})
-		if ev.Source.UserID != "" {
-			c.groupLastSender.Store(chatID, ev.Source.UserID)
-		}
 	}
 	senderID := senderPrefix + ev.Source.UserID
 
@@ -232,6 +229,7 @@ func (c *Channel) handleMessageEvent(ev callbackEvent) {
 	metadata := map[string]string{
 		metaPeerKind:  peerKind,
 		metaUserID:    ev.Source.UserID,
+		metaAsker:     ev.Source.UserID,
 		metaChannelID: ev.Source.ChannelID,
 	}
 
@@ -251,6 +249,7 @@ func (c *Channel) handleMessageEvent(ev callbackEvent) {
 	// A reply within defaultAckDelay clears it before it fires.
 	c.scheduleAck(ev.Source.UserID, ev.Source.ChannelID, chatID)
 
+	c.newRequest(chatID, ev.Source.UserID)
 	c.HandleMessage(senderID, chatID, agentContent, nil, metadata, peerKind)
 }
 
