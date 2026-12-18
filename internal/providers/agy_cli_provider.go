@@ -99,7 +99,7 @@ type sessionEntry struct {
 	sess         agySession
 	mu           sync.Mutex
 	lastUsed     time.Time
-	spent        bool // a turn timed out
+	spent        bool // not to be used again: a turn timed out or failed
 	bridgeCloser func() error
 }
 
@@ -382,6 +382,7 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 		p.restarted.Store(sessionKey, true)
 	}
 
+	resent := false
 	for {
 		entry, err := p.getOrCreateEntry(ctx, sessionKey, model, systemPrompt, bc)
 		if err != nil {
@@ -393,6 +394,11 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 		if entry.isSpent() {
 			p.drop(sessionKey, entry)
 			p.restarted.Store(sessionKey, true)
+		}
+		// Once: a new session that takes no message either is an error.
+		if errors.Is(err, agycli.ErrNotSent) && !resent {
+			resent = true
+			continue
 		}
 		if errors.Is(err, errAgySessionSpent) {
 			p.drop(sessionKey, entry)
@@ -442,9 +448,14 @@ func (p *AgyCLIProvider) turnOnEntry(ctx context.Context, entry *sessionEntry, u
 	}
 
 	turn, err := entry.sess.SendPrompt(ctx, userMsg)
-	entry.spent = turn.TimedOut
+	// Whatever broke it, the session is not kept for the next message.
+	entry.spent = turn.TimedOut || err != nil
 	if err != nil {
-		return nil, fmt.Errorf("agy-cli: send prompt: %w", err)
+		if errors.Is(err, agycli.ErrNotSent) || ctx.Err() != nil {
+			return nil, fmt.Errorf("agy-cli: send prompt: %w", err)
+		}
+		slog.Warn("agy-cli: prompt may not have been sent", "name", p.name, "error", err)
+		return nil, ErrAgyNoAnswer
 	}
 
 	// Refresh idle bookkeeping.

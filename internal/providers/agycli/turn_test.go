@@ -3,6 +3,7 @@ package agycli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -218,4 +219,76 @@ func TestSendPromptFirstTurnOfANewConversation(t *testing.T) {
 		}
 		late.Stop()
 	}
+}
+
+// agy ends between two turns: what is typed next must never reach a shell.
+func TestSendPromptAfterAgyEnded(t *testing.T) {
+	t.Setenv(appDirEnv, t.TempDir())
+	sess := fakeAgy(t, screenReply("q1", "done")+"\nsleep 2\nexit 0")
+	record(sess, "q1", "done")
+	if r := turn(t, sess, "q1"); r.Answer != "done" {
+		t.Fatalf("answer=%q", r.Answer)
+	}
+	time.Sleep(3 * time.Second)
+	ran := filepath.Join(t.TempDir(), "ran")
+	_, err := sess.SendPrompt(context.Background(), "touch "+ran)
+	time.Sleep(time.Second)
+	if _, statErr := os.Stat(ran); statErr == nil {
+		t.Error("the message was run as a shell command")
+	}
+	if !errors.Is(err, ErrNotSent) {
+		t.Errorf("err=%v, want ErrNotSent", err)
+	}
+}
+
+// agy ends while it works: the turn is over at once, not after TurnTimeout.
+func TestSendPromptAgyEndsDuringTheTurn(t *testing.T) {
+	t.Setenv(appDirEnv, t.TempDir())
+	sess := fakeAgy(t, "draw; echo 'esc to cancel'; sleep 1; exit 1")
+	sess.opts.TurnTimeout = time.Minute
+	start := time.Now()
+	if r := turn(t, sess, "q1"); !r.TimedOut || r.Answer != "" {
+		t.Errorf("timedOut=%v answer=%q", r.TimedOut, r.Answer)
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+// Nothing is typed, and no Enter pressed, on a screen that does not take input.
+func TestSendPromptOnlyTypesWhereAgyTakesInput(t *testing.T) {
+	old := inputWait
+	inputWait = 2 * time.Second
+	t.Cleanup(func() { inputWait = old })
+	// After the first turn agy shows something else; keys goes on to record what
+	// is pressed there, ended by "q".
+	open := func(t *testing.T, then string) (*Session, string) {
+		t.Setenv(appDirEnv, t.TempDir())
+		keys := filepath.Join(t.TempDir(), "keys")
+		sess := fakeAgy(t, screenReply("q1", "done")+"\nsleep 2; draw; echo 'Something? for shortcuts'; printf '%s\\n' a b c d\n"+
+			"stty raw; dd bs=1 count=1 of="+keys+" 2>/dev/null; stty -raw\n"+then, screenReply("q2", "second"))
+		record(sess, "q1", "done")
+		turn(t, sess, "q1")
+		time.Sleep(3 * time.Second)
+		return sess, keys
+	}
+	t.Run("Escape brings the input back", func(t *testing.T) {
+		sess, keys := open(t, "draw; echo '? for shortcuts'")
+		record(sess, "q2", "second")
+		if r := turn(t, sess, "q2"); r.Answer != "second" {
+			t.Errorf("answer=%q", r.Answer)
+		}
+		if got, _ := os.ReadFile(keys); string(got) != "\x1b" {
+			t.Errorf("keys=%q", got)
+		}
+	})
+	t.Run("it does not", func(t *testing.T) {
+		sess, keys := open(t, "cat > /dev/null")
+		if _, err := sess.SendPrompt(context.Background(), "q2"); !errors.Is(err, ErrNotSent) {
+			t.Errorf("err=%v, want ErrNotSent", err)
+		}
+		if got, _ := os.ReadFile(keys); string(got) != "\x1b" {
+			t.Errorf("keys=%q", got)
+		}
+	})
 }

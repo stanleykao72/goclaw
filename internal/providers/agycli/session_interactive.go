@@ -226,6 +226,8 @@ func syncGeminiInstructions(workdir, systemPrompt string) {
 // --sandbox per opts.
 func buildInteractiveLaunch(binary string, opts SessionOptions) string {
 	var sb strings.Builder
+	// exec: no shell is left to take what is typed once agy has ended.
+	sb.WriteString("exec ")
 	sb.WriteString(shellSingleQuote(binary))
 	if opts.SkipPermissions {
 		sb.WriteString(" --dangerously-skip-permissions")
@@ -239,6 +241,14 @@ func buildInteractiveLaunch(binary string, opts SessionOptions) string {
 	}
 	return sb.String()
 }
+
+// ErrNotSent reports that a prompt was not submitted: agy has ended, or shows
+// something that does not take a message. Sending it to a new session is safe.
+var ErrNotSent = errors.New("agycli: prompt not sent")
+
+// inputWait is how long SendPrompt waits for agy to take input; Escape is
+// pressed once at half of it.
+var inputWait = 10 * time.Second
 
 // SendPrompt types text into the live agy process, waits for the turn to
 // complete, and returns this turn's extracted answer.
@@ -265,7 +275,13 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 
 	start := time.Now()
 
-	if err := tmuxSendKeys(s.name, text, true); err != nil {
+	if err := s.awaitInput(ctx); err != nil {
+		return TurnResult{}, err
+	}
+	if err := tmuxSendKeys(s.name, text, false); err != nil {
+		return TurnResult{}, fmt.Errorf("%w: %w", ErrNotSent, err)
+	}
+	if err := tmuxSendKeys(s.name, "", true); err != nil {
 		return TurnResult{}, fmt.Errorf("agycli: send prompt: %w", err)
 	}
 
@@ -273,7 +289,9 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 
 	raw, capErr := tmuxCapturePane(s.name, 0, false)
 	if capErr != nil {
-		return TurnResult{TimedOut: timedOut}, fmt.Errorf("agycli: capture after turn: %w", capErr)
+		// agy has ended; a turn it finished is still in its transcript.
+		slog.Warn("agycli: no screen after the turn", "error", capErr)
+		timedOut = timedOut || s.opts.ScreenOnly
 	}
 
 	answer, conf := "", ConfidenceLow
@@ -308,6 +326,50 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 		Confidence:  conf,
 		TimedOut:    timedOut,
 	}, nil
+}
+
+// awaitInput returns once agy takes a message. A screen that does not is sent
+// one Escape, never Enter: it may be a question whose default answer is yes.
+func (s *Session) awaitInput(ctx context.Context) error {
+	start, escaped := time.Now(), false
+	for {
+		screen, err := tmuxCapturePane(s.name, 0, false)
+		if err != nil {
+			return fmt.Errorf("%w: agy has ended: %w", ErrNotSent, err)
+		}
+		if takesInput(string(StripANSI([]byte(screen)))) {
+			return nil
+		}
+		waited := time.Since(start)
+		if waited > inputWait {
+			return fmt.Errorf("%w: agy does not take input", ErrNotSent)
+		}
+		if !escaped && waited > inputWait/2 {
+			escaped = true
+			slog.Warn("agycli: agy does not take input, pressing Escape")
+			if cmd, err := tmuxCmd("send-keys", "-t", s.name, "Escape"); err == nil {
+				_ = cmd.Run()
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(sessionPollInterval / 2):
+		}
+	}
+}
+
+// takesInput reports whether the bottom of the screen is agy's idle footer. Text
+// further up does not count: it may be quoted from anywhere.
+func takesInput(clean string) bool {
+	var bottom []string
+	lines := strings.Split(clean, "\n")
+	for i := len(lines) - 1; i >= 0 && len(bottom) < 3; i-- {
+		if strings.TrimSpace(lines[i]) != "" {
+			bottom = append(bottom, lines[i])
+		}
+	}
+	return classifyState(strings.Join(bottom, "\n")) == stateReady
 }
 
 // working reports whether the screen shows agy busy.
@@ -389,6 +451,7 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 	// boot path is unaffected.
 	leftReady := !requireLeaveReady
 	var lastCapture string
+	ended := false
 
 	ticker := time.NewTicker(sessionPollInterval)
 	defer ticker.Stop()
@@ -397,6 +460,7 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 		raw, err := tmuxCapturePane(s.name, 0, false)
 		if err != nil {
 			idleStreak = 0
+			ended = !tmuxHasSession(s.name)
 			return false
 		}
 		clean := string(StripANSI([]byte(raw)))
@@ -446,7 +510,7 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 	if check() {
 		return nil
 	}
-	for {
+	for !ended {
 		select {
 		case <-pollCtx.Done():
 			return pollCtx.Err()
@@ -456,6 +520,7 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 			}
 		}
 	}
+	return errors.New("agy has ended")
 }
 
 // paneState classifies the rendered footer into the three Phase 0 Q3 states.
