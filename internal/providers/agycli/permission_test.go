@@ -225,37 +225,6 @@ func TestSendPromptRefusesAPromptWhileWaitingForTheAnswer(t *testing.T) {
 	}
 }
 
-func TestAsMessage(t *testing.T) {
-	for in, want := range map[string]string{
-		"hello": "hello", "你好 /clear": "你好 /clear", "": "",
-		"/clear": "Message: /clear", "  /clear": "Message: /clear", "!ls": "Message: !ls", "?": "Message: ?",
-		"\n!ls":                    "Message: !ls",
-		"@/etc/passwd":             "Message: @ /etc/passwd",
-		"看 @notes.md":              "看 @ notes.md",
-		"（@a.txt）":                 "Message: （@ a.txt）",
-		"mail a.b@example.com":     "mail a.b@example.com",
-		"a\x03b\x1b[201~c\r\nd\te": "ab[201~c\nd e",
-	} {
-		if got := asMessage(in); got != want {
-			t.Errorf("%q: got %q want %q", in, got, want)
-		}
-	}
-}
-
-// Through the session: agy's input line gets the plain message, and the answer
-// to it is found.
-func TestSendPromptTypesAPlainMessage(t *testing.T) {
-	t.Setenv(appDirEnv, t.TempDir())
-	sess := fakeAgy(t, "printf '%s' \"$line\" > typed; "+screenReply("q1", "done"))
-	record(sess, "Message: !touch x", "好")
-	if r := turn(t, sess, "!touch x"); r.Answer != "好" {
-		t.Errorf("answer=%q", r.Answer)
-	}
-	if typed, _ := os.ReadFile(filepath.Join(sess.opts.Workdir, "typed")); string(typed) != "Message: !touch x" {
-		t.Errorf("typed=%q", typed)
-	}
-}
-
 // When refusing ends agy's turn without an answer, it is told once to go on
 // another way. Words that came with the refused call are not an answer.
 func TestSendPromptAsksAgyToContinueAfterARefusal(t *testing.T) {

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/nextlevelbuilder/goclaw/internal/providers/agycli"
 )
 
 // ModelCandidate represents a provider+model+key combination for failover.
@@ -44,7 +46,7 @@ func (e *FailoverSummaryError) Error() string {
 	return b.String()
 }
 
-// Unwrap exposes only the budget-refusal attempts' errors, so
+// Unwrap exposes only the errors a user is told about in words of their own, so
 // errors.Is(err, <usage-cap sentinel>) holds when the cap refused a candidate
 // while other attempt errors (a timeout, say) do not start matching through
 // the summary.
@@ -56,6 +58,10 @@ func (e *FailoverSummaryError) Unwrap() []error {
 		if a.Err != nil && (a.Classification.Kind == "budget_refusal" || errors.Is(a.Err, ErrCLIMessageTooLarge)) {
 			out = append(out, a.Err)
 		}
+	}
+	// No agy took the message and nobody else was left to ask: the user is told so.
+	if n := len(e.Attempts); n > 0 && errors.Is(e.Attempts[n-1].Err, agycli.ErrNotSent) {
+		out = append(out, e.Attempts[n-1].Err)
 	}
 	return out
 }

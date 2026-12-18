@@ -55,7 +55,7 @@ const (
 // busyMarker, so without this detection it would look like a perpetual
 // not-ready screen.
 // The word alone is not enough: a directory on screen may be named after it.
-var trustMarkers = []string{"Do you trust", "trust the contents"}
+var trustMarkers = []string{"Do you trust", "trust the contents", "Trust this folder?"}
 
 // Session defaults.
 const (
@@ -194,6 +194,9 @@ func NewSession(ctx context.Context, binary string, opts SessionOptions) (*Sessi
 		// Capture a final screen into the error for diagnosis before teardown.
 		final, _ := tmuxCapturePane(name, 0, false)
 		s.Close()
+		if ctx.Err() == nil { // else it is the caller who gave up
+			err = fmt.Errorf("%w: %w", ErrNotSent, err)
+		}
 		return nil, fmt.Errorf("agycli: agy never became ready: %w\n--- last pane ---\n%s", err, final)
 	}
 

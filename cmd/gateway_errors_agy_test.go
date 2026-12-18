@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -32,5 +33,23 @@ func TestFormatAgentErrorBlocked(t *testing.T) {
 	}
 	if hideErrorFrom("telegram", err) || hideErrorFrom("lineworks", err) {
 		t.Error("the notice must be delivered")
+	}
+}
+
+// With a fallback chain the failure of the last provider is inside a summary.
+func TestFormatAgentErrorAgyNeverStarted(t *testing.T) {
+	notStarted := fmt.Errorf("agy-cli: new session: %w: %w", agycli.ErrNotSent, context.DeadlineExceeded)
+	other := fmt.Errorf("HTTP 500")
+	for _, tc := range []struct {
+		attempts []error
+		notice   bool
+	}{{[]error{notStarted}, true}, {[]error{other, notStarted}, true}, {[]error{notStarted, other}, false}} {
+		sum := &providers.FailoverSummaryError{}
+		for _, err := range tc.attempts {
+			sum.Attempts = append(sum.Attempts, providers.FailoverAttempt{Err: err})
+		}
+		if got := formatAgentError(sum) == providers.AgyNoAnswerNotice; got != tc.notice || hideErrorFrom("telegram", sum) == tc.notice {
+			t.Errorf("%v: notice=%v", tc.attempts, got)
+		}
 	}
 }
