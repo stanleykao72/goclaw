@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
 )
 
@@ -191,5 +192,43 @@ func TestCronToolUpdateRejectsInvalidCommandSpec(t *testing.T) {
 	}
 	if cronStore.updateCnt != 0 {
 		t.Fatalf("UpdateJob called %d times, want 0", cronStore.updateCnt)
+	}
+}
+
+// A caller kept to its conversation can neither change nor run a job that
+// belongs to another one, or that another model provider or a command runs.
+func TestCronToolKeptToTheConversation(t *testing.T) {
+	provider, model := uuid.New(), "m"
+	for name, tc := range map[string]struct {
+		change func(*store.CronJob)
+		ok     bool
+	}{
+		"own":              {func(*store.CronJob) {}, true},
+		"other chat":       {func(j *store.CronJob) { j.DeliverTo = "c2" }, false},
+		"other channel":    {func(j *store.CronJob) { j.DeliverChannel = "ch2" }, false},
+		"other provider":   {func(j *store.CronJob) { j.ProviderID = &provider }, false},
+		"other model":      {func(j *store.CronJob) { j.Model = &model }, false},
+		"runs a command":   {func(j *store.CronJob) { j.Payload.Kind = store.CronPayloadKindCommand }, false},
+		"has no recipient": {func(j *store.CronJob) { j.DeliverChannel, j.DeliverTo = "", "" }, false},
+	} {
+		job := &store.CronJob{ID: "j1", UserID: "u1", DeliverChannel: "ch", DeliverTo: "c1"}
+		tc.change(job)
+		for _, kept := range []bool{true, false} {
+			cron := newTestCronStore(job)
+			tool := NewCronTool(cron)
+			ctx := WithToolChatID(WithToolChannel(store.WithUserID(context.Background(), "u1"), "ch"), "c1")
+			if kept {
+				ctx = WithCronConversationOnly(ctx)
+			}
+			tool.Execute(ctx, map[string]any{"action": "update", "jobId": "j1", "patch": map[string]any{"message": "x"}})
+			tool.Execute(ctx, map[string]any{"action": "run", "jobId": "j1", "runMode": "force"})
+			want := 0
+			if tc.ok || !kept {
+				want = 1
+			}
+			if cron.updateCnt != want || cron.runCnt != want {
+				t.Errorf("%s, kept=%v: updates=%d runs=%d, want %d", name, kept, cron.updateCnt, cron.runCnt, want)
+			}
+		}
 	}
 }

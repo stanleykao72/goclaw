@@ -312,6 +312,7 @@ func makeToolHandler(reg *tools.Registry, toolName string, msgBus *bus.MessageBu
 		if why := agyCallRefusal(ctx, toolName, args); why != "" {
 			return mcpgo.NewToolResultError(why), nil
 		}
+		ctx = agyCallContext(ctx)
 
 		// Pass routing context (channel, chatID, peerKind, sessionKey) so native
 		// tools can access local_key, session_key etc. for forum topic routing.

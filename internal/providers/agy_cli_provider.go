@@ -101,7 +101,7 @@ type sessionEntry struct {
 	sess         agySession
 	mu           sync.Mutex
 	lastUsed     time.Time
-	spent        bool // a turn timed out
+	spent        bool // not to be used again: a turn timed out or failed
 	bridgeCloser func() error
 }
 
@@ -359,6 +359,10 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 	// It is consumed only when a bridge is wired AND the session is created here;
 	// reused sessions keep the identity they were minted with.
 	bc := bridgeContextFromOpts(req.Options)
+	if who, ok := req.Options[OptCallerIdentity].(map[string]any); ok && sessionKey == "" {
+		bc = bridgeContextFromOpts(who)
+		bc.Subagent = true
+	}
 
 	model := req.Model
 	if model == "" {
@@ -395,6 +399,7 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 		p.restarted.Store(sessionKey, true)
 	}
 
+	resent := false
 	for {
 		entry, err := p.getOrCreateEntry(ctx, sessionKey, model, systemPrompt, bc)
 		if err != nil {
@@ -406,6 +411,11 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 		if entry.isSpent() {
 			p.drop(sessionKey, entry)
 			p.restarted.Store(sessionKey, true)
+		}
+		// Once: a new session that takes no message either is an error.
+		if errors.Is(err, agycli.ErrNotSent) && !resent {
+			resent = true
+			continue
 		}
 		if errors.Is(err, errAgySessionSpent) {
 			p.drop(sessionKey, entry)
@@ -455,9 +465,14 @@ func (p *AgyCLIProvider) turnOnEntry(ctx context.Context, entry *sessionEntry, u
 	}
 
 	turn, err := entry.sess.SendPrompt(ctx, userMsg)
-	entry.spent = turn.TimedOut
+	// Whatever broke it, the session is not kept for the next message.
+	entry.spent = turn.TimedOut || err != nil
 	if err != nil {
-		return nil, fmt.Errorf("agy-cli: send prompt: %w", err)
+		if errors.Is(err, agycli.ErrNotSent) || ctx.Err() != nil {
+			return nil, fmt.Errorf("agy-cli: send prompt: %w", err)
+		}
+		slog.Warn("agy-cli: prompt may not have been sent", "name", p.name, "error", err)
+		return nil, ErrAgyNoAnswer
 	}
 
 	// Refresh idle bookkeeping.
@@ -524,6 +539,11 @@ func AgyNotice(err error) string {
 // OptSideEffects marks a request without a session whose turn can still act,
 // such as a subagent's.
 const OptSideEffects = "side_effects"
+
+// OptCallerIdentity holds, for a request without a session that may still use
+// tools, the identity options (OptAgentID, OptUserID, ...) it acts for. They are
+// not set at the top level, where providers would change what they do.
+const OptCallerIdentity = "caller_identity"
 
 type agyNoAnswer struct{}
 
@@ -615,7 +635,7 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 	}
 
 	// The bridge acts for an agent and the person it talks to. A call that names
-	// no agent (summary, title, classification, subagent) gets none: there would
+	// no agent (summary, title, classification) gets none: there would
 	// be nobody whose rights its tools could be checked against.
 	agentID, _ := uuid.Parse(bc.AgentID)
 	withBridge := bridge != nil && agentID != uuid.Nil

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nextlevelbuilder/goclaw/internal/hostpaths"
 )
@@ -50,7 +52,8 @@ const (
 // contents of this project?" gate. The gate carries neither readyMarker nor
 // busyMarker, so without this detection it would look like a perpetual
 // not-ready screen.
-var trustMarkers = []string{"Do you trust", "trust the contents", "trust"}
+// The word alone is not enough: a directory on screen may be named after it.
+var trustMarkers = []string{"Do you trust", "trust the contents"}
 
 // Session defaults.
 const (
@@ -150,9 +153,18 @@ func NewSession(ctx context.Context, binary string, opts SessionOptions) (*Sessi
 	// ALSO clear a stale GEMINI.md when this session has no system prompt —
 	// otherwise a previous run's instructions would silently survive. A failure
 	// here is logged but non-fatal: the session can still run without it.
+	// The rules and the hook are what keeps agy's own tools off the host: without
+	// them it is not started.
+	settings := ""
 	if opts.Workdir != "" {
 		syncGeminiInstructions(opts.Workdir, sessionInstructions(opts))
-		syncBuiltinToolHook(opts.Workdir, opts.BridgeTools)
+		if err := writeBuiltinToolHook(opts.Workdir); err != nil {
+			return nil, fmt.Errorf("agycli: cannot write the tool hook: %w", err)
+		}
+		var err error
+		if settings, err = writeSessionSettings(opts.Workdir, opts.BridgeTools, opts.BridgeDenied); err != nil {
+			return nil, err
+		}
 	}
 
 	name := uniqueSessionName()
@@ -165,10 +177,8 @@ func NewSession(ctx context.Context, binary string, opts SessionOptions) (*Sessi
 	// Launch interactive agy (NO --print) in the pane. agy with no prompt opens
 	// the TUI directly.
 	cmdLine := buildInteractiveLaunch(binary, opts)
-	if opts.BridgeTools && opts.Workdir != "" {
-		if path := writeBridgeSettings(opts.Workdir, opts.BridgeDenied); path != "" {
-			cmdLine += " --settings " + shellSingleQuote(path)
-		}
+	if settings != "" {
+		cmdLine += " --settings " + shellSingleQuote(settings)
 	}
 	if err := tmuxSendKeys(name, cmdLine, true); err != nil {
 		s.Close()
@@ -235,6 +245,8 @@ func syncGeminiInstructions(workdir, systemPrompt string) {
 // --sandbox per opts.
 func buildInteractiveLaunch(binary string, opts SessionOptions) string {
 	var sb strings.Builder
+	// exec: no shell is left to take what is typed once agy has ended.
+	sb.WriteString("exec ")
 	sb.WriteString(shellSingleQuote(binary))
 	if opts.SkipPermissions {
 		sb.WriteString(" --dangerously-skip-permissions")
@@ -249,10 +261,44 @@ func buildInteractiveLaunch(binary string, opts SessionOptions) string {
 	return sb.String()
 }
 
+// ErrNotSent reports that a prompt was not submitted: agy has ended, or shows
+// something that does not take a message. Sending it to a new session is safe.
+var ErrNotSent = errors.New("agycli: prompt not sent")
+
+// inputWait is how long SendPrompt waits for agy to take input; Escape is
+// pressed once at half of it.
+var inputWait = 10 * time.Second
+
 // SendPrompt types text into the live agy process, waits for the turn to
 // complete, and returns this turn's extracted answer.
 func (s *Session) SendPrompt(ctx context.Context, text string) (TurnResult, error) {
-	return s.sendAndAwait(ctx, text)
+	return s.sendAndAwait(ctx, asMessage(text))
+}
+
+var fileReference = regexp.MustCompile(`(^|[^\pL\pN._%+-])@(\S)`)
+
+// asMessage makes text a plain message to agy, whose input line gives a meaning
+// of its own to a first character such as / or !, to @ before a file name, and
+// to control characters. An e-mail address stays as it is.
+func asMessage(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n':
+			return r
+		case r == '\t' || r == '\r':
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		}
+		return r
+	}, text)
+	text = fileReference.ReplaceAllString(text, "$1@ $2")
+	first, _ := utf8.DecodeRuneInString(strings.TrimSpace(text))
+	if strings.TrimSpace(text) != "" && !unicode.IsLetter(first) && !unicode.IsDigit(first) {
+		text = "Message: " + strings.TrimSpace(text)
+	}
+	return text
 }
 
 // SendSlash sends a slash command (e.g. "/clear", "/model gemini-3-pro"). Some
@@ -272,18 +318,22 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 		return TurnResult{}, errors.New("agycli: session is closed")
 	}
 
-	deadline := time.Now().Add(s.opts.TurnTimeout)
 	guard := &permissionGuard{session: s}
-	if err := guard.clearWaiting(ctx, s.opts.TurnTimeout); err != nil {
-		return TurnResult{TimedOut: true, Blocked: guard.blocked}, nil
+	if err := guard.clearWaiting(ctx); err != nil {
+		return TurnResult{}, err
 	}
-	guard.startTurn(text)
+	deadline := time.Now().Add(s.opts.TurnTimeout)
+	guard.message = unspaced(text)
 
 	res, err := s.ask(ctx, text, deadline, guard)
 	// agy stops at a refusal instead of looking for another way: tell it to.
 	if err == nil && guard.refused > 0 && res.Answer == "" && !res.TimedOut && !s.opts.ScreenOnly {
 		slog.Info("agycli: no answer after a refusal, asking agy to go on another way")
-		res, err = s.ask(ctx, continueAfterRefusal, deadline, guard)
+		res, err = s.ask(ctx, strings.ReplaceAll(continueAfterRefusal, "goclaw-bridge", BridgeServerName), deadline, guard)
+		if errors.Is(err, ErrNotSent) {
+			// The user's message was: it must not be sent again.
+			return TurnResult{TimedOut: true}, nil
+		}
 	}
 	return res, err
 }
@@ -293,7 +343,13 @@ func (s *Session) ask(ctx context.Context, text string, deadline time.Time, guar
 	start := time.Now()
 	refusedBefore := guard.refused
 
-	if err := tmuxSendKeys(s.name, text, true); err != nil {
+	if err := s.awaitInput(ctx); err != nil {
+		return TurnResult{}, err
+	}
+	if err := tmuxSendKeys(s.name, text, false); err != nil {
+		return TurnResult{}, fmt.Errorf("%w: %w", ErrNotSent, err)
+	}
+	if err := tmuxSendKeys(s.name, "", true); err != nil {
 		return TurnResult{}, fmt.Errorf("agycli: send prompt: %w", err)
 	}
 
@@ -301,7 +357,9 @@ func (s *Session) ask(ctx context.Context, text string, deadline time.Time, guar
 
 	raw, capErr := tmuxCapturePane(s.name, 0, false)
 	if capErr != nil {
-		return TurnResult{TimedOut: timedOut}, fmt.Errorf("agycli: capture after turn: %w", capErr)
+		// agy has ended; a turn it finished is still in its transcript.
+		slog.Warn("agycli: no screen after the turn", "error", capErr)
+		timedOut = timedOut || s.opts.ScreenOnly
 	}
 
 	answer, conf := "", ConfidenceLow
@@ -349,10 +407,55 @@ func (s *Session) ask(ctx context.Context, text string, deadline time.Time, guar
 	}, nil
 }
 
-// working reports whether the screen shows agy busy.
+// awaitInput returns once agy takes a message. A screen that does not is sent
+// one Escape, never Enter: it may be a question whose default answer is yes.
+func (s *Session) awaitInput(ctx context.Context) error {
+	start, escaped := time.Now(), false
+	for {
+		screen, err := tmuxCapturePane(s.name, 0, false)
+		if err != nil {
+			return fmt.Errorf("%w: agy has ended: %w", ErrNotSent, err)
+		}
+		if takesInput(string(StripANSI([]byte(screen)))) {
+			return nil
+		}
+		waited := time.Since(start)
+		if waited > inputWait {
+			return fmt.Errorf("%w: agy does not take input", ErrNotSent)
+		}
+		if !escaped && waited > inputWait/2 {
+			escaped = true
+			slog.Warn("agycli: agy does not take input, pressing Escape")
+			_ = tmuxSendKey(s.name, "Escape")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(sessionPollInterval / 2):
+		}
+	}
+}
+
+// takesInput reports whether the bottom of the screen is agy's idle footer. Text
+// further up does not count: it may be quoted from anywhere.
+func takesInput(clean string) bool { return classifyState(bottomLines(clean)) == stateReady }
+
+// bottomLines returns the last three lines that are not blank.
+func bottomLines(clean string) string {
+	var bottom []string
+	lines := strings.Split(clean, "\n")
+	for i := len(lines) - 1; i >= 0 && len(bottom) < 3; i-- {
+		if strings.TrimSpace(lines[i]) != "" {
+			bottom = append(bottom, lines[i])
+		}
+	}
+	return strings.Join(bottom, "\n")
+}
+
+// working reports whether agy is doing anything but waiting for a message.
 func (s *Session) working() bool {
-	screen, err := tmuxCapturePane(s.name, 0, false)
-	return err == nil && classifyState(string(StripANSI([]byte(screen)))) == stateBusy
+	screen, err := tmuxCaptureScreen(s.name)
+	return err == nil && !takesInput(screen)
 }
 
 // Capture returns the full rendered pane (full scrollback, no escapes).
@@ -433,6 +536,7 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 	// boot path is unaffected.
 	leftReady := !requireLeaveReady
 	var lastCapture string
+	ended := false
 
 	ticker := time.NewTicker(sessionPollInterval)
 	defer ticker.Stop()
@@ -446,6 +550,7 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 		raw, err := tmuxCapturePane(s.name, 0, false)
 		if err != nil {
 			idleStreak = 0
+			ended = !tmuxHasSession(s.name)
 			return false
 		}
 		clean := string(StripANSI([]byte(raw)))
@@ -460,11 +565,10 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 			return false
 		}
 
-		switch classifyState(clean) {
-		case stateReady, stateAwaitingInput:
-			// stateAwaitingInput (interactive menu) is terminal too: agy is blocked
-			// waiting for a key the text channel can't send, so the turn is "done"
-			// — extract the visible question/options as the answer rather than hang.
+		// Only the footer counts: a message or an answer may quote either marker.
+		// A choice menu is the guard's to dismiss.
+		switch takesInput(clean) {
+		case true:
 			// Post-send guard: ignore ready frames until the turn has actually
 			// started (a non-ready frame seen). This is the stale pre-turn footer.
 			if !leftReady {
@@ -483,7 +587,7 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 			_ = lastCapture
 			idleStreak = 2
 			return true
-		default: // stateBusy or stateUnknown
+		default: // busy or unknown
 			idleStreak = 0
 			leftReady = true
 			lastCapture = clean
@@ -501,7 +605,7 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 	if check() {
 		return finished()
 	}
-	for {
+	for !ended {
 		select {
 		case <-pollCtx.Done():
 			return pollCtx.Err()
@@ -511,6 +615,7 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 			}
 		}
 	}
+	return errors.New("agy has ended")
 }
 
 var errPermissionBlocked = errors.New("agycli: agy keeps asking for permission")

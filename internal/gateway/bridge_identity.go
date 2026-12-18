@@ -44,6 +44,9 @@ type ResolvedIdentity struct {
 	DelegationID     string
 	DelegationInputs string
 
+	// Subagent: see providers.BridgeContext.
+	Subagent bool
+
 	TenantVerified bool
 	SenderVerified bool
 }

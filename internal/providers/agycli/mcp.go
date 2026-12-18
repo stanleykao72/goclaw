@@ -47,10 +47,11 @@ func AgyMCPConfigPath() string {
 	return filepath.Join(AgyConfigDir(), "mcp_config.json")
 }
 
-// bridgeServerName is the key under "mcpServers" for the goclaw bridge entry in
+// BridgeServerName is the key under "mcpServers" for the goclaw bridge entry in
 // agy's global config. Stable so MergeAgyMCPConfig overwrites the same key each
-// session launch rather than accumulating per-session entries.
-const bridgeServerName = "goclaw-bridge"
+// session launch rather than accumulating per-session entries. A variable only
+// for the check against a real agy, which must not be taken for a gateway.
+var BridgeServerName = "goclaw-bridge"
 
 // BuildAgyBridgeServers builds the static-shape "goclaw-bridge" server map for
 // agy's global MCP config: a single http-type entry pointing at the per-session
@@ -79,12 +80,12 @@ func BuildAgyBridgeServers(bridgeURL, gatewayToken string) map[string]any {
 			"Authorization": "Bearer " + gatewayToken,
 		}
 	}
-	return map[string]any{bridgeServerName: entry}
+	return map[string]any{BridgeServerName: entry}
 }
 
 // NoAgyBridgeServers removes the bridge entry when merged: an agy started for a
 // call without an identity must not find the one of an earlier session.
-func NoAgyBridgeServers() map[string]any { return map[string]any{bridgeServerName: nil} }
+func NoAgyBridgeServers() map[string]any { return map[string]any{BridgeServerName: nil} }
 
 // MergeAgyMCPConfig merges servers into agy's global MCP config and atomically
 // writes it back, returning the config path.

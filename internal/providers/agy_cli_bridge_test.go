@@ -409,3 +409,22 @@ func TestAgyCLI_Bridge_MergeRemovesEntry(t *testing.T) {
 		t.Errorf("left: %s", raw)
 	}
 }
+
+// A subagent has no session but names its caller: it gets the bridge as that
+// caller, marked as a subagent.
+func TestAgyCLI_Bridge_SubagentActsForItsCaller(t *testing.T) {
+	bl := &fakeBridgeListeners{url: "http://127.0.0.1:1/mcp/bridge"}
+	ff := &fakeFactory{}
+	p := newTestProvider(t, ff)
+	p.SetBridge(bl, "tok")
+	p.writeBridgeConfig = func(map[string]any) (string, error) { return "", nil }
+	agent := "11111111-1111-1111-1111-111111111111"
+	req := chatReq("", "", "work")
+	req.Options = map[string]any{OptSideEffects: true, OptCallerIdentity: map[string]any{OptAgentID: agent, OptUserID: "u1", OptChatID: "c1"}}
+	if _, err := p.Chat(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if bl.gotBC != (BridgeContext{AgentID: agent, UserID: "u1", ChatID: "c1", Subagent: true}) || !ff.optsSeen[0].BridgeTools {
+		t.Errorf("identity=%+v options=%+v", bl.gotBC, ff.optsSeen[0])
+	}
+}

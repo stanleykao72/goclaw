@@ -91,6 +91,7 @@ func (m *BridgeSessionListeners) Start(id ResolvedIdentity) (url string, closer 
 	}
 
 	limits := m.limits()
+	limits.Subagent = id.Subagent
 	mux := http.NewServeMux()
 	mux.Handle(bridgeSessionListenerPath, tokenAuthMiddleware(m.token,
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -163,6 +164,7 @@ func (m *BridgeSessionListeners) StartForBridgeContext(bc providers.BridgeContex
 		SessionKey:  sessionKey,
 		ChannelType: bc.ChannelType,
 		SenderID:    bc.SenderID,
+		Subagent:    bc.Subagent,
 		// goclaw mints this identity for a session it launched: the port is the
 		// credential, so tenant + sender are trusted on issuance.
 		TenantVerified: true,

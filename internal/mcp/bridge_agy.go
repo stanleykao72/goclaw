@@ -30,6 +30,8 @@ type AgyLimits struct {
 	// ExternalTools says, by server name, which of their tools agy may use; see
 	// agyMayUseExternal for the tools it does not name.
 	ExternalTools map[string]config.AgyMCPToolRules
+	// Subagent: the tools denied to subagents are denied here too.
+	Subagent bool
 	// CronCommands says that cron jobs may be shell commands on this gateway:
 	// cron is refused then.
 	CronCommands bool
@@ -65,7 +67,13 @@ var agyBridgeTools = map[string]bool{
 // is nobody whose rights could be checked.
 func agyAllowsTool(ctx context.Context, name string) bool {
 	l, agy := ctx.Value(agyLimitsKey{}).(AgyLimits)
-	return !agy || store.AgentIDFromContext(ctx) != uuid.Nil && agyBridgeTools[name] && !(name == "cron" && l.CronCommands)
+	if !agy {
+		return true
+	}
+	if l.Subagent && (slices.Contains(tools.SubagentDenyAlways, name) || slices.Contains(tools.SubagentDenyLeaf, name)) {
+		return false
+	}
+	return store.AgentIDFromContext(ctx) != uuid.Nil && agyBridgeTools[name] && !(name == "cron" && l.CronCommands)
 }
 
 var agyHiddenServers sync.Map // servers already logged
@@ -126,10 +134,10 @@ func agyMayUseExternal(rules config.AgyMCPToolRules, name string) bool {
 }
 
 // agyCronFields are the fields of a cron job agy may set. Others are refused:
-// a job can name another agent or model provider, which may run commands, or be
-// a command itself.
+// a job can name another agent or model provider, which may run commands, be a
+// command itself, or send its result to another conversation.
 var agyCronFields = []string{"name", "schedule", "message", "deliver", "channel", "to",
-	"deliverChannel", "deliverTo", "deleteAfterRun", "enabled", "stateless"}
+	"deleteAfterRun", "enabled", "stateless"}
 
 // agyCallRefusal returns why a call from agy is refused for what it asks, ""
 // when it is not.
@@ -148,13 +156,30 @@ func agyCallRefusal(ctx context.Context, name string, args map[string]any) strin
 	if name != "cron" {
 		return ""
 	}
+	id, _ := args["jobId"].(string)
+	alias, _ := args["id"].(string)
+	if args["action"] == "runs" && id == "" && alias == "" {
+		return "cron: runs needs a jobId here"
+	}
+	here := map[string]string{"channel": tools.ToolChannelFromCtx(ctx), "to": tools.ToolChatIDFromCtx(ctx)}
 	for _, part := range []string{"job", "patch"} {
 		fields, _ := args[part].(map[string]any)
-		for f := range fields {
+		for f, v := range fields {
+			if own, recipient := here[f]; recipient && v != any(own) {
+				return "cron: the result can only go to this conversation; leave " + part + "." + f + " out"
+			}
 			if !slices.Contains(agyCronFields, f) {
 				return "cron: " + part + "." + f + " cannot be set here; leave it out"
 			}
 		}
 	}
 	return ""
+}
+
+// agyCallContext narrows what a tool does for agy.
+func agyCallContext(ctx context.Context) context.Context {
+	if _, agy := ctx.Value(agyLimitsKey{}).(AgyLimits); !agy {
+		return ctx
+	}
+	return tools.WithCronConversationOnly(ctx)
 }

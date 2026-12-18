@@ -4,18 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
 // permission.go keeps a turn from waiting on agy's "Run this command?" prompts,
 // which nobody can answer on a chat channel. A prompt is always refused, never
-// approved. Enter is never pressed on one: it confirms the highlighted option,
+// approved, and a screen that is neither agy at work nor agy waiting for a
+// message is taken for one. Enter is never pressed on one: it confirms the highlighted option,
 // which starts out as "Yes".
 
 const (
@@ -23,13 +28,24 @@ const (
 	maxRefusals = 3
 	// refusalPolls is how many polls a prompt is given to react to a key.
 	refusalPolls = 3
-	// maxPromptPolls bounds an unbroken run of prompts, whatever they show.
-	maxPromptPolls = 40
+	// How many polls a screen has to stay before anything is pressed: a prompt
+	// read in full, a screen with neither footer, and text that looks like a
+	// prompt but may be an answer or a message quoting one. The last must not
+	// change at all, as agy's screen does while it works.
+	surePolls    = 2
+	unknownPolls = 5
+	doubtPolls   = 10
 )
+
+// maxPromptPolls bounds an unbroken run of prompts, whatever they show.
+var maxPromptPolls = 40
 
 // refusalWait replaces the usual grace period for an answer once agy has
 // stopped after a refusal and its conversation holds no finished one.
 const refusalWait = 3 * time.Second
+
+// clearingTimeout bounds getting rid of a prompt left from before the turn.
+const clearingTimeout = 45 * time.Second
 
 // continueAfterRefusal is sent once when agy stops at a refusal.
 const continueAfterRefusal = "That action needs an approval nobody can give here, so it was refused. " +
@@ -40,11 +56,14 @@ const continueAfterRefusal = "That action needs an approval nobody can give here
 type permissionPrompt struct {
 	refusal string // number of the plain "No" option, "" when there is none
 	text    string // what the prompt shows, to tell one from the next
+	asks    string // the question above the options
+	sure    bool   // drawn as agy draws its prompts
 }
 
 var (
 	promptHeader   = regexp.MustCompile(`^(Requesting permission for\b|(Run|Allow)\b.*\?$)`)
 	promptOption   = regexp.MustCompile(`^(?:[>❯›▸●] *)?([1-9])\. +(.+)$`)
+	promptEcho     = regexp.MustCompile(`^[>❯›▸] *\S`)
 	promptYes      = regexp.MustCompile(`^Yes\b`)
 	promptNo       = regexp.MustCompile(`^No\b`)
 	promptPlainNo  = regexp.MustCompile(`^No(, (cancel|deny)\b.*)?$`)
@@ -54,8 +73,7 @@ var (
 // findPermissionPrompt looks for a prompt waiting at the bottom of the visible
 // screen: a header or question, then options numbered from a "Yes" to a "No".
 func findPermissionPrompt(screen string) (permissionPrompt, bool) {
-	// Both markers at once count as busy, as in classifyState.
-	if strings.Contains(screen, readyMarker) && !strings.Contains(screen, busyMarker) {
+	if takesInput(screen) {
 		return permissionPrompt{}, false
 	}
 	var lines []string
@@ -75,20 +93,31 @@ func findPermissionPrompt(screen string) (permissionPrompt, bool) {
 		return permissionPrompt{}, false
 	}
 	p, last, refusable, plain := permissionPrompt{}, first, false, 0
+	highlighted, ordered, next := false, true, 1
 	for i := first; i < len(lines); i++ {
 		m := promptOption.FindStringSubmatch(lines[i])
 		if m == nil {
+			if promptEcho.MatchString(lines[i]) {
+				return permissionPrompt{}, false // a message was typed after it
+			}
 			continue
 		}
 		last = i
+		highlighted = highlighted || promptEcho.MatchString(lines[i])
+		ordered = ordered && m[1] == strconv.Itoa(next)
+		next++
 		refusable = refusable || promptNo.MatchString(m[2])
 		if promptPlainNo.MatchString(m[2]) && !strings.Contains(m[2], "always") {
 			p.refusal = m[1]
 			plain++
 		}
 	}
-	if plain > 1 {
+	if plain > 1 || !ordered {
 		p.refusal = "" // unclear which one
+	}
+	if first > 0 {
+		p.asks = lines[first-1]
+		p.sure = highlighted && promptHeader.MatchString(p.asks)
 	}
 	// Only a footer follows a prompt that is waiting.
 	if !refusable || len(lines)-1-last > 5 {
@@ -104,10 +133,28 @@ func findPermissionPrompt(screen string) (permissionPrompt, bool) {
 	return permissionPrompt{}, false
 }
 
+// waitingPrompt finds what on the screen waits for a key, and how many polls it
+// has to stay there before one is pressed.
+func (g *permissionGuard) waitingPrompt(screen string) (permissionPrompt, int, bool) {
+	if p, shown := findPermissionPrompt(screen); shown {
+		if p.sure && !strings.Contains(g.message, unspaced(p.asks)) {
+			return p, surePolls, true
+		}
+		return permissionPrompt{text: screen}, doubtPolls, true
+	}
+	if takesInput(screen) {
+		return permissionPrompt{}, 0, false
+	}
+	if isAwaitingInput(bottomLines(screen)) {
+		return permissionPrompt{text: "menu"}, surePolls, true
+	}
+	return permissionPrompt{text: "unknown"}, unknownPolls, !strings.Contains(screen, busyMarker)
+}
+
 // permissionGuard refuses the prompts of one turn.
 type permissionGuard struct {
 	session *Session
-	quoted  bool // the message itself quotes a prompt, so one on screen proves nothing
+	message string // the turn's message without spaces: it may quote a prompt
 
 	current string // prompt on screen
 	polls   int    // how long it has been there
@@ -119,14 +166,14 @@ type permissionGuard struct {
 // check looks at the screen and moves a waiting prompt one step towards being
 // refused. It reports whether a prompt is there.
 func (g *permissionGuard) check() bool {
-	if g.quoted || g.blocked {
+	if g.blocked {
 		return false
 	}
 	screen, err := tmuxCaptureScreen(g.session.name)
 	if err != nil {
 		return false
 	}
-	p, shown := findPermissionPrompt(screen)
+	p, wait, shown := g.waitingPrompt(screen)
 	if !shown {
 		g.current, g.polls, g.run = "", 0, 0
 		return false
@@ -135,28 +182,31 @@ func (g *permissionGuard) check() bool {
 		g.current, g.polls = p.text, 0
 	}
 	g.polls++
+	if wait == doubtPolls && g.polls < wait {
+		return false
+	}
 	if g.run++; g.run > maxPromptPolls {
 		g.block("prompts without a break")
 		return true
 	}
 	switch g.polls {
-	case 1: // may still be drawing
-	case 2:
+	case wait:
 		if g.refused == maxRefusals {
 			g.block("too many prompts")
 			break
 		}
 		g.refused++
-		slog.Warn("agycli: refusing a permission prompt", "refused", g.refused, "has_refusal_option", p.refusal != "")
+		slog.Warn("agycli: refusing a permission prompt", "refused", g.refused,
+			"recognised", p.sure, "has_refusal_option", p.refusal != "")
 		if p.refusal == "" {
 			_ = tmuxSendKey(g.session.name, "Escape")
 			break
 		}
 		_ = tmuxSendKeys(g.session.name, p.refusal, false)
-	case 2 + refusalPolls:
+	case wait + refusalPolls:
 		slog.Warn("agycli: the prompt is still there, pressing Escape")
 		_ = tmuxSendKey(g.session.name, "Escape")
-	case 2 + 2*refusalPolls:
+	case wait + 2*refusalPolls:
 		g.block("the prompt stays")
 	}
 	return true
@@ -168,21 +218,20 @@ func (g *permissionGuard) block(reason string) {
 }
 
 // clearWaiting refuses a prompt that came up between turns, then waits for agy
-// to be ready: a message typed over a prompt would answer it.
-func (g *permissionGuard) clearWaiting(ctx context.Context, timeout time.Duration) error {
+// to be ready: a message typed over a prompt would answer it. Its error is
+// ErrNotSent unless the caller gave up.
+func (g *permissionGuard) clearWaiting(ctx context.Context) error {
 	if !g.check() {
 		return nil
 	}
-	if err := g.session.pollUntilReady(ctx, timeout, false, false, g); err != nil {
-		return err
+	if err := g.session.pollUntilReady(ctx, clearingTimeout, false, false, g); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	g.refused = 0 // not counted against the turn about to start
 	return nil
-}
-
-// startTurn is called before message is typed.
-func (g *permissionGuard) startTurn(message string) {
-	g.quoted = strings.Contains(unspaced(message), unspaced("Requesting permission for"))
 }
 
 // agyBridgeDirective goes into GEMINI.md when the session has the bridge.
@@ -195,13 +244,13 @@ const agyBridgeDirective = "\n\n# Files and commands\n" +
 	"- make an Excel file: create_spreadsheet, if it is listed\n" +
 	"- send a file to the user: message with action \"send\" and message \"MEDIA:<path from list_files>\"\n" +
 	"Never use the built-in run_command, write_file or edit_file: they are refused here, and so is the exec " +
-	"tool. Commands cannot be run at all; do the task another way or say that it cannot be done. The built-in read_file is " +
-	"only for reading the descriptions of MCP tools."
+	"tool. Commands cannot be run at all; do the task another way or say that it cannot be done. The built-in read_file " +
+	"reads only the descriptions of the goclaw-bridge tools; everything else is refused."
 
 // bridgeToolRule lets agy call the bridge's tools without asking. GoClaw checks
 // every bridge call itself, against the rights of the person who asked. It
 // covers no built-in tool and no other MCP server.
-const bridgeToolRule = "mcp(" + bridgeServerName + "/*)"
+func bridgeToolRule() string { return "mcp(" + BridgeServerName + "/*)" }
 
 // BridgeToolsDenied are the bridge tools that can run commands on the host,
 // directly or through another agent, or act from inside the host's network
@@ -212,116 +261,164 @@ var BridgeToolsDenied = []string{"exec", "workstation_exec", "delegate", "sessio
 
 // deniedRules turns off, without a prompt, what must not run in a chat session.
 // Auto mode would otherwise run some commands and edits without asking.
-func deniedRules(alsoDenied []string) []string {
+// The other servers of agy's global MCP file belong to its owner, not to the
+// people in a chat.
+func deniedRules(alsoDenied []string) ([]string, error) {
 	// The MCP config holds the gateway's token.
 	rules := []string{"command(*)", "write_file(*)", "read_file(" + AgyMCPConfigPath() + ")"}
 	for _, tool := range slices.Concat(BridgeToolsDenied, alsoDenied) {
-		rules = append(rules, "mcp("+bridgeServerName+"/"+tool+")")
+		rules = append(rules, "mcp("+BridgeServerName+"/"+tool+")")
 	}
-	return rules
+	var known struct {
+		Servers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if err := readJSON(AgyMCPConfigPath(), &known); err != nil {
+		return nil, fmt.Errorf("agycli: agy's MCP configuration cannot be read, so its other servers cannot be turned off: %w", err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(known.Servers)) {
+		if name != BridgeServerName {
+			rules = append(rules, "mcp("+name+"/*)")
+		}
+	}
+	return rules, nil
 }
 
-// addRules appends the rules missing from a permission list.
-func addRules(permissions map[string]any, list string, rules ...string) {
-	have, _ := permissions[list].([]any)
-	for _, r := range rules {
-		if !slices.Contains(have, any(r)) {
-			have = append(have, r)
-		}
+// readJSON reads a file that need not exist.
+func readJSON(path string, into any) error {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) || err == nil && len(bytes.TrimSpace(data)) == 0 {
+		return nil
 	}
-	permissions[list] = have
+	if err == nil {
+		err = json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), into)
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err // without the host path: the caller's error may be shown
+	}
+	return err
 }
 
-// writeBridgeSettings writes the file given to agy as --settings, which holds
-// for that process only and is never saved. agy's documentation does not say
-// whether such a list adds to the global one or replaces it, so the user's own
-// rules are repeated: a deny or ask rule of theirs must not be lost, and still
-// wins over the added rule. alsoDenied
-// names further bridge tools to turn off. Returns "" when the rule cannot be given safely.
-func writeBridgeSettings(workdir string, alsoDenied []string) string {
-	permissions := map[string]any{}
-	data, err := os.ReadFile(filepath.Join(AgyAppDir(), "settings.json"))
-	if err != nil && !os.IsNotExist(err) {
-		slog.Warn("agycli: agy settings unreadable, bridge tools will ask for permission", "error", err)
-		return ""
+// writeSessionSettings writes the file given to agy as --settings, which holds
+// for that process only and is never saved: what is turned off and, with the
+// bridge, that its tools need no approval. The user's own deny and ask rules are
+// repeated, because agy's documentation does not say whether such a list adds to
+// the global one or replaces it. Their allow rules are not: they were given for
+// work of their own, not to the people in a chat. alsoDenied names further
+// bridge tools to turn off. Rules that cannot be read are an error.
+func writeSessionSettings(workdir string, bridge bool, alsoDenied []string) (string, error) {
+	var global struct {
+		Permissions struct {
+			Ask  []string `json:"ask"`
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
 	}
-	if len(data) > 0 {
-		var global struct {
-			Permissions map[string]any `json:"permissions"`
-		}
-		if err := json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &global); err != nil {
-			slog.Warn("agycli: agy settings not understood, bridge tools will ask for permission", "error", err)
-			return ""
-		}
-		if global.Permissions != nil {
-			permissions = global.Permissions
+	if err := readJSON(filepath.Join(AgyAppDir(), "settings.json"), &global); err != nil {
+		return "", fmt.Errorf("agycli: agy is not started because the permission rules in its settings.json cannot be read; "+
+			"the file must be plain JSON with lists of strings for permissions.ask and permissions.deny: %w", err)
+	}
+	denied, err := deniedRules(alsoDenied)
+	if err != nil {
+		return "", err
+	}
+	permissions := map[string][]string{"deny": global.Permissions.Deny}
+	for _, r := range denied {
+		if !slices.Contains(permissions["deny"], r) {
+			permissions["deny"] = append(permissions["deny"], r)
 		}
 	}
-	addRules(permissions, "allow", bridgeToolRule)
-	addRules(permissions, "deny", deniedRules(alsoDenied)...)
-
-	path := filepath.Join(workdir, ".agents", "goclaw-settings.json")
-	data, err = json.MarshalIndent(map[string]any{"permissions": permissions}, "", "  ")
+	if len(global.Permissions.Ask) > 0 {
+		permissions["ask"] = global.Permissions.Ask
+	}
+	name := "goclaw-settings-no-bridge.json"
+	if bridge {
+		name, permissions["allow"] = "goclaw-settings.json", []string{bridgeToolRule()}
+	}
+	path := filepath.Join(workdir, ".agents", name)
+	data, err := json.MarshalIndent(map[string]any{"permissions": permissions}, "", "  ")
 	if err == nil {
-		err = os.MkdirAll(filepath.Dir(path), 0o700)
-	}
-	if err == nil {
-		err = os.WriteFile(path, data, 0o600)
+		err = replaceFile(path, data)
 	}
 	if err != nil {
-		slog.Warn("agycli: failed to write the session settings, bridge tools will ask for permission", "error", err)
-		return ""
+		return "", fmt.Errorf("agycli: cannot write the session settings: %w", err)
 	}
-	return path
+	return path, nil
+}
+
+// replaceFile writes path so that a reader never sees half of it.
+func replaceFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*") // mode 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	return err
 }
 
 // sessionInstructions is the system prompt plus what the session's tools need.
 func sessionInstructions(o SessionOptions) string {
 	if o.BridgeTools {
-		return o.SystemPrompt + agyBridgeDirective
+		return o.SystemPrompt + strings.ReplaceAll(agyBridgeDirective, "goclaw-bridge", BridgeServerName)
 	}
 	return o.SystemPrompt
 }
 
-// builtinToolHook has agy refuse its own command and file-changing tools before
-// any permission check, so no prompt comes up and the model reads why. It is a
-// workspace hook: the user's global settings and rules stay as they are, and a
-// hook that fails to run only leaves agy's normal checks. The built-in
-// read_file stays, because agy reads the descriptions of MCP tools with it.
-const builtinToolHook = `{
-  "goclaw-bridge-only": {
-    "PreToolUse": [
-      {
-        "matcher": "^(run_command|write_file|edit_file)$",
-        "hooks": [{"command": %COMMAND%, "timeout": 10}]
-      }
-    ]
-  }
+// The hook has agy refuse its own tools before any permission check, so no
+// prompt comes up and the model reads why. It is a workspace hook: the user's
+// global settings and rules stay as they are. agy goes on as if there were no
+// hook when one fails, so the rules in writeSessionSettings have to hold alone.
+const (
+	toolsOff = `{"decision":"deny","reason":"Built-in command and file tools are off in this session. ` +
+		`Use the goclaw-bridge MCP tools: list_files to find files, read_file, write_file, edit, and message with MEDIA:<path> to send a file."}`
+	readOff = `{"decision":"deny","reason":"The built-in read_file reads only the descriptions of the goclaw-bridge tools here. ` +
+		`Read the user's files with the read_file tool of the goclaw-bridge MCP server."}`
+)
+
+// readHook lets the built-in read_file through in the given directories only. agy
+// needs it for the descriptions of MCP tools, and by itself reads any file of the
+// account without asking. It refuses whatever it is not sure of: anything but
+// one plain path.
+func readHook(dirs []string) string {
+	deny := "printf '%s' " + shellSingleQuote(strings.ReplaceAll(readOff, "goclaw-bridge", BridgeServerName))
+	var allowed []string
+	for _, dir := range dirs {
+		allowed = append(allowed, shellSingleQuote(dir)+"/*")
+	}
+	return `p=$(tr '\n' ' ' | grep -io '"path"[[:space:]]*:[[:space:]]*"[^"]*"') || p=; ` +
+		`case "$p" in *'` + "\n" + `'*) p=;; esac; p=${p#*:}; p=${p#*\"}; p=${p%\"}; ` +
+		`case "$p" in ''|*\\*|*..*|*:*|'~'*) ` + deny + `;; ` +
+		strings.Join(allowed, "|") + `) ;; /*) ` + deny + `;; esac`
 }
-`
 
-const builtinToolRefusal = `{"decision":"deny","reason":"Built-in command and file tools are off in this session. ` +
-	`Use the goclaw-bridge MCP tools: list_files to find files, read_file, write_file, edit, and message with MEDIA:<path> to send a file."}`
-
-// syncBuiltinToolHook writes the hook for a session with the bridge and removes
-// it for one without, which has no other tools. A failure is not fatal: prompts
-// are still refused.
-func syncBuiltinToolHook(workdir string, bridge bool) {
-	path := filepath.Join(workdir, ".agents", "hooks.json")
-	if !bridge {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			slog.Warn("agycli: failed to remove the tool hook", "error", err)
+// writeBuiltinToolHook writes the hook for a session.
+func writeBuiltinToolHook(workdir string) error {
+	var dirs []string
+	for _, dir := range []string{workdir, filepath.Join(AgyAppDir(), "mcp", BridgeServerName)} {
+		dirs = append(dirs, dir)
+		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
+			dirs = append(dirs, real)
 		}
-		return
 	}
-	command, err := json.Marshal("printf '%s' " + shellSingleQuote(builtinToolRefusal))
-	if err == nil {
-		err = os.MkdirAll(filepath.Dir(path), 0o700)
+	hook := func(matcher, command string) map[string]any {
+		return map[string]any{"matcher": matcher, "hooks": []any{map[string]any{"command": command, "timeout": 10}}}
 	}
-	if err == nil {
-		err = os.WriteFile(path, []byte(strings.Replace(builtinToolHook, "%COMMAND%", string(command), 1)), 0o600)
-	}
+	off := strings.ReplaceAll(toolsOff, "goclaw-bridge", BridgeServerName)
+	data, err := json.MarshalIndent(map[string]any{"goclaw": map[string]any{"PreToolUse": []any{
+		hook("^(run_command|write_file|edit_file)$", "printf '%s' "+shellSingleQuote(off)),
+		hook("^read_file$", readHook(dirs)),
+	}}}, "", "  ")
 	if err != nil {
-		slog.Warn("agycli: failed to write the tool hook", "error", err)
+		return err
 	}
+	return replaceFile(filepath.Join(workdir, ".agents", "hooks.json"), data)
 }

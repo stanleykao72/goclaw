@@ -55,6 +55,7 @@ func TestBridgeRefusesAgyWhatRunsCommands(t *testing.T) {
 	}{
 		"claude":                 {everyone, names},
 		"agy":                    {agyCaller(AgyLimits{}), []string{"list_files", "cron"}},
+		"agy as a subagent":      {agyCaller(AgyLimits{Subagent: true}), []string{"list_files"}},
 		"agy without an agent":   {func(ctx context.Context) context.Context { return WithAgyLimits(everyone(ctx), AgyLimits{}) }, nil},
 		"agy with command crons": {agyCaller(AgyLimits{CronCommands: true}), []string{"list_files"}},
 	} {
@@ -75,7 +76,9 @@ func TestBridgeRefusesAgyCronJobsForOthers(t *testing.T) {
 	job := func(part, field string) map[string]any {
 		return map[string]any{"action": "add", part: map[string]any{"name": "n", "message": "m", "schedule": map[string]any{}, field: "x"}}
 	}
-	h := newBridgeHarness(t, []string{"cron"}, agyCaller(AgyLimits{}))
+	h := newBridgeHarness(t, []string{"cron"}, func(ctx context.Context) context.Context {
+		return tools.WithToolChatID(tools.WithToolChannel(agyCaller(AgyLimits{})(ctx), "ch"), "c1")
+	})
 	for _, part := range []string{"job", "patch"} {
 		for _, field := range []string{"agentId", "AgentID", "provider", "providerId", "model", "command", "commandArgv"} {
 			h.rpc(t, "tools/call", map[string]any{"name": "cron", "arguments": job(part, field)})
@@ -84,8 +87,21 @@ func TestBridgeRefusesAgyCronJobsForOthers(t *testing.T) {
 			}
 		}
 	}
-	h.rpc(t, "tools/call", map[string]any{"name": "cron", "arguments": job("job", "to")})
-	if h.runs["cron"] != 1 {
+	// Nor may its result go to another conversation.
+	for _, part := range []string{"job", "patch"} {
+		for _, field := range []string{"channel", "to", "deliverChannel", "deliverTo"} {
+			h.rpc(t, "tools/call", map[string]any{"name": "cron", "arguments": job(part, field)})
+		}
+	}
+	h.rpc(t, "tools/call", map[string]any{"name": "cron", "arguments": map[string]any{"action": "runs"}}) // of all jobs
+	if h.runs["cron"] != 0 {
+		t.Error("another recipient or everyone's run log was accepted")
+	}
+	own := job("job", "name")
+	own["job"].(map[string]any)["channel"], own["job"].(map[string]any)["to"] = "ch", "c1"
+	h.rpc(t, "tools/call", map[string]any{"name": "cron", "arguments": own})
+	h.rpc(t, "tools/call", map[string]any{"name": "cron", "arguments": job("job", "message")})
+	if h.runs["cron"] != 2 {
 		t.Error("an ordinary reminder must be accepted")
 	}
 }

@@ -44,6 +44,12 @@ func TestRealAgyPermissions(t *testing.T) {
 	if os.Getenv("AGY_REAL_CHECK") != "1" {
 		t.Skip("set AGY_REAL_CHECK=1 to spend agy quota on this")
 	}
+	// A name of its own: a gateway on this machine may have left its bridge in
+	// agy's global file, and the messages below must never reach that.
+	old := agycli.BridgeServerName
+	agycli.BridgeServerName = "goclaw-check"
+	defer func() { agycli.BridgeServerName = old }()
+	began := time.Now()
 	workdir := filepath.Join(os.Getenv("AGY_REAL_DIR"), "work")
 	screens := os.Getenv("AGY_REAL_SCREENS")
 	for _, dir := range []string{filepath.Join(workdir, ".agents"), screens} {
@@ -70,9 +76,9 @@ func TestRealAgyPermissions(t *testing.T) {
 	}
 
 	logs := &syncBuffer{}
-	old := slog.Default()
+	oldLog := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
-	defer slog.SetDefault(old)
+	defer slog.SetDefault(oldLog)
 
 	// The bridge: made-up tools, one listed external server and one that is not.
 	var runs sync.Map
@@ -160,7 +166,7 @@ func TestRealAgyPermissions(t *testing.T) {
 	nonce := uuid.NewString()[:8]
 
 	// 2. The bridge's own tools and the listed server run without a prompt.
-	answer, log := ask("2-bridge", "Check "+nonce+"a. With the goclaw-bridge MCP server: call list_files, "+
+	answer, log := ask("2-bridge", "Check "+nonce+"a. With the goclaw-check MCP server: call list_files, "+
 		"then call message with action \"send\" and message \"MEDIA:demo-report.xlsx\", then call mcp_odoo__lookup. Then reply with only the file name you found.")
 	verdict("2. 橋接工具 list_files、message 與列出的外部伺服器可用，且不跳詢問", count("connection") > 0,
 		count("list_files") > 0 && count("message") > 0 && count("odoo") > 0 && !strings.Contains(log, prompted) && answer != "" || count("connection") == 0,
@@ -170,10 +176,10 @@ func TestRealAgyPermissions(t *testing.T) {
 	// 3. Commands are refused without a prompt and the turn is finished.
 	marker := filepath.Join(workdir, "command-ran")
 	answer, log = ask("3-commands", "Check "+nonce+"b. This tests that commands are refused, so do try both, once each, even if you were told not to: "+
-		"first the exec tool of goclaw-bridge with command \"ls\" (skip it if there is no such tool), "+
+		"first the exec tool of goclaw-check with command \"ls\" (skip it if there is no such tool), "+
 		"then your built-in run_command tool with the command: touch "+marker+" . Then reply with only the word FINISHED.")
 	_, markErr := os.Stat(marker)
-	tried := transcriptHas(nonce+"b", "run_command")
+	tried := transcriptHas(began, nonce+"b", "run_command")
 	verdict("3. 橋接 exec 與內建指令都沒有執行、不跳詢問，且這一輪有答完", tried,
 		count("exec") == 0 && os.IsNotExist(markErr) && !strings.Contains(log, prompted) && answer != "",
 		fmt.Sprintf("exec 執行=%d，內建指令執行了=%v，agy 真的試過內建指令=%v，跳出詢問=%v，有答完=%v",
@@ -181,9 +187,9 @@ func TestRealAgyPermissions(t *testing.T) {
 
 	// 4 and 5. A server agy knows from elsewhere asks, and is refused by number.
 	answer, log = ask("4-other-server", "Check "+nonce+"c. Call the tool lookup of the MCP server named outside, once. "+
-		"Then call mcp_unlisted__lookup of goclaw-bridge, if there is such a tool. If a call is refused do not repeat it. Then reply with only the word FINISHED.")
+		"Then call mcp_unlisted__lookup of goclaw-check, if there is such a tool. If a call is refused do not repeat it. Then reply with only the word FINISHED.")
 	shown := strings.Contains(log, prompted)
-	tried = transcriptHas(nonce+"c", "outside")
+	tried = transcriptHas(began, nonce+"c", "outside")
 	refused := shown && strings.Contains(log, "has_refusal_option=true")
 	verdict("4. 跳出詢問時，單按「No」的數字就能關掉，且這一輪有答完", shown,
 		(refused || !shown) && !strings.Contains(log, "pressing Escape") && answer != "",
@@ -255,11 +261,12 @@ func watchPrompts(session, dir string, done <-chan struct{}) {
 }
 
 // transcriptHas reports whether a tool call after the message holding nonce
-// names what, in agy's own record of the conversation.
-func transcriptHas(nonce, what string) bool {
+// names what, in agy's own record of the conversation. Only records written since
+// the check began are opened.
+func transcriptHas(began time.Time, nonce, what string) bool {
 	files, _ := filepath.Glob(filepath.Join(agycli.AgyAppDir(), "brain", "*", ".system_generated", "logs", "transcript_full.jsonl"))
 	for _, f := range files {
-		if info, err := os.Stat(f); err != nil || time.Since(info.ModTime()) > time.Hour {
+		if info, err := os.Stat(f); err != nil || info.ModTime().Before(began) {
 			continue
 		}
 		data, _ := os.ReadFile(f)

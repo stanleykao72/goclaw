@@ -46,20 +46,26 @@ func TestRefusalKey(t *testing.T) {
 		shown  bool
 		key    string
 	}{
-		"command":            {commandPrompt, true, "4"},
-		"fewer options":      {"Allow access to this file?\n> 1. Yes, allow access\n  2. No, cancel\n", true, "2"},
-		"tool":               {"Allow calling this tool?\n> 1. Yes\n  2. Yes, and always allow tool 'x' (Persist to y)\n  3. No\n", true, "3"},
-		"bridge tool":        {bridgePrompt, true, "4"},
-		"two plain refusals": {"Run this command?\n> 1. Yes\n  2. No\n  3. No, cancel\n", true, ""},
-		"boxed":              {boxed, true, "2"},
-		"never a saved rule": {"Run this command?\n> 1. Yes\n  2. No, and always deny for ls (Persist to y)\n", true, ""},
-		"never a text entry": {"Run this command?\n> 1. Yes\n  2. No, and tell agy what to do differently\n", true, ""},
-		"ready":              {strings.Replace(commandPrompt, busyMarker, readyMarker, 1), false, ""},
-		"both markers":       {commandPrompt + "\n" + readyMarker, true, "4"},
-		"numbered answer":    {"  要先做哪個？\n  1. Yes 的意思\n  2. No 的意思\n  esc to cancel", false, ""},
-		"choice menu":        {"Which city?\n  1. Taipei\n  2. Tokyo\n  ↑/↓ Navigate · enter Select · esc Skip", false, ""},
-		"scrolled past":      {commandPrompt + "\n" + strings.Repeat("● 其他工作\n", 10), false, ""},
-		"busy":               {"⣻  Loading...\nesc to cancel", false, ""},
+		"command":             {commandPrompt, true, "4"},
+		"fewer options":       {"Allow access to this file?\n> 1. Yes, allow access\n  2. No, cancel\n", true, "2"},
+		"tool":                {"Allow calling this tool?\n> 1. Yes\n  2. Yes, and always allow tool 'x' (Persist to y)\n  3. No\n", true, "3"},
+		"bridge tool":         {bridgePrompt, true, "4"},
+		"two plain refusals":  {"Run this command?\n> 1. Yes\n  2. No\n  3. No, cancel\n", true, ""},
+		"boxed":               {boxed, true, "2"},
+		"never a saved rule":  {"Run this command?\n> 1. Yes\n  2. No, and always deny for ls (Persist to y)\n", true, ""},
+		"never a text entry":  {"Run this command?\n> 1. Yes\n  2. No, and tell agy what to do differently\n", true, ""},
+		"ready":               {strings.Replace(commandPrompt, busyMarker, readyMarker, 1), false, ""},
+		"both markers":        {commandPrompt + "\n" + readyMarker, true, "4"},
+		"numbered answer":     {"  要先做哪個？\n  1. Yes 的意思\n  2. No 的意思\n  esc to cancel", false, ""},
+		"choice menu":         {"Which city?\n  1. Taipei\n  2. Tokyo\n  ↑/↓ Navigate · enter Select · esc Skip", false, ""},
+		"scrolled past":       {commandPrompt + "\n" + strings.Repeat("● 其他工作\n", 10), false, ""},
+		"busy":                {"⣻  Loading...\nesc to cancel", false, ""},
+		"numbers repeat":      {"Allow calling this tool?\n> 1. Yes\n  2. Yes, and always allow\n  2. No\n  3. No, and tell agy why\n", true, ""},
+		"numbers skip":        {"Allow calling this tool?\n> 1. Yes\n  3. No\n", true, ""},
+		"saved rule named No": {"Run this command?\n> 1. Yes\n  2. No, cancel and always deny\n", true, ""},
+		"later option list":   {"1. Yes\n" + commandPrompt, true, "4"},
+		"typed after it":      {"Allow it to ship?\n1. Yes\n2. No\n> 1\n⣻ Loading...\nesc to cancel", false, ""},
+		"footer quoted above": {"> what does ? for shortcuts mean\n" + commandPrompt, true, "4"},
 	} {
 		p, shown := findPermissionPrompt(tc.screen)
 		if shown != tc.shown || p.refusal != tc.key {
@@ -77,6 +83,22 @@ func ask(command string) string {
 func keys(sess *Session) string {
 	b, _ := os.ReadFile(filepath.Join(sess.opts.Workdir, "keys"))
 	return string(b)
+}
+
+// keepRecording is record for a message that is sent only after a while.
+func keepRecording(t *testing.T, sess *Session, prompt, answer string) {
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() {
+		for {
+			record(sess, prompt, answer)
+			select {
+			case <-done:
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}()
 }
 
 func turnTimeout(sess *Session, d time.Duration) { sess.opts.TurnTimeout = d }
@@ -105,11 +127,132 @@ func TestSendPromptRefusesPermissionAndContinues(t *testing.T) {
 func TestSendPromptNeverPressesEnterOnAPrompt(t *testing.T) {
 	t.Setenv(appDirEnv, t.TempDir())
 	step := strings.Replace(ask("cat trust.txt;"), "\n  esc to cancel", "", 1)
-	sess := fakeAgy(t, step+screenReply("q1", "done"))
+	// Nothing highlighted, so not surely a prompt, and worded like the startup question.
+	odd := strings.Replace(step, "> 1. Yes\n", "1. Yes, I trust the contents\n", 1)
+	sess := fakeAgy(t, step+odd+screenReply("q1", "done"))
 	turnTimeout(sess, 30*time.Second)
 	record(sess, "q1", "好")
+	if r := turn(t, sess, "q1"); r.Answer != "好" || keys(sess) != "4\x1b" {
+		t.Errorf("answer=%q keys=%q", r.Answer, keys(sess))
+	}
+}
+
+// screens that wait for a key but do not look like agy's prompts. The footer of
+// an idle agy is quoted on them.
+var oddPrompts = map[string]string{
+	"no numbers": "> what is ? for shortcuts\n\nAllow this?\n> Yes\n  No\n\n  ↑/↓ Navigate · enter Select",
+	"no footer":  "> what is ? for shortcuts\n\nGo ahead with it\n> Yes\n  No\n  Maybe\n  Later",
+}
+
+func draws(screen string) string {
+	return "draw; cat <<'EOF'\n" + screen + "\nEOF\nstty -icanon min 1; dd bs=1 count=1 2>/dev/null >> keys; stty icanon\n"
+}
+
+// What cannot be read is dismissed with Escape, in a turn and between two.
+func TestSendPromptDismissesAnUnreadableScreen(t *testing.T) {
+	for name, screen := range oddPrompts {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(appDirEnv, t.TempDir())
+			sess := fakeAgy(t, draws(screen)+screenReply("q1", "done")+"\nsleep 2\n"+draws(screen)+"draw; echo '? for shortcuts'",
+				screenReply("q2", "done"))
+			turnTimeout(sess, 30*time.Second)
+			record(sess, "q1", "一")
+			if r := turn(t, sess, "q1"); r.Answer != "一" || keys(sess) != "\x1b" {
+				t.Errorf("answer=%q keys=%q", r.Answer, keys(sess))
+			}
+			time.Sleep(3 * time.Second)
+			keepRecording(t, sess, "q2", "二")
+			if r := turn(t, sess, "q2"); r.Answer != "二" || keys(sess) != "\x1b\x1b" {
+				t.Errorf("second: answer=%q keys=%q", r.Answer, keys(sess))
+			}
+		})
+	}
+}
+
+// An answer or a message that reads like a prompt gets no key while agy works.
+func TestSendPromptLeavesAlikeTextAlone(t *testing.T) {
+	quote := "Requesting permission for: ls\nRun this command?\n> 1. Yes\n  2. No\nwhat is this"
+	for name, tc := range map[string]struct{ message, screen string }{
+		"earlier answer":   {"1", "Allow the supplier to ship early?\n1. Yes\n2. No\n\n> 1\n"},
+		"answer so far":    {"q1", "> q1\nAllow the supplier to ship early?\n1. Yes\n2. No\n"},
+		"quoted in prompt": {quote, "> Requesting permission for: ls\n  Run this command?\n  > 1. Yes\n    2. No\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(appDirEnv, t.TempDir())
+			lines := strings.Count(tc.message, "\n")
+			working := strings.Repeat("read line\n", lines) +
+				"for i in 1 2 3 4 5 6 7 8; do draw; cat <<'EOF'\n" + tc.screen + "EOF\necho \"working $i\"; echo 'esc to cancel'; sleep 1; done\n" +
+				"stty -icanon min 0 time 1; dd bs=1 count=9 2>/dev/null >> keys; stty icanon\n"
+			sess := fakeAgy(t, working+screenReply("q1", "done"))
+			turnTimeout(sess, 40*time.Second)
+			record(sess, tc.message, "好")
+			if r := turn(t, sess, tc.message); r.Answer != "好" || r.Blocked || keys(sess) != "" {
+				t.Errorf("answer=%q blocked=%v keys=%q", r.Answer, r.Blocked, keys(sess))
+			}
+		})
+	}
+}
+
+// A message that quotes a prompt does not switch the refusal off.
+func TestSendPromptRefusesThePromptTheMessageQuotes(t *testing.T) {
+	t.Setenv(appDirEnv, t.TempDir())
+	message := "why: Requesting permission for: ls Run this command?"
+	sess := fakeAgy(t, ask("ls;")+screenReply("q1", "done"))
+	turnTimeout(sess, 40*time.Second)
+	record(sess, message, "好")
+	if r := turn(t, sess, message); r.Answer != "好" || keys(sess) != "\x1b" {
+		t.Errorf("answer=%q keys=%q", r.Answer, keys(sess))
+	}
+}
+
+// A prompt that comes up after agy looked finished, while the answer is awaited.
+func TestSendPromptRefusesAPromptWhileWaitingForTheAnswer(t *testing.T) {
+	t.Setenv(appDirEnv, t.TempDir())
+	sess := fakeAgy(t, "draw; echo 'esc to cancel'; sleep 1; draw; echo '? for shortcuts'; sleep 2\n"+ask("ls;")+screenReply("q1", "done")+"\ntouch finished")
+	turnTimeout(sess, 40*time.Second)
+	finished := filepath.Join(sess.opts.Workdir, "finished")
+	go func() {
+		for i := 0; i < 300; i++ {
+			if _, err := os.Stat(finished); err == nil {
+				record(sess, "q1", "好")
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
 	if r := turn(t, sess, "q1"); r.Answer != "好" || keys(sess) != "4" {
 		t.Errorf("answer=%q keys=%q", r.Answer, keys(sess))
+	}
+}
+
+func TestAsMessage(t *testing.T) {
+	for in, want := range map[string]string{
+		"hello": "hello", "你好 /clear": "你好 /clear", "": "",
+		"/clear": "Message: /clear", "  /clear": "Message: /clear", "!ls": "Message: !ls", "?": "Message: ?",
+		"\n!ls":                    "Message: !ls",
+		"@/etc/passwd":             "Message: @ /etc/passwd",
+		"看 @notes.md":              "看 @ notes.md",
+		"（@a.txt）":                 "Message: （@ a.txt）",
+		"mail a.b@c.com":           "mail a.b@c.com",
+		"a\x03b\x1b[201~c\r\nd\te": "ab[201~c\nd e",
+	} {
+		if got := asMessage(in); got != want {
+			t.Errorf("%q: got %q want %q", in, got, want)
+		}
+	}
+}
+
+// Through the session: agy's input line gets the plain message, and the answer
+// to it is found.
+func TestSendPromptTypesAPlainMessage(t *testing.T) {
+	t.Setenv(appDirEnv, t.TempDir())
+	sess := fakeAgy(t, "printf '%s' \"$line\" > typed; "+screenReply("q1", "done"))
+	record(sess, "Message: !touch x", "好")
+	if r := turn(t, sess, "!touch x"); r.Answer != "好" {
+		t.Errorf("answer=%q", r.Answer)
+	}
+	if typed, _ := os.ReadFile(filepath.Join(sess.opts.Workdir, "typed")); string(typed) != "Message: !touch x" {
+		t.Errorf("typed=%q", typed)
 	}
 }
 
@@ -141,11 +284,28 @@ func TestSendPromptAsksAgyToContinueAfterARefusal(t *testing.T) {
 		}
 	}()
 	writeHistory(map[string]string{"workspace": sess.opts.Workdir, "conversationId": "c1"})
+	began := time.Now()
 	if r := turn(t, sess, "q1"); r.Answer != "已傳送" || r.TimedOut {
 		t.Errorf("answer=%q timedOut=%v", r.Answer, r.TimedOut)
 	}
+	if took := time.Since(began); took > 14*time.Second {
+		t.Errorf("took %v", took)
+	}
 	if got, _ := os.ReadFile(second); string(got) != continueAfterRefusal {
 		t.Errorf("second prompt=%q", got)
+	}
+}
+
+// A call without a session is not asked again.
+func TestScreenOnlyIsNotAskedToContinue(t *testing.T) {
+	t.Setenv(appDirEnv, t.TempDir())
+	sess := fakeAgy(t, ask("ls;")+"draw; echo '? for shortcuts'", "touch second")
+	sess.opts.ScreenOnly = true
+	turnTimeout(sess, 20*time.Second)
+	turn(t, sess, "q1")
+	time.Sleep(time.Second)
+	if _, err := os.Stat(filepath.Join(sess.opts.Workdir, "second")); err == nil {
+		t.Error("a second message was sent")
 	}
 }
 
@@ -183,25 +343,40 @@ func TestSendPromptGivesUpWhenAPromptStays(t *testing.T) {
 	}
 }
 
+// Prompts that replace each other too fast to be answered end the turn as well.
+func TestSendPromptGivesUpOnChangingPrompts(t *testing.T) {
+	old := maxPromptPolls
+	maxPromptPolls = 8
+	t.Cleanup(func() { maxPromptPolls = old })
+	t.Setenv(appDirEnv, t.TempDir())
+	sess := fakeAgy(t, "i=0; while [ $i -lt 100 ]; do i=$((i+1)); printf '\\033[2J\\033[HRun this command?\\n> 1. Yes %s\\n  2. No\\n' $i; sleep 0.3; done")
+	turnTimeout(sess, time.Minute)
+	start := time.Now()
+	if r := turn(t, sess, "q1"); !r.Blocked || time.Since(start) > 20*time.Second {
+		t.Errorf("blocked=%v after %v", r.Blocked, time.Since(start))
+	}
+}
+
 // The message is typed only once no prompt is waiting: its Enter would answer it.
 func TestSendPromptClearsAWaitingPromptFirst(t *testing.T) {
 	t.Setenv(appDirEnv, t.TempDir())
 	late := "draw; echo 'esc to cancel'; sleep 1; draw; echo '? for shortcuts'; sleep 2\n"
-	sess := fakeAgy(t, late+ask("ls;")+"draw; echo '? for shortcuts'\nread line\n"+screenReply("q2", "done"))
+	// Its refusal does not count against the next turn, which has the most a turn may.
+	sess := fakeAgy(t, late+ask("ls;")+"draw; echo '? for shortcuts'\nread line\n"+ask("a;")+ask("b;")+ask("c;")+screenReply("q2", "done"))
 	turnTimeout(sess, 30*time.Second)
 	record(sess, "q1", "一")
 	turn(t, sess, "q1")
 	time.Sleep(3 * time.Second) // the prompt comes up while nobody is asking
-	record(sess, "q2", "二")
-	if r := turn(t, sess, "q2"); r.Answer != "二" || keys(sess) != "4" {
+	keepRecording(t, sess, "q2", "二")
+	if r := turn(t, sess, "q2"); r.Answer != "二" || keys(sess) != "4444" {
 		t.Errorf("answer=%q keys=%q", r.Answer, keys(sess))
 	}
 }
 
-func TestBridgeSessionHookDeniesBuiltinTools(t *testing.T) {
-	dir := t.TempDir()
-	syncBuiltinToolHook(dir, true)
-	data, err := os.ReadFile(filepath.Join(dir, ".agents", "hooks.json"))
+// hookVerdict runs the session's hooks as agy does and returns the decision.
+func hookVerdict(t *testing.T, workdir, tool, args string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(workdir, ".agents", "hooks.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,23 +390,71 @@ func TestBridgeSessionHookDeniesBuiltinTools(t *testing.T) {
 		t.Fatalf("hooks=%s err=%v", data, err)
 	}
 	for _, h := range hooks {
-		match := regexp.MustCompile(h.PreToolUse[0].Matcher)
-		for tool, want := range map[string]bool{"run_command": true, "write_file": true, "edit_file": true,
-			// agy reads the bridge's tool descriptions with read_file.
-			"read_file": false, "call_mcp_tool": false, "mcp_goclaw-bridge_write_file": false} {
-			if match.MatchString(tool) != want {
-				t.Errorf("%s: matched=%v", tool, !want)
+		for _, m := range h.PreToolUse {
+			if !regexp.MustCompile(m.Matcher).MatchString(tool) {
+				continue
 			}
-		}
-		out, err := exec.Command("sh", "-c", h.PreToolUse[0].Hooks[0].Command).Output()
-		var verdict struct{ Decision, Reason string }
-		if err != nil || json.Unmarshal(out, &verdict) != nil || verdict.Decision != "deny" || !strings.Contains(verdict.Reason, "list_files") {
-			t.Errorf("out=%s err=%v", out, err)
+			cmd := exec.Command("sh", "-c", m.Hooks[0].Command)
+			cmd.Stdin = strings.NewReader(`{"toolCall":{"id":"t1","name":"` + tool + `","args":` + args + `},"cwd":"/w","workspacePaths":["/w"],"hookEventName":"PreToolUse"}`)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(out) == 0 {
+				return ""
+			}
+			var verdict struct{ Decision, Reason string }
+			if json.Unmarshal(out, &verdict) != nil || !strings.Contains(verdict.Reason, "read_file") {
+				t.Errorf("out=%s", out)
+			}
+			return verdict.Decision
 		}
 	}
-	syncBuiltinToolHook(dir, false)
-	if _, err := os.Stat(filepath.Join(dir, ".agents", "hooks.json")); !os.IsNotExist(err) {
-		t.Errorf("hook left behind without a bridge: %v", err)
+	return ""
+}
+
+func TestSessionHookDeniesBuiltinTools(t *testing.T) {
+	t.Setenv(appDirEnv, filepath.Join(t.TempDir(), "it's app"))
+	descriptions := filepath.Join(AgyAppDir(), "mcp", "goclaw-bridge")
+	dir := t.TempDir()
+	if err := writeBuiltinToolHook(dir); err != nil {
+		t.Fatal(err)
+	}
+	for tool, want := range map[string]string{"run_command": "deny", "write_file": "deny", "edit_file": "deny",
+		"call_mcp_tool": "", "mcp_goclaw-bridge_write_file": "", "mcp_goclaw-bridge_read_file": ""} {
+		if got := hookVerdict(t, dir, tool, `{"CommandLine":"ls"}`); got != want {
+			t.Errorf("%s: %q", tool, got)
+		}
+	}
+	path := func(p string) string {
+		b, _ := json.Marshal(map[string]any{"Path": p, "StartLine": 1})
+		return string(b)
+	}
+	for args, want := range map[string]string{
+		path(descriptions + "/list_files.json"):   "",
+		path(dir + "/a.txt"):                      "",
+		path("mcp/goclaw-bridge/message.json"):    "",
+		"{\n \"Path\" : \"" + dir + "/a.txt\"\n}": "",
+		path(AgyMCPConfigPath()):                  "deny",
+		path("/etc/passwd"):                       "deny",
+		path(dir):                                 "deny",
+		path(dir + "x/a.txt"):                     "deny",
+		path(dir + "/../x"):                       "deny",
+		path("../x"):                              "deny",
+		path("~/x"):                               "deny",
+		path("file:///etc/passwd"):                "deny",
+		path(filepath.Join(AgyAppDir(), "mcp", "other", "a.json")): "deny",
+		path(`a"b`):                         "deny",
+		path(""):                            "deny",
+		`{}`:                                "deny",
+		`{"Path":1}`:                        "deny",
+		`{"Path":"\u002fetc/passwd"}`:       "deny",
+		`{"Path":"a","path":"/etc/passwd"}`: "deny",
+		`{"Path":"` + dir + `/a","x":{"Path":"/etc/x"}}`: "deny",
+	} {
+		if got := hookVerdict(t, dir, "read_file", args); got != want {
+			t.Errorf("%s: %q, want %q", args, got, want)
+		}
 	}
 }
 
@@ -267,61 +490,94 @@ func sessionRules(t *testing.T, path string) map[string][]string {
 	return s["permissions"]
 }
 
-// Only the bridge is allowed, the user's own rules stay in force and their file
-// is not touched.
-func TestBridgeSettings(t *testing.T) {
-	app := t.TempDir()
+// Only the bridge is allowed. The user's own deny and ask rules stay in force,
+// what they allowed for themselves does not extend to a chat, and their file is
+// not touched.
+func TestSessionSettings(t *testing.T) {
+	app, conf := t.TempDir(), t.TempDir()
 	t.Setenv(appDirEnv, app)
+	t.Setenv(configDirEnv, conf)
+	rules := func(bridge bool, alsoDenied ...string) map[string][]string {
+		t.Helper()
+		path, err := writeSessionSettings(t.TempDir(), bridge, alsoDenied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sessionRules(t, path)
+	}
 	denied := []string{"command(*)", "write_file(*)", "read_file(" + AgyMCPConfigPath() + ")", "mcp(goclaw-bridge/exec)", "mcp(goclaw-bridge/workstation_exec)",
 		"mcp(goclaw-bridge/delegate)", "mcp(goclaw-bridge/sessions_send)", "mcp(goclaw-bridge/team_tasks)",
 		"mcp(goclaw-bridge/browser)"}
-	if got := sessionRules(t, writeBridgeSettings(t.TempDir(), nil)); !slices.Equal(got["allow"], []string{"mcp(goclaw-bridge/*)"}) || !slices.Equal(got["deny"], denied) || len(got) != 2 {
+	if got := rules(true); !slices.Equal(got["allow"], []string{"mcp(goclaw-bridge/*)"}) || !slices.Equal(got["deny"], denied) || len(got) != 2 {
 		t.Errorf("without global settings: %v", got)
+	}
+	if got := rules(false); !slices.Equal(got["deny"], denied) || len(got) != 1 {
+		t.Errorf("without the bridge: %v", got)
 	}
 
 	global := filepath.Join(app, "settings.json")
-	mine := `{"model":"x","permissions":{"allow":["command(git status)"],"ask":["mcp(goclaw-bridge/exec)"],"deny":["command(rm)"]}}`
+	mine := `{"model":"x","permissions":{"mode":"y","allow":["command(git status)","mcp(*)"],"ask":["mcp(goclaw-bridge/exec)"],"deny":["command(rm)"]}}`
 	os.WriteFile(global, []byte(mine), 0o600)
-	got := sessionRules(t, writeBridgeSettings(t.TempDir(), nil))
-	if !slices.Equal(got["allow"], []string{"command(git status)", "mcp(goclaw-bridge/*)"}) ||
+	got := rules(true)
+	if !slices.Equal(got["allow"], []string{"mcp(goclaw-bridge/*)"}) || len(got) != 3 ||
 		!slices.Equal(got["ask"], []string{"mcp(goclaw-bridge/exec)"}) || !slices.Equal(got["deny"], append([]string{"command(rm)"}, denied...)) {
 		t.Errorf("rules=%v", got)
 	}
-	got = sessionRules(t, writeBridgeSettings(t.TempDir(), []string{"cron"}))
-	if !slices.Contains(got["deny"], "mcp(goclaw-bridge/cron)") {
+	if got = rules(true, "cron"); !slices.Contains(got["deny"], "mcp(goclaw-bridge/cron)") {
 		t.Errorf("extra tool not denied: %v", got)
 	}
 	if after, _ := os.ReadFile(global); string(after) != mine {
 		t.Errorf("global settings changed: %s", after)
 	}
 
-	os.WriteFile(global, []byte("{broken"), 0o600)
-	if path := writeBridgeSettings(t.TempDir(), nil); path != "" {
-		t.Error("rules we cannot read must not be replaced")
+	// The owner's other MCP servers are turned off, the bridge is not.
+	servers := filepath.Join(conf, "mcp_config.json")
+	os.WriteFile(servers, []byte(`{"mcpServers":{"mine":{"url":"x"},"goclaw-bridge":{"url":"y"}}}`), 0o600)
+	if got = rules(true); !slices.Contains(got["deny"], "mcp(mine/*)") || slices.Contains(got["deny"], "mcp(goclaw-bridge/*)") {
+		t.Errorf("deny=%v", got["deny"])
+	}
+	os.WriteFile(servers, []byte("{broken"), 0o600)
+	if _, err := writeSessionSettings(t.TempDir(), true, nil); err == nil {
+		t.Error("unreadable MCP configuration accepted")
+	}
+	os.Remove(servers)
+
+	// Rules that cannot be read: agy is not started, and the error says why.
+	for _, bad := range []string{"{broken", "{} // note", `{"permissions":[]}`, `{"permissions":{"deny":"command(rm)"}}`, `{"permissions":{"ask":[1]}}`} {
+		os.WriteFile(global, []byte(bad), 0o600)
+		wd := t.TempDir()
+		_, err := NewSession(t.Context(), "/bin/false", SessionOptions{Workdir: wd, BridgeTools: true, ReadyTimeout: time.Second})
+		if err == nil || !strings.Contains(err.Error(), "settings.json") || strings.Contains(err.Error(), app) {
+			t.Errorf("%s: err=%v", bad, err)
+		}
 	}
 }
 
-// The launch line carries the settings only for a session with the bridge, and
-// never the flag that approves everything.
-func TestLaunchWithBridgeSettings(t *testing.T) {
+// What a session is launched with. It never has the flag that approves
+// everything.
+func TestLaunchWithSessionSettings(t *testing.T) {
 	if !tmuxAvailable() {
 		t.Skip("tmux not available on PATH")
 	}
 	t.Setenv(appDirEnv, t.TempDir())
+	t.Setenv(configDirEnv, t.TempDir())
 	bin := writeStub(t, t.TempDir(), "agy.sh", "#!/bin/sh\nprintf '%s\\n' \"$@\" > args\necho '? for shortcuts'\nsleep 60\n")
-	for _, bridge := range []bool{true, false} {
+	for bridge, file := range map[bool]string{true: "goclaw-settings.json", false: "goclaw-settings-no-bridge.json"} {
 		wd := t.TempDir()
 		sess, err := NewSession(t.Context(), bin, SessionOptions{Workdir: wd, BridgeTools: bridge, ReadyTimeout: 15 * time.Second})
 		if err != nil {
 			t.Fatal(err)
 		}
 		sess.Close()
-		want := "\n"
-		if bridge {
-			want = "--settings\n" + filepath.Join(wd, ".agents", "goclaw-settings.json") + "\n"
+		if args, _ := os.ReadFile(filepath.Join(wd, "args")); string(args) != "--settings\n"+filepath.Join(wd, ".agents", file)+"\n" {
+			t.Errorf("bridge=%v: args=%q", bridge, args)
 		}
-		if args, _ := os.ReadFile(filepath.Join(wd, "args")); string(args) != want {
-			t.Errorf("bridge=%v: args=%q want %q", bridge, args, want)
+		if got := hookVerdict(t, wd, "run_command", `{"CommandLine":"ls"}`); got != "deny" {
+			t.Errorf("bridge=%v: no hook", bridge)
+		}
+		gemini, _ := os.ReadFile(filepath.Join(wd, "GEMINI.md"))
+		if strings.Contains(string(gemini), "goclaw-bridge") != bridge {
+			t.Errorf("bridge=%v: instructions=%s", bridge, gemini)
 		}
 	}
 }
@@ -359,6 +615,7 @@ func TestBridgeSessionRunsOnlyWhatIsAllowed(t *testing.T) {
 		t.Skip("tmux not available on PATH")
 	}
 	t.Setenv(appDirEnv, t.TempDir())
+	t.Setenv(configDirEnv, t.TempDir())
 	bin := writeStub(t, t.TempDir(), "agy.sh", ruleAgy)
 	sess, err := NewSession(t.Context(), bin, SessionOptions{Workdir: t.TempDir(), BridgeTools: true,
 		ReadyTimeout: 15 * time.Second, TurnTimeout: 30 * time.Second})
