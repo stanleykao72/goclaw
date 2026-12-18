@@ -154,6 +154,7 @@ func (g *permissionGuard) check() bool {
 		}
 		_ = tmuxSendKeys(g.session.name, p.refusal, false)
 	case 2 + refusalPolls:
+		slog.Warn("agycli: the prompt is still there, pressing Escape")
 		_ = tmuxSendKey(g.session.name, "Escape")
 	case 2 + 2*refusalPolls:
 		g.block("the prompt stays")
@@ -191,6 +192,7 @@ const agyBridgeDirective = "\n\n# Files and commands\n" +
 	"- find a file: list_files (omit the path for the top folder)\n" +
 	"- read a file: read_file of goclaw-bridge\n" +
 	"- create or change a file: write_file or edit of goclaw-bridge\n" +
+	"- make an Excel file: create_spreadsheet, if it is listed\n" +
 	"- send a file to the user: message with action \"send\" and message \"MEDIA:<path from list_files>\"\n" +
 	"Never use the built-in run_command, write_file or edit_file: they are refused here, and so is the exec " +
 	"tool. Commands cannot be run at all; do the task another way or say that it cannot be done. The built-in read_file is " +
@@ -201,11 +203,11 @@ const agyBridgeDirective = "\n\n# Files and commands\n" +
 // covers no built-in tool and no other MCP server.
 const bridgeToolRule = "mcp(" + bridgeServerName + "/*)"
 
-// BridgeToolsDenied are the bridge tools that run commands on the host, which
-// agy may not use. agy applies deny before allow. Every other bridge tool is
-// allowed, so a new one that runs commands belongs here; a test in internal/mcp
-// fails until a new bridge tool has been sorted.
-var BridgeToolsDenied = []string{"exec", "workstation_exec"}
+// BridgeToolsDenied are the bridge tools that can run commands on the host,
+// directly or through another agent. The bridge itself refuses them to agy, and
+// every tool or external server not listed there (internal/mcp, bridge_agy.go);
+// these rules say so to agy as well. agy applies deny before allow.
+var BridgeToolsDenied = []string{"exec", "workstation_exec", "delegate", "sessions_send", "team_tasks"}
 
 // deniedRules turns off, without a prompt, what must not run in a chat session.
 // Auto mode would otherwise run some commands and edits without asking.

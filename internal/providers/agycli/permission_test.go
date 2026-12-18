@@ -272,7 +272,8 @@ func sessionRules(t *testing.T, path string) map[string][]string {
 func TestBridgeSettings(t *testing.T) {
 	app := t.TempDir()
 	t.Setenv(appDirEnv, app)
-	denied := []string{"command(*)", "write_file(*)", "mcp(goclaw-bridge/exec)", "mcp(goclaw-bridge/workstation_exec)"}
+	denied := []string{"command(*)", "write_file(*)", "mcp(goclaw-bridge/exec)", "mcp(goclaw-bridge/workstation_exec)",
+		"mcp(goclaw-bridge/delegate)", "mcp(goclaw-bridge/sessions_send)", "mcp(goclaw-bridge/team_tasks)"}
 	if got := sessionRules(t, writeBridgeSettings(t.TempDir(), nil)); !slices.Equal(got["allow"], []string{"mcp(goclaw-bridge/*)"}) || !slices.Equal(got["deny"], denied) || len(got) != 2 {
 		t.Errorf("without global settings: %v", got)
 	}

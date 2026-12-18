@@ -185,7 +185,7 @@ func bridgeToolAllowed(reg *tools.Registry, policyEngine *tools.PolicyEngine, ct
 	if !bridgeSurfaceCap[name] {
 		return false
 	}
-	if !memoryModeAllows(ctx, name) {
+	if !memoryModeAllows(ctx, name) || !agyAllowsTool(ctx, name) {
 		return false
 	}
 	agentPolicy := tools.ToolAgentPolicyFromCtx(ctx)
@@ -309,6 +309,9 @@ func makeToolHandler(reg *tools.Registry, toolName string, msgBus *bus.MessageBu
 		}
 
 		args := req.GetArguments()
+		if why := agyCronRefusal(ctx, toolName, args); why != "" {
+			return mcpgo.NewToolResultError(why), nil
+		}
 
 		// Pass routing context (channel, chatID, peerKind, sessionKey) so native
 		// tools can access local_key, session_key etc. for forum topic routing.

@@ -60,6 +60,7 @@ func makeSeedExternalTools(st store.MCPServerStore, pool *Pool, gc GrantChecker,
 
 		extTools, actorID, err := ResolveExternalBridgeToolsVerified(ctx, st, pool, gc,
 			tenantID, agentID, userID, senderID, peerKind, channelType, senderVerified)
+		extTools = agyExternalTools(ctx, extTools)
 		if err != nil || len(extTools) == 0 {
 			return ctx
 		}

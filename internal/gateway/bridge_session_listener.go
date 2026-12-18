@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	mcpbridge "github.com/nextlevelbuilder/goclaw/internal/mcp"
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
 )
@@ -32,6 +33,7 @@ type BridgeSessionListeners struct {
 	bridgeHandler http.Handler
 	token         string
 	agentStore    store.AgentStore
+	limits        func() mcpbridge.AgyLimits // read when a session starts
 
 	// mu guards listeners + nextID. listeners tracks every live per-session
 	// loopback srv keyed by a monotonic handle so CloseAll (gateway shutdown)
@@ -46,9 +48,14 @@ type BridgeSessionListeners struct {
 // the gateway bearer token, and the agent store (needed so injected identities
 // pick up the per-agent key / memory backend / shell deny groups). The handler
 // and token are the same instances the claude /mcp/bridge route uses; this
-// manager only fronts them with per-session identity injection.
-func NewBridgeSessionListeners(bridgeHandler http.Handler, token string, agentStore store.AgentStore) *BridgeSessionListeners {
+// manager only fronts them with per-session identity injection. limits says what
+// agy may use; nil allows no external server.
+func NewBridgeSessionListeners(bridgeHandler http.Handler, token string, agentStore store.AgentStore, limits func() mcpbridge.AgyLimits) *BridgeSessionListeners {
+	if limits == nil {
+		limits = func() mcpbridge.AgyLimits { return mcpbridge.AgyLimits{} }
+	}
 	return &BridgeSessionListeners{
+		limits:        limits,
 		bridgeHandler: bridgeHandler,
 		token:         token,
 		agentStore:    agentStore,
@@ -83,10 +90,12 @@ func (m *BridgeSessionListeners) Start(id ResolvedIdentity) (url string, closer 
 		return "", nil, fmt.Errorf("bridge session listener: %w", err)
 	}
 
+	limits := m.limits()
 	mux := http.NewServeMux()
 	mux.Handle(bridgeSessionListenerPath, tokenAuthMiddleware(m.token,
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := injectBridgeIdentity(r.Context(), id, m.agentStore)
+			ctx = mcpbridge.WithAgyLimits(ctx, limits)
 			m.bridgeHandler.ServeHTTP(w, r.WithContext(ctx))
 		}),
 	))
@@ -185,5 +194,13 @@ func (m *BridgeSessionListeners) CloseAll() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = srv.Shutdown(shutdownCtx)
 		cancel()
+	}
+}
+
+// agyLimits reads what agy may use from the configuration.
+func (s *Server) agyLimits() mcpbridge.AgyLimits {
+	return mcpbridge.AgyLimits{
+		ExternalServers: s.cfg.Providers.AgyCLI.ExternalMCPServers(),
+		CronCommands:    s.cfg.Cron.CommandEnabled,
 	}
 }

@@ -259,6 +259,9 @@ func (c *Config) applyEnvOverrides() {
 	envStr("GOCLAW_AGY_CLI_PATH", &c.Providers.AgyCLI.CLIPath)
 	envStr("GOCLAW_AGY_CLI_MODEL", &c.Providers.AgyCLI.Model)
 	envStr("GOCLAW_AGY_CLI_WORK_DIR", &c.Providers.AgyCLI.BaseWorkDir)
+	if v := os.Getenv("GOCLAW_AGY_CLI_MCP_SERVERS"); v != "" { // comma separated
+		c.Providers.AgyCLI.BridgeMCPServers = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
+	}
 
 	// Default provider/model: env is fallback only (applied when config has no value).
 	// The onboard wizard sets these in .env for initial bootstrap; once the user

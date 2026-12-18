@@ -341,7 +341,7 @@ func TestCreateSpreadsheet_ReachesThePersonThroughTheBridge(t *testing.T) {
 	}
 	agents := &oneAgentStore{agent: store.AgentData{AgentKey: "helper", ToolsConfig: json.RawMessage(`{}`)}}
 	bridge := mcpbridge.NewBridgeServer(r.tools, "test", r.bus, tools.NewPolicyEngine(&config.ToolsConfig{}), nil, nil, nil)
-	listeners := gateway.NewBridgeSessionListeners(bridge, "secret", agents)
+	listeners := gateway.NewBridgeSessionListeners(bridge, "secret", agents, nil)
 	t.Cleanup(listeners.CloseAll)
 	address, _, err := listeners.Start(gateway.ResolvedIdentity{
 		AgentID: uuid.New(), UserID: deliveryUser, SenderID: deliveryUser, SenderVerified: true,

@@ -1,38 +1,166 @@
 package mcp
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
+	mcpclient "github.com/mark3labs/mcp-go/client"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+
+	"github.com/nextlevelbuilder/goclaw/internal/config"
 	"github.com/nextlevelbuilder/goclaw/internal/providers/agycli"
+	"github.com/nextlevelbuilder/goclaw/internal/store"
+	"github.com/nextlevelbuilder/goclaw/internal/tools"
 )
 
-// agyAllowed are the bridge tools agy calls without asking. None of them runs a
-// command on the host; cron can when cron.command_enabled is set, and is then
-// denied by the gateway.
-var agyAllowed = []string{
-	"read_file", "write_file", "list_files", "edit",
-	"web_search", "web_fetch", "browser",
-	"memory_search", "memory_get", "notebook_recall", "remember_shared", "remember_agent",
-	"skill_search", "use_skill",
-	"read_image", "create_image", "tts", "create_spreadsheet",
-	"cron", "message",
-	"sessions_list", "session_status", "sessions_history", "sessions_send",
-	"team_tasks", "delegate",
-}
-
 // A tool added to the bridge fails here until someone decides whether agy may
-// use it: add it to agyAllowed, or to agycli.BridgeToolsDenied if it runs
-// commands on the host.
+// use it: add it to agyBridgeTools, or to agycli.BridgeToolsDenied if it can run
+// commands on the host. Until then the bridge refuses it to agy.
 func TestEveryBridgeToolIsSortedForAgy(t *testing.T) {
-	for _, set := range []map[string]bool{BridgeToolNames, bridgeSurfaceCap} {
+	for _, set := range []map[string]bool{BridgeToolNames, bridgeSurfaceCap, agyBridgeTools} {
 		for name := range set {
-			if slices.Contains(agyAllowed, name) == slices.Contains(agycli.BridgeToolsDenied, name) {
+			if agyBridgeTools[name] == slices.Contains(agycli.BridgeToolsDenied, name) {
 				t.Errorf("%s must be either allowed or denied for agy", name)
 			}
 		}
 	}
-	if !slices.Contains(agycli.BridgeToolsDenied, "exec") {
-		t.Error("exec must be denied")
+	for _, name := range []string{"exec", "workstation_exec", "delegate", "sessions_send", "team_tasks"} {
+		if agyBridgeTools[name] {
+			t.Errorf("%s can run commands on the host", name)
+		}
+	}
+}
+
+func agyCaller(l AgyLimits) func(context.Context) context.Context {
+	return func(ctx context.Context) context.Context {
+		return WithAgyLimits(store.WithMemoryMode(ctx, store.MemoryModeBoth), l)
+	}
+}
+
+// Through the real bridge: what agy may not use is neither listed nor run, and
+// other callers are not affected.
+func TestBridgeRefusesAgyWhatRunsCommands(t *testing.T) {
+	names := []string{"list_files", "cron", "exec", "sessions_send", "team_tasks"} // delegate is served to nobody
+	everyone := func(ctx context.Context) context.Context { return store.WithMemoryMode(ctx, store.MemoryModeBoth) }
+	for who, tc := range map[string]struct {
+		inject func(context.Context) context.Context
+		want   []string
+	}{
+		"claude":                 {everyone, names},
+		"agy":                    {agyCaller(AgyLimits{}), []string{"list_files", "cron"}},
+		"agy with command crons": {agyCaller(AgyLimits{CronCommands: true}), []string{"list_files"}},
+	} {
+		h := newBridgeHarness(t, names, tc.inject)
+		listed := h.listed(t)
+		for _, name := range names {
+			h.rpc(t, "tools/call", map[string]any{"name": name, "arguments": map[string]any{}})
+			want := slices.Contains(tc.want, name)
+			if ran := h.runs[name] == 1; ran != want || slices.Contains(listed, name) != want {
+				t.Errorf("%s: %s ran=%v listed=%v, want %v", who, name, ran, slices.Contains(listed, name), want)
+			}
+		}
+	}
+}
+
+// A cron job may not hand work to another agent or provider, or be a command.
+func TestBridgeRefusesAgyCronJobsForOthers(t *testing.T) {
+	job := func(part, field string) map[string]any {
+		return map[string]any{"action": "add", part: map[string]any{"name": "n", "message": "m", "schedule": map[string]any{}, field: "x"}}
+	}
+	h := newBridgeHarness(t, []string{"cron"}, agyCaller(AgyLimits{}))
+	for _, part := range []string{"job", "patch"} {
+		for _, field := range []string{"agentId", "AgentID", "provider", "providerId", "model", "command", "commandArgv"} {
+			h.rpc(t, "tools/call", map[string]any{"name": "cron", "arguments": job(part, field)})
+			if h.runs["cron"] != 0 {
+				t.Fatalf("%s.%s was accepted", part, field)
+			}
+		}
+	}
+	h.rpc(t, "tools/call", map[string]any{"name": "cron", "arguments": job("job", "to")})
+	if h.runs["cron"] != 1 {
+		t.Error("an ordinary reminder must be accepted")
+	}
+}
+
+// Three external servers, two of them with a name or tool prefix that looks like
+// the listed one: only the listed one is served.
+func TestBridgeServesAgyOnlyListedServers(t *testing.T) {
+	calls := map[string]*int32{}
+	server := func(name, prefix string) store.MCPAccessInfo {
+		n := new(int32)
+		calls[name] = n
+		s := mcpserver.NewMCPServer(name, "1")
+		s.AddTool(mcpgo.NewTool("search"), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			atomic.AddInt32(n, 1)
+			return mcpgo.NewToolResultText("ok"), nil
+		})
+		ts := httptest.NewServer(mcpserver.NewStreamableHTTPServer(s))
+		t.Cleanup(ts.Close)
+		return store.MCPAccessInfo{Server: store.MCPServerData{BaseModel: store.BaseModel{ID: uuid.New()}, Name: name,
+			Enabled: true, Transport: "streamable-http", URL: ts.URL, ToolPrefix: prefix}}
+	}
+	st := newFakeBridgeStore([]store.MCPAccessInfo{server("odoo", ""), server("odoo-copy", "odoo_"), server("other", "")})
+	pool := NewPool(PoolConfig{})
+	t.Cleanup(pool.Stop)
+	bridge := NewBridgeServer(tools.NewRegistry(), "test", nil, tools.NewPolicyEngine(&config.ToolsConfig{}), st, pool, nil)
+
+	serve := func(limit *AgyLimits) *mcpclient.Client {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := store.WithTenantID(store.WithAgentID(r.Context(), uuid.New()), store.MasterTenantID)
+			if limit != nil {
+				ctx = WithAgyLimits(ctx, *limit)
+			}
+			bridge.ServeHTTP(w, r.WithContext(ctx))
+		}))
+		t.Cleanup(srv.Close)
+		c, err := mcpclient.NewStreamableHttpClient(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		if _, err := c.Initialize(t.Context(), mcpgo.InitializeRequest{}); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	all := []string{"mcp_odoo__search", "mcp_odoo___search", "mcp_other__search"}
+	for who, tc := range map[string]struct {
+		limit *AgyLimits
+		want  []string
+	}{
+		"claude":        {nil, all},
+		"agy":           {&AgyLimits{ExternalServers: []string{"odoo"}}, all[:1]},
+		"agy, no list":  {&AgyLimits{}, nil},
+		"agy, two":      {&AgyLimits{ExternalServers: []string{"odoo", "other"}}, []string{all[0], all[2]}},
+		"agy, by looks": {&AgyLimits{ExternalServers: []string{"mcp_other", "odoo_copy"}}, nil},
+	} {
+		var listed []string
+		if reply, err := serve(tc.limit).ListTools(t.Context(), mcpgo.ListToolsRequest{}); err != nil {
+			t.Errorf("%s: %v", who, err)
+		} else {
+			for _, tool := range reply.Tools {
+				listed = append(listed, tool.Name)
+			}
+		}
+		slices.Sort(listed)
+		want := slices.Sorted(slices.Values(tc.want))
+		if !slices.Equal(listed, want) {
+			t.Errorf("%s: listed %v, want %v", who, listed, want)
+		}
+	}
+	c := serve(&AgyLimits{ExternalServers: []string{"odoo"}})
+	for _, name := range all {
+		call := mcpgo.CallToolRequest{}
+		call.Params.Name = name
+		_, _ = c.CallTool(t.Context(), call)
+	}
+	if *calls["odoo"] != 1 || *calls["odoo-copy"] != 0 || *calls["other"] != 0 {
+		t.Errorf("calls: odoo=%d odoo-copy=%d other=%d", *calls["odoo"], *calls["odoo-copy"], *calls["other"])
 	}
 }
