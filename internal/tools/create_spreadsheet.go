@@ -72,10 +72,10 @@ func (t *CreateSpreadsheetTool) Name() string { return createSpreadsheetName }
 func (t *CreateSpreadsheetTool) Description() string {
 	return fmt.Sprintf("Create an Excel file (.xlsx) from tabular data you already have, saved in this conversation's working directory. "+
 		"Every row must come from a query result: copy values exactly and never fill in, estimate or invent a value. "+
-		"Limits: %d data rows over all sheets, %d columns, %d cells, %d sheets. "+
+		"Limits: %d data rows over all sheets, %d columns, %d cells, %d sheets, %d characters per cell, %d MB. "+
 		"If there is more data, do not copy part of it: tell the user how many rows there are and ask them to narrow the query. "+
 		"The file is not sent: send it to the current conversation with send_file, or with the message tool as MEDIA:<filename>.",
-		sheetMaxRows, sheetMaxColumns, sheetMaxCells, sheetMaxSheets)
+		sheetMaxRows, sheetMaxColumns, sheetMaxCells, sheetMaxSheets, sheetMaxCellChars, sheetMaxBytes>>20)
 }
 
 func (t *CreateSpreadsheetTool) Parameters() map[string]any {

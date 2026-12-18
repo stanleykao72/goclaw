@@ -579,7 +579,7 @@ func TestCreateSpreadsheet_SchemaSurvivesProviders(t *testing.T) {
 
 func TestCreateSpreadsheet_DescriptionGuidesTheAssistant(t *testing.T) {
 	d := sheetTool("").Description()
-	for _, want := range []string{"query result", "never fill in", "500", "30 columns", "tell the user", "message", "send_file"} {
+	for _, want := range []string{"query result", "never fill in", "500", "30 columns", "32767", "5 MB", "tell the user", "message", "send_file"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("description lacks %q", want)
 		}
