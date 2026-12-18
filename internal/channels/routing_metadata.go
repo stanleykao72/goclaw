@@ -23,6 +23,7 @@ var routingMetaKeys = []string{
 	// string mirrors bitrix24.MetaKeyVisibility (kept as a string here to
 	// avoid a channels→bitrix24 import cycle). Non-bitrix channels ignore it.
 	"bitrix_visibility",
+	"lw_asker", // lineworks: who asked, for the mention and the files sent
 }
 
 var finalReplyMetaKeys = append([]string{

@@ -54,6 +54,9 @@ const (
 const (
 	metaPeerKind  = "lw_peer_kind"
 	metaUserID    = "lw_user_id"
+	// metaAsker is who asked. Unlike metaUserID it is carried into replies, and
+	// it never decides where one is sent.
+	metaAsker = "lw_asker"
 	metaChannelID = "lw_channel_id"
 )
 

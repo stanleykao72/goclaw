@@ -5,6 +5,7 @@ package heartbeat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -302,6 +303,13 @@ func (t *Ticker) runOne(ctx context.Context, hb store.AgentHeartbeat) {
 			break
 		}
 		lastErr = outcome.Err
+		if errors.Is(lastErr, providers.ErrAgyNoAnswer) {
+			// Not retried: the work may already be done. Say so once.
+			if hb.Channel != nil && *hb.Channel != "" && hb.ChatID != nil && *hb.ChatID != "" {
+				t.msgBus.PublishOutbound(bus.OutboundMessage{Channel: *hb.Channel, ChatID: *hb.ChatID, Content: providers.AgyNoAnswerNotice})
+			}
+			break
+		}
 		if attempt < maxAttempts-1 {
 			// Exponential backoff between retries.
 			time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)

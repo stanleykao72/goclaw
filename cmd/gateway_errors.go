@@ -10,6 +10,13 @@ import (
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
 )
 
+// hideErrorFrom reports whether a failed run's text is kept off a channel.
+// Technical errors are, on public-facing channels; the no-answer notice is an
+// ordinary reply and reaches every channel.
+func hideErrorFrom(channelType string, err error) bool {
+	return isExternalChannel(channelType) && !errors.Is(err, providers.ErrAgyNoAnswer)
+}
+
 // Matching TS pi-embedded-helpers/errors.ts error classification.
 // Never expose raw JSON/API payloads to the user.
 func formatAgentError(err error) string {
@@ -26,6 +33,10 @@ func formatAgentError(err error) string {
 	if errors.Is(err, providers.ErrCLIMessageTooLarge) {
 		// A resend of the same text cannot succeed; say what to change.
 		return "⚠️ Your message is too long to process. Please shorten it and send it again."
+	}
+	// hideErrorFrom leaves this notice through on every channel.
+	if errors.Is(err, providers.ErrAgyNoAnswer) {
+		return providers.AgyNoAnswerNotice
 	}
 	raw := err.Error()
 	lower := strings.ToLower(raw)

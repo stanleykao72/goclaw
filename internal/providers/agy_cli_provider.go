@@ -2,12 +2,17 @@ package providers
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nextlevelbuilder/goclaw/internal/providers/agycli"
 )
@@ -94,6 +99,7 @@ type sessionEntry struct {
 	sess         agySession
 	mu           sync.Mutex
 	lastUsed     time.Time
+	spent        bool // a turn timed out
 	bridgeCloser func() error
 }
 
@@ -129,6 +135,9 @@ type AgyCLIProvider struct {
 
 	mu       sync.Mutex // protects the sessions map + workdir creation
 	sessions map[string]*sessionEntry
+	// restarted holds keys whose agy process was dropped mid-conversation: the
+	// first reply from the next one says it starts afresh.
+	restarted sync.Map
 
 	// bridge, when non-nil, wires per-session goclaw MCP bridge access for each
 	// agy session: createEntry mints a per-session loopback listener bound to the
@@ -352,17 +361,73 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 		}
 		// Tear down both the session AND its per-session bridge listener.
 		defer func() { _ = closeEntry(entry) }()
-		return p.turnOnEntry(ctx, entry, userMsg)
+		resp, err := p.turnOnEntry(ctx, entry, userMsg)
+		// No session means a call that only produces text (summary, title,
+		// memory), so asking again is harmless. A subagent has effects.
+		if sideEffects, _ := req.Options[OptSideEffects].(bool); errors.Is(err, ErrAgyNoAnswer) && !sideEffects {
+			err = fmt.Errorf("%w%w", errResendable{}, err)
+		}
+		return resp, err
 	}
 
 	// Sessions are created lazily on first Chat: the systemPrompt captured here is
 	// the one that reaches GEMINI.md at creation. Subsequent turns reuse the live
 	// session (GEMINI.md already written) and only send the user message.
-	entry, err := p.getOrCreateEntry(ctx, sessionKey, model, systemPrompt, bc)
-	if err != nil {
-		return nil, err
+	// A new process for a conversation that has turns behind it (restart, idle
+	// reap) knows none of them.
+	p.mu.Lock()
+	_, live := p.sessions[sessionKey]
+	p.mu.Unlock()
+	if !live && slices.ContainsFunc(req.Messages, func(m Message) bool { return m.Role == "assistant" }) {
+		p.restarted.Store(sessionKey, true)
 	}
-	return p.turnOnEntry(ctx, entry, userMsg)
+
+	for {
+		entry, err := p.getOrCreateEntry(ctx, sessionKey, model, systemPrompt, bc)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := p.turnOnEntry(ctx, entry, userMsg)
+		// A timed-out agy may still be working and would draw its late answer
+		// under the next prompt: the next turn starts a new process.
+		if entry.isSpent() {
+			p.drop(sessionKey, entry)
+			p.restarted.Store(sessionKey, true)
+		}
+		if errors.Is(err, errAgySessionSpent) {
+			p.drop(sessionKey, entry)
+			continue
+		}
+		// Told only to a person who is reading; otherwise it waits for one.
+		if userTurn, _ := req.Options[OptUserTurn].(bool); err == nil && userTurn {
+			if _, lost := p.restarted.LoadAndDelete(sessionKey); lost {
+				resp.Content = agyRestartedNotice + "\n\n" + resp.Content
+			}
+		}
+		return resp, err
+	}
+}
+
+const agyRestartedNotice = "（前面的對話已重新開始，我不記得先前的內容。）"
+
+var errAgySessionSpent = errors.New("agy-cli: session is spent")
+
+func (e *sessionEntry) isSpent() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.spent
+}
+
+// drop closes entry and removes it if it is still the one kept for key.
+func (p *AgyCLIProvider) drop(key string, entry *sessionEntry) {
+	p.mu.Lock()
+	if p.sessions[key] != entry {
+		p.mu.Unlock()
+		return
+	}
+	delete(p.sessions, key)
+	p.mu.Unlock()
+	_ = closeEntry(entry)
 }
 
 // turnOnEntry serializes the turn on the session, sends ONLY the user message,
@@ -372,8 +437,12 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 func (p *AgyCLIProvider) turnOnEntry(ctx context.Context, entry *sessionEntry, userMsg string) (*ChatResponse, error) {
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
+	if entry.spent {
+		return nil, errAgySessionSpent
+	}
 
 	turn, err := entry.sess.SendPrompt(ctx, userMsg)
+	entry.spent = turn.TimedOut
 	if err != nil {
 		return nil, fmt.Errorf("agy-cli: send prompt: %w", err)
 	}
@@ -389,11 +458,48 @@ func (p *AgyCLIProvider) turnOnEntry(ctx context.Context, entry *sessionEntry, u
 	if turn.TimedOut {
 		finishReason = "error"
 	}
+	// A cancelled caller must not look like a finished turn.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// An error, not stand-in text: callers that store answers (summaries,
+	// memory, titles) must not store a notice.
+	if strings.TrimSpace(turn.Answer) == "" {
+		slog.Warn("agy-cli: no answer found for the turn", "name", p.name, "timed_out", turn.TimedOut)
+		return nil, ErrAgyNoAnswer
+	}
 	return &ChatResponse{
 		Content:      turn.Answer,
 		FinishReason: finishReason,
+		HiddenPaths:  turn.HiddenPaths,
 	}, nil
 }
+
+// ErrAgyNoAnswer reports that a turn's answer could not be obtained. agy may
+// have done the work already, so a turn that can have effects is never sent
+// again, by retry or by another model. Chat surfaces show AgyNoAnswerNotice.
+var ErrAgyNoAnswer error = agyNoAnswer{}
+
+// AgyNoAnswerNotice is what the user is told.
+const AgyNoAnswerNotice = "（這次沒有取得回覆內容，請再問一次。）"
+
+// OptSideEffects marks a request without a session whose turn can still act,
+// such as a subagent's.
+const OptSideEffects = "side_effects"
+
+type agyNoAnswer struct{}
+
+func (agyNoAnswer) Error() string {
+	return "agy-cli: no answer could be obtained for this turn"
+}
+
+// NoResend tells packages this one imports (cron) not to run the turn again.
+func (agyNoAnswer) NoResend() bool { return true }
+
+// errResendable marks a failure of a call with no effects.
+type errResendable struct{}
+
+func (errResendable) Error() string { return "" }
 
 // getOrCreateEntry returns the live session for sessionKey, creating it under the
 // provider lock if absent. Concurrent turns on the same key then serialize on the
@@ -464,6 +570,11 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 	writeCfg := p.writeBridgeConfig
 	p.mu.Unlock()
 
+	workDir, err := p.ensureWorkDir(bc.TenantID, sessionKey)
+	if err != nil {
+		return nil, err
+	}
+
 	var bridgeCloser func() error
 	if bridge != nil {
 		// 1. Bind a per-session loopback listener to this session's identity.
@@ -487,13 +598,14 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 	}
 
 	// 3. Launch agy.
-	workDir := p.ensureWorkDir(sessionKey)
 	sess, err := p.newSession(ctx, agycli.SessionOptions{
 		Workdir:         workDir,
 		Model:           model,
 		SystemPrompt:    systemPrompt,
 		SkipPermissions: p.skipPermissions,
 		Sandbox:         p.sandbox,
+		// Keyless (ephemeral) sessions share one workdir and may run at once.
+		ScreenOnly: sessionKey == "",
 	})
 	if err != nil {
 		if bridgeCloser != nil {
@@ -505,15 +617,27 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 }
 
 // ensureWorkDir returns a stable per-session workdir under baseWorkDir and creates
-// it. Falls back to os.TempDir() on failure. Empty session keys get a "default"
-// segment via sanitizePathSegment.
-func (p *AgyCLIProvider) ensureWorkDir(sessionKey string) string {
-	dir := filepath.Join(p.baseWorkDir, sanitizePathSegment(sessionKey))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		slog.Warn("agy-cli: failed to create workdir", "dir", dir, "error", err)
-		return os.TempDir()
+// it. The transcript is attributed by directory, so two keys must never share
+// one: the name carries a hash of tenant and key, and there is no fallback to a
+// shared directory. Empty session keys get a "default" name.
+func (p *AgyCLIProvider) ensureWorkDir(tenantID, sessionKey string) (string, error) {
+	prefix := sanitizePathSegment(sessionKey)
+	for len(prefix) > 80 {
+		_, size := utf8.DecodeLastRuneInString(prefix)
+		prefix = prefix[:len(prefix)-size]
 	}
-	return dir
+	sum := sha256.Sum256([]byte(tenantID + "\x00" + sessionKey))
+	// Absolute: agy records the directory it runs in, and the answer is found by
+	// that record.
+	dir, err := filepath.Abs(filepath.Join(p.baseWorkDir, fmt.Sprintf("%s-%x", prefix, sum[:8])))
+	if err != nil {
+		return "", errors.New("agy-cli: cannot resolve the session work directory")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		slog.Warn("agy-cli: failed to create workdir", "error", err)
+		return "", errors.New("agy-cli: cannot create the session work directory")
+	}
+	return dir, nil
 }
 
 // Close closes all live sessions and stops the idle reaper. Implements io.Closer

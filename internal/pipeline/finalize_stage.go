@@ -91,6 +91,7 @@ func (s *FinalizeStage) Execute(ctx context.Context, state *RunState) error {
 				Path:        ref.Path,
 				ContentType: ref.MimeType,
 				Prompt:      ref.Prompt,
+				Root:        filepath.Dir(ref.Path),
 			})
 		}
 		state.Observe.AssistantImages = nil // prevent double-processing on retries

@@ -1,6 +1,7 @@
 package cron
 
 import (
+	"errors"
 	"math/rand/v2"
 	"time"
 )
@@ -28,6 +29,11 @@ func ExecuteWithRetry(fn func() (string, error), cfg RetryConfig) (result string
 		result, err = fn()
 		if err == nil {
 			return result, attempt + 1, nil
+		}
+		// The work may already be done; running it again would repeat it.
+		var once interface{ NoResend() bool }
+		if errors.As(err, &once) && once.NoResend() {
+			return "", attempt + 1, err
 		}
 
 		if attempt < cfg.MaxRetries {

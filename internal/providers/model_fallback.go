@@ -419,6 +419,18 @@ func (p *ModelFallbackProvider) runOrdered(
 			// agent) and no further candidate can take a message this size.
 			return nil, err
 		}
+		if errors.Is(err, ErrAgyNoAnswer) {
+			// Says nothing about the candidate's health, so no cooldown. Only a
+			// call with no effects may go on to another candidate.
+			if errors.As(err, new(errResendable)) {
+				attempts = append(attempts, FailoverAttempt{
+					Candidate: ModelCandidate{Provider: entry.ProviderName, Model: entry.Model, ProfileID: entry.ProviderName + "/" + entry.Model},
+					Err:       err,
+				})
+				continue
+			}
+			return nil, err
+		}
 		classification := ClassifyHTTPError(p.classifier, err)
 		attempts = append(attempts, FailoverAttempt{
 			Candidate:      ModelCandidate{Provider: entry.ProviderName, Model: entry.Model, ProfileID: entry.ProviderName + "/" + entry.Model},

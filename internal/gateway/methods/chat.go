@@ -397,6 +397,7 @@ func (m *ChatMethods) dispatchChatSends(requests []chatSendRequest) {
 			Message:           message,
 			Media:             mediaFiles,
 			Channel:           "ws",
+			UserTurn:          true,
 			ChatID:            userID, // use stable userID for team/workspace isolation (not ephemeral client.ID())
 			WorkspaceChatID:   userID, // mirror ChatID so vault chat_id isolation activates for WS direct flow
 			RunID:             runID,

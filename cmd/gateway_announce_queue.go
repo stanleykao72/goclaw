@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/nextlevelbuilder/goclaw/internal/channels"
 	"github.com/nextlevelbuilder/goclaw/internal/config"
 	orch "github.com/nextlevelbuilder/goclaw/internal/orchestration"
+	"github.com/nextlevelbuilder/goclaw/internal/providers"
 	"github.com/nextlevelbuilder/goclaw/internal/scheduler"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
 	"github.com/nextlevelbuilder/goclaw/internal/tools"
@@ -152,6 +154,10 @@ func processAnnounceLoop(
 
 			if outcome.Err != nil {
 				slog.Error("teammate announce: lead run failed", "error", outcome.Err, "batch_size", len(entries))
+				if errors.Is(outcome.Err, providers.ErrAgyNoAnswer) {
+					msgBus.PublishOutbound(bus.OutboundMessage{Channel: r.OrigChannel, ChatID: r.OrigChatID,
+						Content: providers.AgyNoAnswerNotice, Metadata: r.OutMeta})
+				}
 			} else {
 				isSilent := outcome.Result.Content == "" || agent.IsSilentReply(outcome.Result.Content)
 				if !(isSilent && len(outcome.Result.Media) == 0) {
@@ -165,7 +171,7 @@ func processAnnounceLoop(
 						Content:  out,
 						Metadata: r.OutMeta,
 					}
-					appendMediaToOutbound(&outMsg, outcome.Result.Media)
+					appendResultToOutbound(&outMsg, outcome.Result)
 					msgBus.PublishOutbound(outMsg)
 				}
 			}
