@@ -42,6 +42,10 @@ func (m *Manager) Snapshot(ctx context.Context, targetID string, opts SnapshotOp
 		return nil, err
 	}
 
+	if err := m.checkPage(page); err != nil {
+		return nil, err
+	}
+
 	result, err := proto.AccessibilityGetFullAXTree{}.Call(page)
 	if err != nil {
 		return nil, fmt.Errorf("get AX tree: %w", err)
@@ -72,6 +76,10 @@ func (m *Manager) Screenshot(ctx context.Context, targetID string, fullPage bool
 		return nil, err
 	}
 
+	if err := m.checkPage(page); err != nil {
+		return nil, err
+	}
+
 	if fullPage {
 		return page.Screenshot(fullPage, &proto.PageCaptureScreenshot{
 			Format: proto.PageCaptureScreenshotFormatPng,
@@ -83,6 +91,9 @@ func (m *Manager) Screenshot(ctx context.Context, targetID string, fullPage bool
 // Navigate navigates a page to a URL.
 // A ctx-cancel watchdog closes the page if ctx is done during the blocking WaitStable call.
 func (m *Manager) Navigate(ctx context.Context, targetID, url string) error {
+	if err := checkURL(url); err != nil {
+		return err
+	}
 	scope := scopeFromCtx(ctx)
 	cookies, err := m.cookiesForURL(ctx, scope, url)
 	if err != nil {
