@@ -61,7 +61,7 @@ func (e *FailoverSummaryError) Unwrap() []error {
 	}
 	// No agy took the message and nobody else was left to ask: the user is told so.
 	if n := len(e.Attempts); n > 0 && errors.Is(e.Attempts[n-1].Err, agycli.ErrNotSent) {
-		out = append(out, e.Attempts[n-1].Err)
+		out = append(out, agycli.ErrNotSent) // not the cause, which may be a timeout
 	}
 	return out
 }

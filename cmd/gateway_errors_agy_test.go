@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"testing"
 
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
@@ -40,6 +42,11 @@ func TestFormatAgentErrorAgyNeverStarted(t *testing.T) {
 		}
 		if got := formatAgentError(sum) == providers.AgyNoAnswerNotice; got != tc.notice || hideErrorFrom("telegram", sum) == tc.notice {
 			t.Errorf("%v: notice=%v", tc.attempts, got)
+		}
+		// Webhooks and delegation go by these.
+		var timeout net.Error
+		if errors.Is(sum, context.DeadlineExceeded) || errors.As(sum, &timeout) {
+			t.Errorf("%v: the summary passes for a timeout", tc.attempts)
 		}
 	}
 }
