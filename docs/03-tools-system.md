@@ -87,7 +87,7 @@ The agent loop also uses this metadata for parallel tool-call scheduling. Only r
 
 - **Switch:** `PUT /v1/tools/builtin/create_spreadsheet` with `{"enabled": true}`, or the built-in tools page. Agents reached through the MCP bridge see it after the next gateway restart. An agent with an `allow` list or a narrower profile also needs it in `alsoAllow`; use `deny` to keep it from an agent.
 - **Who may use it:** the setting `allowed_conversations` is `"direct"` (default, private chats only) or `"direct_and_group"`. Scheduled and heartbeat runs count as a group. A conversation whose kind is unclear is always refused, and subagents never get the tool. Changes apply to the next call. In a group, the sender also needs the file writer permission; a group's scheduled run has no sender and is therefore refused.
-- **Values:** each column declares `text`, `number`, `date` or `datetime`. A value that does not fit, or a number Excel could not keep exactly (over 15 significant digits, or too close to zero), refuses the whole call. No formula is ever written.
+- **Values:** each column declares `text`, `number`, `date` or `datetime`. A value that does not fit, or a number Excel could not keep exactly (over 15 significant digits, or too close to zero), or a time with a part of a second, refuses the whole call. No formula is ever written.
 - **Limits:** 500 data rows and 10,000 cells over all sheets, 30 columns, 10 sheets, 32,767 characters per cell, 5 MB. Going over refuses the call; nothing is cut.
 - **Location:** only a working directory that belongs to the asking user or group alone. A shared or team workspace is refused. Existing files are never replaced.
 

@@ -428,7 +428,11 @@ func checkText(s string) error {
 	return nil
 }
 
-var plainNumber = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
+var errTooManyDigits = fmt.Errorf("the number has more than %d digits and Excel would change it. "+
+	"If it is a calculated result, such as an average, round it and send it again. "+
+	"If it is a code, document number or account number, send it as a string in a text column", sheetMaxDigits)
+
+var plainNumber =regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
 
 // parseCell converts one value according to its column's declared kind. It never
 // guesses: a value that does not fit is an error.
@@ -445,7 +449,7 @@ func parseCell(v any, kind string) (any, error) {
 		// Past 15 digits the number may already differ from the one sent.
 		s = strconv.FormatFloat(val, 'f', -1, 64)
 		if significantDigits(s) > sheetMaxDigits {
-			return nil, errors.New("the number has too many digits; send it as a string in a text column")
+			return nil, errTooManyDigits
 		}
 	case bool:
 		return nil, errors.New("true and false are not accepted; use an empty string for an empty cell, or the words to show")
@@ -476,7 +480,7 @@ func parseNumber(s string) (any, error) {
 		return nil, errors.New("not a plain number such as 1234.5")
 	}
 	if significantDigits(s) > sheetMaxDigits {
-		return nil, fmt.Errorf("the number has more than %d digits and Excel would change it; use a text column", sheetMaxDigits)
+		return nil, errTooManyDigits
 	}
 	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return i, nil
@@ -504,6 +508,10 @@ func significantDigits(s string) int {
 func parseTime(s, want string, layouts ...string) (any, error) {
 	for _, layout := range layouts {
 		if t, err := time.Parse(layout, s); err == nil {
+			// Go accepts a fraction the layout does not name; Excel would round it.
+			if strings.ContainsAny(s, ".,") {
+				return nil, errors.New("the time has a part of a second, which the file would not keep; send whole seconds, or use a text column")
+			}
 			if t.Year() < 1900 {
 				return nil, errors.New("Excel has no dates before 1900; use a text column")
 			}

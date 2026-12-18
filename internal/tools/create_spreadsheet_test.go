@@ -273,6 +273,10 @@ func TestCreateSpreadsheet_RefusesWrongValues(t *testing.T) {
 		{"not a real date", "date", "2026-02-30", "YYYY-MM-DD"},
 		{"before 1900", "date", "1899-12-31", "1900"},
 		{"time with zone", "datetime", "2026-01-31T08:30:00Z", "YYYY-MM-DD HH:MM"},
+		{"part of a second", "datetime", "2026-01-31 08:30:00.999999", "whole seconds"},
+		{"part of a second past the last date", "datetime", "9999-12-31T23:59:59.9999999", "whole seconds"},
+		{"part of a second after a comma", "datetime", "2026-01-31 08:30:00,5", "whole seconds"},
+		{"part of a second too small to keep", "datetime", "2026-01-31 08:30:00.0000000001", "whole seconds"},
 		{"false for empty", "text", false, "empty string"},
 		{"nested value", "text", []any{"a"}, "string"},
 		{"control character", "text", "a\x00b", "control"},
@@ -288,6 +292,31 @@ func TestCreateSpreadsheet_RefusesWrongValues(t *testing.T) {
 			wantRefused(t, res, tc.want, `"Data"`, "row 2", `"Col"`)
 			wantNoFile(t, ws)
 		})
+	}
+}
+
+// A calculated result often has more digits than Excel keeps. The refusal must
+// say how to go on for a result and for a code, and following it must work.
+func TestCreateSpreadsheet_TooManyDigitsSaysWhatToDo(t *testing.T) {
+	ctx, ws := sheetCtx(t, sheetDMKey, "direct", "u-1")
+	send := func(v any, kind string) *Result {
+		return sheetTool("").Execute(ctx, sheetArgs("f", sheet("Data", []any{col("Average", kind)}, []any{v})))
+	}
+	for _, tc := range []struct {
+		value any
+		kind  string
+	}{
+		{"33.333333333333336", "number"},
+		{33.333333333333336, "number"},
+		{33.333333333333336, "text"},
+	} {
+		wantRefused(t, send(tc.value, tc.kind), "15 digits", "average", "round it", "account number", "as a string in a text column", `"Average"`, "row 1")
+	}
+	wantNoFile(t, ws)
+	for _, tc := range []struct{ value, kind string }{{"33.33", "number"}, {"1234567890123456", "text"}} {
+		if res := send(tc.value, tc.kind); res.IsError {
+			t.Errorf("following the advice failed: %s", res.ForLLM)
+		}
 	}
 }
 
