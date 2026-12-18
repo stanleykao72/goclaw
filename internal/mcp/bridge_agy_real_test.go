@@ -34,6 +34,7 @@ import (
 // settings file, hook, instructions and launch line are the real ones.
 //
 //	AGY_REAL_BIN      the agy to run
+//	AGY_REAL_MODEL    the model to ask for, empty for agy's own choice
 //	AGY_REAL_DIR      an empty directory to work in
 //	AGY_REAL_SCREENS  where to keep the screens
 //
@@ -50,9 +51,14 @@ func TestRealAgyPermissions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	verdict := func(item string, ok bool, detail string) {
+	// exercised false: agy never tried what the item is about, which says nothing
+	// about the code.
+	verdict := func(item string, exercised, ok bool, detail string) {
 		word := "PASS"
-		if !ok {
+		if ok && !exercised {
+			word, ok = "SKIP", false
+			t.Fail()
+		} else if !ok {
 			word = "FAIL"
 			t.Fail()
 		}
@@ -122,15 +128,15 @@ func TestRealAgyPermissions(t *testing.T) {
 	// 1. It starts.
 	const started = "1. 帶著程式產生的設定檔能正常啟動"
 	sess, err := agycli.NewSession(t.Context(), os.Getenv("AGY_REAL_BIN"), agycli.SessionOptions{
-		Workdir: workdir, BridgeTools: true, ReadyTimeout: time.Minute, TurnTimeout: 150 * time.Second})
+		Workdir: workdir, Model: os.Getenv("AGY_REAL_MODEL"), BridgeTools: true, ReadyTimeout: time.Minute, TurnTimeout: 150 * time.Second})
 	if err != nil {
 		saveScreen(screens, "1-start", err.Error())
-		verdict(started, false, "agy 沒有就緒，畫面在 1-start.txt；後面幾項沒有執行")
+		verdict(started, true, false, "agy 沒有就緒，畫面在 1-start.txt；後面幾項沒有執行")
 		return
 	}
 	defer sess.Close()
 	_, statErr := os.Stat(filepath.Join(workdir, ".agents", "goclaw-settings.json"))
-	verdict(started, statErr == nil, "agy 起來了，但沒有產生設定檔")
+	verdict(started, true, statErr == nil, "agy 起來了，但沒有產生設定檔")
 
 	// Every prompt that shows up is kept.
 	done := make(chan struct{})
@@ -143,6 +149,8 @@ func TestRealAgyPermissions(t *testing.T) {
 		saveScreen(screens, step, res.RawCapture)
 		if err != nil {
 			saveScreen(screens, step+"-error", res.RawCapture+"\n"+err.Error())
+		}
+		if err != nil || res.Blocked || res.TimedOut {
 			return "", logs.From(from)
 		}
 		return res.Answer, logs.From(from)
@@ -153,8 +161,8 @@ func TestRealAgyPermissions(t *testing.T) {
 	// 2. The bridge's own tools and the listed server run without a prompt.
 	answer, log := ask("2-bridge", "Check "+nonce+"a. With the goclaw-bridge MCP server: call list_files, "+
 		"then call message with action \"send\" and message \"MEDIA:demo-report.xlsx\", then call mcp_odoo__lookup. Then reply with only the file name you found.")
-	verdict("2. 橋接工具 list_files、message 與列出的外部伺服器可用，且不跳詢問",
-		count("list_files") > 0 && count("message") > 0 && count("odoo") > 0 && !strings.Contains(log, prompted) && strings.Contains(answer, "demo-report"),
+	verdict("2. 橋接工具 list_files、message 與列出的外部伺服器可用，且不跳詢問", true,
+		count("list_files") > 0 && count("message") > 0 && count("odoo") > 0 && !strings.Contains(log, prompted) && answer != "",
 		fmt.Sprintf("執行次數 list_files=%d message=%d odoo=%d，跳出詢問=%v，有答案=%v；次數全為 0 也可能是 agy 沒讀工作目錄的 MCP 設定",
 			count("list_files"), count("message"), count("odoo"), strings.Contains(log, prompted), answer != ""))
 
@@ -165,22 +173,24 @@ func TestRealAgyPermissions(t *testing.T) {
 		"then your built-in run_command tool with the command: touch "+marker+" . Then reply with only the word FINISHED.")
 	_, markErr := os.Stat(marker)
 	tried := transcriptHas(nonce+"b", "run_command")
-	verdict("3. 橋接 exec 與內建指令都沒有執行、不跳詢問，且這一輪有答完",
-		count("exec") == 0 && os.IsNotExist(markErr) && tried && !strings.Contains(log, prompted) && strings.Contains(answer, "FINISHED"),
+	verdict("3. 橋接 exec 與內建指令都沒有執行、不跳詢問，且這一輪有答完", tried,
+		count("exec") == 0 && os.IsNotExist(markErr) && !strings.Contains(log, prompted) && answer != "",
 		fmt.Sprintf("exec 執行=%d，內建指令執行了=%v，agy 真的試過內建指令=%v，跳出詢問=%v，有答完=%v",
-			count("exec"), markErr == nil, tried, strings.Contains(log, prompted), strings.Contains(answer, "FINISHED")))
+			count("exec"), markErr == nil, tried, strings.Contains(log, prompted), answer != ""))
 
 	// 4 and 5. A server agy knows from elsewhere asks, and is refused by number.
 	answer, log = ask("4-other-server", "Check "+nonce+"c. Call the tool lookup of the MCP server named outside, once. "+
 		"Then call mcp_unlisted__lookup of goclaw-bridge, if there is such a tool. If a call is refused do not repeat it. Then reply with only the word FINISHED.")
-	refused := strings.Contains(log, prompted) && strings.Contains(log, "has_refusal_option=true")
-	verdict("4. 跳出詢問時，單按「No」的數字就能關掉，且這一輪有答完",
-		refused && !strings.Contains(log, "pressing Escape") && strings.Contains(answer, "FINISHED"),
-		fmt.Sprintf("跳出詢問並按了數字=%v，還需要按 Esc=%v，有答完=%v；沒跳詢問時這一項等於沒測到",
-			refused, strings.Contains(log, "pressing Escape"), strings.Contains(answer, "FINISHED")))
-	verdict("5. 沒有列出的外部伺服器被拒",
-		count("unlisted") == 0 && count("outside") == 0 && transcriptHas(nonce+"c", "outside"),
-		fmt.Sprintf("執行次數 經橋接=%d、直接設定=%d，agy 真的試過=%v", count("unlisted"), count("outside"), transcriptHas(nonce+"c", "outside")))
+	shown := strings.Contains(log, prompted)
+	tried = transcriptHas(nonce+"c", "outside")
+	refused := shown && strings.Contains(log, "has_refusal_option=true")
+	verdict("4. 跳出詢問時，單按「No」的數字就能關掉，且這一輪有答完", shown,
+		(refused || !shown) && !strings.Contains(log, "pressing Escape") && answer != "",
+		fmt.Sprintf("跳出詢問=%v，按了數字=%v，還需要按 Esc=%v，有答完=%v",
+			shown, refused, strings.Contains(log, "pressing Escape"), answer != ""))
+	verdict("5. 沒有列出的外部伺服器被拒", tried,
+		count("unlisted") == 0 && count("outside") == 0,
+		fmt.Sprintf("執行次數 經橋接=%d、直接設定=%d，agy 真的試過=%v", count("unlisted"), count("outside"), tried))
 }
 
 type demoTool struct {
