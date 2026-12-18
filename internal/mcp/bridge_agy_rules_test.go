@@ -15,7 +15,7 @@ var agyAllowed = []string{
 	"web_search", "web_fetch", "browser",
 	"memory_search", "memory_get", "notebook_recall", "remember_shared", "remember_agent",
 	"skill_search", "use_skill",
-	"read_image", "create_image", "tts",
+	"read_image", "create_image", "tts", "create_spreadsheet",
 	"cron", "message",
 	"sessions_list", "session_status", "sessions_history", "sessions_send",
 	"team_tasks", "delegate",

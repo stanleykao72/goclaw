@@ -651,6 +651,8 @@ var toolStatusMap = map[string]string{
 	"write_file": "📝 Writing file...",
 	"list_files": "📝 Listing files...",
 	"edit":       "📝 Editing file...",
+
+	"create_spreadsheet": "📊 Creating spreadsheet...",
 	// Runtime
 	"exec": "⚡ Running code...",
 	// Web

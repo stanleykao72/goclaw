@@ -116,6 +116,7 @@
       "read_file": "按路径读取Agent工作区中的文件内容",
       "write_file": "将内容写入工作区中的文件，自动创建所需目录",
       "list_files": "列出工作区中指定路径下的文件和目录",
+      "create_spreadsheet": "用代理已有的表格数据生成 Excel 文件（.xlsx）。默认仅限私聊，allowed_conversations 设为 \"direct_and_group\" 后群组也可使用",
       "edit": "对现有文件应用搜索替换编辑，无需重写整个文件",
       "exec": "在工作区中执行Shell命令并返回stdout/stderr",
       "web_search": "使用搜索引擎（Brave或DuckDuckGo）在网上搜索信息",

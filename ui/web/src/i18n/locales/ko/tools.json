@@ -186,6 +186,7 @@
       "read_file": "경로를 기준으로 에이전트의 워크스페이스에서 파일 내용을 읽습니다",
       "write_file": "워크스페이스의 파일에 내용을 쓰고, 필요 시 디렉터리를 생성합니다",
       "list_files": "워크스페이스 내 지정된 경로의 파일과 디렉터리를 나열합니다",
+      "create_spreadsheet": "에이전트가 이미 가진 표 데이터로 Excel 파일(.xlsx)을 만듭니다. allowed_conversations가 \"direct_and_group\"이 아니면 개인 채팅에서만 사용할 수 있습니다",
       "edit": "전체 파일을 다시 쓰지 않고 기존 파일에 대상 검색-교체 편집을 적용합니다",
       "exec": "워크스페이스에서 셸 명령을 실행하고 stdout/stderr를 반환합니다",
       "web_search": "검색 엔진(Brave 또는 DuckDuckGo)을 사용하여 웹에서 정보를 검색합니다",

@@ -20,6 +20,12 @@ func builtinToolSeedData() []store.BuiltinToolDef {
 		{Name: "list_files", DisplayName: "List Files", Description: "List files and directories in a given path within the workspace", Category: "filesystem", Enabled: true},
 		{Name: "edit", DisplayName: "Edit File", Description: "Apply targeted search-and-replace edits to existing files without rewriting the entire file", Category: "filesystem", Enabled: true},
 
+		// Off by default. allowed_conversations: "direct" (private chats only) or
+		// "direct_and_group" (groups and scheduled runs too).
+		{Name: "create_spreadsheet", DisplayName: "Create Spreadsheet", Description: "Create an Excel file (.xlsx) in the conversation's working directory from tabular data the agent already has", Category: "filesystem", Enabled: false,
+			Settings: json.RawMessage(`{"allowed_conversations":"` + tools.SpreadsheetDirectOnly + `"}`),
+		},
+
 		// runtime
 		{Name: "exec", DisplayName: "Execute Command", Description: "Execute a shell command in the workspace and return stdout/stderr", Category: "runtime", Enabled: true,
 			Settings: json.RawMessage(`{"timeout_seconds":60}`),
