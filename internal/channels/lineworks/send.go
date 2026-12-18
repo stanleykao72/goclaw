@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 
 	lw "github.com/nextlevelbuilder/goclaw/internal/lineworks"
 
@@ -50,14 +51,20 @@ func (c *Channel) Send(ctx context.Context, msg bus.OutboundMessage) error {
 
 	userID, channelID := c.routePeer(msg.ChatID, msg.Metadata)
 
-	text := formatForLineWorks(msg.Content)
-	if text == "" && len(msg.Media) == 0 {
-		return nil
+	text := markdownToPlainText(msg.Content)
+	if strings.TrimSpace(text) == "" {
+		// Conversion must never turn a reply into silence.
+		text = strings.TrimSpace(msg.Content)
+	}
+	if text == "" {
+		if len(msg.Media) == 0 {
+			return nil
+		}
 	}
 
 	// In a group, prefix the reply with a mention of the most recent asker so
 	// the reply notifies + addresses them. The <m userId="..."> tag is appended
-	// AFTER formatForLineWorks so it reaches LINE WORKS verbatim (renders @name).
+	// AFTER markdownToPlainText so it reaches LINE WORKS verbatim (renders @name).
 	if channelID != "" && text != "" {
 		if v, ok := c.groupLastSender.Load(msg.ChatID); ok {
 			if uid, _ := v.(string); uid != "" {
@@ -67,12 +74,15 @@ func (c *Channel) Send(ctx context.Context, msg bus.OutboundMessage) error {
 	}
 
 	if text != "" {
-		chunks := splitMessage(text, maxTextLength)
-		if len(chunks) > maxSendChunks {
-			chunks = chunks[:maxSendChunks]
+		chunks, dropped := numberedChunks(text, chunkLength, maxSendChunks)
+		if dropped > 0 {
+			slog.Warn("LINEWORKS: reply truncated", "chatID", msg.ChatID, "sent", len(chunks), "droppedChars", dropped)
 		}
-		for _, chunk := range chunks {
+		for i, chunk := range chunks {
+			// No resend here: a repeat could deliver the same chunk twice.
 			if err := c.sendText(ctx, userID, channelID, chunk); err != nil {
+				slog.Error("LINEWORKS: reply chunk not sent, remaining chunks skipped",
+					"chatID", msg.ChatID, "chunk", i+1, "total", len(chunks))
 				return err
 			}
 		}

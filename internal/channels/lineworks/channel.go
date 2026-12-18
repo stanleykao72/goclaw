@@ -438,13 +438,13 @@ func (c *Channel) Stop(_ context.Context) error {
 // SendText sends a plain-text message to a peer, satisfying the Sender
 // interface used by workflow-plugin hooks. The (userID, channelID) pair selects
 // the endpoint: channelID set → group/room, otherwise 1:1 user. Long text is
-// chunked to the platform per-message cap.
+// chunked to stay under the platform per-message cap.
 func (c *Channel) SendText(ctx context.Context, userID, channelID, text string) error {
 	text = formatForLineWorks(text)
 	if text == "" {
 		return nil
 	}
-	for _, chunk := range splitMessage(text, maxTextLength) {
+	for _, chunk := range splitMessage(text, chunkLength) {
 		if err := c.sendText(ctx, userID, channelID, chunk); err != nil {
 			return err
 		}
