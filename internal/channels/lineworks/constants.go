@@ -25,9 +25,13 @@ const (
 	// "lineworks:<userId>" entries can never collide with "line:<userId>".
 	senderPrefix = "lineworks:"
 
-	// maxTextLength is the LINE WORKS Bot per-message text cap (2000 chars).
-	// Longer agent replies are chunked into multiple sends.
+	// maxTextLength is the LINE WORKS Bot per-message text cap (2000 chars):
+	// https://developers.worksmobile.com/en/docs/bot-send-text
 	maxTextLength = 2000
+
+	// chunkLength is what longer text is split at, leaving a margin under
+	// maxTextLength. Measured by textLen.
+	chunkLength = 1900
 
 	// directoryCacheTTLSeconds is how long a resolved (userId -> externalKey)
 	// mapping may be cached before re-querying the LINE WORKS Directory.
