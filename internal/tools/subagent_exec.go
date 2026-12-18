@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -278,6 +279,8 @@ func (sm *SubagentManager) executeTask(ctx context.Context, task *SubagentTask) 
 			Options: map[string]any{
 				"max_tokens":  4096,
 				"temperature": 0.5,
+				// No session key, yet the turn can act.
+				providers.OptSideEffects: true,
 			},
 		}
 
@@ -303,7 +306,7 @@ func (sm *SubagentManager) executeTask(ctx context.Context, task *SubagentTask) 
 				slog.Info("subagent LLM retry", "id", task.ID, "iteration", iteration, "attempt", attempt+1)
 			}
 			resp, err = sm.chatSubagentWithUsageCap(ctx, task, activeProvider, model, chatReq, iteration, attempt+1)
-			if err == nil {
+			if err == nil || errors.Is(err, providers.ErrAgyNoAnswer) {
 				break
 			}
 		}

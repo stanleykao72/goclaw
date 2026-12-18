@@ -13,6 +13,7 @@ import (
 	"github.com/nextlevelbuilder/goclaw/internal/bootstrap"
 	"github.com/nextlevelbuilder/goclaw/internal/bus"
 	"github.com/nextlevelbuilder/goclaw/internal/config"
+	"github.com/nextlevelbuilder/goclaw/internal/hostpaths"
 	"github.com/nextlevelbuilder/goclaw/internal/eventbus"
 	"github.com/nextlevelbuilder/goclaw/internal/hooks"
 	mcpbridge "github.com/nextlevelbuilder/goclaw/internal/mcp"
@@ -278,13 +279,7 @@ func NewManagedResolver(deps ResolverDeps) ResolverFunc {
 
 		// Expand ~ in workspace path and ensure directory exists.
 		// For non-master tenants, prefix workspace with tenant slug directory.
-		workspace := ag.Workspace
-		if workspace != "" {
-			workspace = config.ExpandHome(workspace)
-			if !filepath.IsAbs(workspace) {
-				workspace, _ = filepath.Abs(workspace)
-			}
-		}
+		workspace := agentWorkspaceDir(ag.Workspace)
 		if tenantSlug != "" {
 			if deps.Workspace != "" {
 				workspace = config.TenantWorkspace(deps.Workspace, ag.TenantID, tenantSlug)
@@ -631,4 +626,18 @@ func derefInt(p *int) int {
 		return 0
 	}
 	return *p
+}
+
+// agentWorkspaceDir resolves an agent's own workspace, which may lie anywhere,
+// and registers it so that replies do not show it.
+func agentWorkspaceDir(configured string) string {
+	if configured == "" {
+		return ""
+	}
+	dir := config.ExpandHome(configured)
+	if !filepath.IsAbs(dir) {
+		dir, _ = filepath.Abs(dir)
+	}
+	hostpaths.AddRoot(dir)
+	return dir
 }

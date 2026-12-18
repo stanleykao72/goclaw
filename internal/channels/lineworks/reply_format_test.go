@@ -117,7 +117,7 @@ func TestSendConvertsMarkdown(t *testing.T) {
 		},
 		{"unclosed fence keeps content", "```\n- x", "- x"},
 		{"existing bold and code", "**粗** 與 `code`", "粗 與 code"},
-		{"mention untouched", `<m userId="a_b-c"> 好`, `<m userId="a_b-c"> 好`},
+		{"a mention in the reply is only text", `<m userId="a_b-c"> 好`, `＜m userId="a_b-c"> 好`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -232,7 +232,7 @@ func TestSendSplitsTableBetweenRows(t *testing.T) {
 func TestSendHardCutKeepsRunesURLsAndMentions(t *testing.T) {
 	for _, atom := range []string{"https://example.com/very/long/path?id=1234567890", `<m userId="abcdef-123456">`} {
 		for pad := 1840; pad < 1900; pad++ {
-			got := deliver(t, strings.Repeat("字", pad)+atom+strings.Repeat("尾", 100))
+			got := cut(t, atom, strings.Repeat("字", pad)+atom+strings.Repeat("尾", 100))
 			checkChunks(t, got)
 			whole := 0
 			for _, m := range got {
@@ -249,8 +249,8 @@ func TestSendGroupMentionCountsAgainstLimit(t *testing.T) {
 	rec := &recordClient{}
 	c := &Channel{client: rec}
 	c.groupChats.Store("g1", struct{}{})
-	c.groupLastSender.Store("g1", "user-1")
-	if err := c.Send(context.Background(), bus.OutboundMessage{ChatID: "g1", Content: strings.Repeat("字", 3000)}); err != nil {
+	if err := c.Send(context.Background(), bus.OutboundMessage{ChatID: "g1", Content: strings.Repeat("字", 3000),
+		Metadata: map[string]string{metaAsker: "user-1"}}); err != nil {
 		t.Fatal(err)
 	}
 	checkChunks(t, rec.sent)
@@ -332,7 +332,7 @@ func TestSendHardCutKeepsAwkwardSpans(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			for pad := 1840; pad < 1900; pad++ {
-				got := deliver(t, strings.Repeat("字", pad)+tc.text+" "+strings.Repeat("尾", 100))
+				got := cut(t, tc.text, strings.Repeat("字", pad)+tc.text+" "+strings.Repeat("尾", 100))
 				checkChunks(t, got)
 				for _, atom := range tc.whole {
 					if strings.Count(strings.Join(got, "§"), atom) != 1 {
@@ -406,4 +406,15 @@ func TestSendTextKeepsMarkdown(t *testing.T) {
 	if rec.sent[0] != "- 指令說明 x" {
 		t.Errorf("got %q", rec.sent[0])
 	}
+}
+
+// cut delivers text. A reply's own mention tags never reach the chunker, so a
+// case holding one tests the chunker itself: the channel's own tag relies on it.
+func cut(t *testing.T, span, text string) []string {
+	t.Helper()
+	if strings.Contains(span, "<m ") {
+		got, _ := numberedChunks(text, chunkLength, maxSendChunks)
+		return got
+	}
+	return deliver(t, text)
 }

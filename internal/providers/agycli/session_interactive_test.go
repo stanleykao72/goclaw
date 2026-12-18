@@ -111,7 +111,7 @@ Let me know if you need anything else.
   Gemini 3.x Flash (Medium)   ? for shortcuts`
 
 func TestExtractTurnAnswer_SecondTurnMultiline(t *testing.T) {
-	answer, conf := extractTurnAnswer(twoTurnPane, "What codeword did I tell you earlier?", "")
+	answer, conf := extractTurnAnswer(twoTurnPane, "What codeword did I tell you earlier?")
 
 	if !strings.Contains(answer, "PURPLE-RHINO-42") {
 		t.Errorf("answer missing codeword.\nanswer=%q", answer)
@@ -139,7 +139,7 @@ func TestExtractTurnAnswer_SecondTurnMultiline(t *testing.T) {
 }
 
 func TestExtractTurnAnswer_FirstTurn(t *testing.T) {
-	answer, _ := extractTurnAnswer(twoTurnPane, "Remember this codeword: PURPLE-RHINO-42", "")
+	answer, _ := extractTurnAnswer(twoTurnPane, "Remember this codeword: PURPLE-RHINO-42")
 	// Matching the FIRST prompt — but lastEchoIndex finds the LAST line that
 	// contains that exact text, which is the turn-1 echo (turn-2 echo doesn't
 	// contain it), so the bounded answer should be "OK".

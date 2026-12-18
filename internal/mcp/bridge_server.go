@@ -352,6 +352,7 @@ func forwardMediaToOutbound(ctx context.Context, msgBus *bus.MessageBus, toolNam
 		attachments = append(attachments, bus.MediaAttachment{
 			URL:         mf.Path,
 			ContentType: ct,
+			Root:        tools.ConversationDir(ctx),
 		})
 	}
 

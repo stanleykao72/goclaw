@@ -165,6 +165,7 @@ func (l *Loop) makeInjectContext(req *RunRequest) func(ctx context.Context, inpu
 		if err != nil {
 			return ctx, err
 		}
+		req.conversationDir = tools.ConversationDir(result.ctx)
 		// Sync message truncation from req back to pipeline input.
 		input.Message = req.Message
 		// Cache context window on session (first run only).
@@ -396,6 +397,7 @@ func (l *Loop) makeCallLLM(req *RunRequest, emitRun func(AgentEvent)) func(ctx c
 		}
 		chatReq.Options[providers.OptTemperature] = config.DefaultTemperature
 		chatReq.Options[providers.OptSessionKey] = req.SessionKey
+		chatReq.Options[providers.OptUserTurn] = req.UserTurn
 		// Turn boundary for the budget fallback: tools already executed in this
 		// run. Message roles cannot tell (the loop injects role=user messages
 		// mid-turn).
@@ -561,6 +563,16 @@ func (l *Loop) makeCallLLM(req *RunRequest, emitRun func(AgentEvent)) func(ctx c
 			return callResp, callErr
 		}
 
+		call := callProvider
+		callProvider = func(attempt string, request providers.ChatRequest) (*providers.ChatResponse, error) {
+			resp, err := call(attempt, request)
+			if resp != nil {
+				req.hiddenPaths = append(req.hiddenPaths, resp.HiddenPaths...)
+				// Sanitizing drops MEDIA: lines: note them while they are there.
+				req.mediaLines = append(req.mediaLines, mediaLineTargets(resp.Content, req.conversationDir)...)
+			}
+			return resp, err
+		}
 		resp, err := callProvider("initial", chatReq)
 		slog.Info("debug.llm.first_response",
 			"has_error", err != nil,

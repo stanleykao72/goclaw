@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -276,11 +275,7 @@ func runGateway() {
 	registerProviders(providerRegistry, cfg, modelReg)
 
 	// Resolve workspace (must be absolute for system prompt + file tool path resolution)
-	workspace := config.ExpandHome(cfg.Agents.Defaults.Workspace)
-	if !filepath.IsAbs(workspace) {
-		workspace, _ = filepath.Abs(workspace)
-	}
-	os.MkdirAll(workspace, 0755)
+	workspace := gatewayWorkspace(cfg)
 
 	// Detect server IPs for output scrubbing (prevents IP leaks via web_fetch, exec, etc.)
 	// Skip for desktop/lite — localhost-only, no multi-tenant exposure risk

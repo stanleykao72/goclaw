@@ -220,7 +220,7 @@ func setupToolRegistry(
 	toolPE = tools.NewPolicyEngine(&cfg.Tools)
 
 	// Data directory for Phase 2 services
-	dataDir = cfg.ResolvedDataDir()
+	dataDir = gatewayDataDir(cfg)
 	os.MkdirAll(dataDir, 0755)
 
 	// Block exec from accessing sensitive directories (data dir, .goclaw, config file).

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -192,13 +193,16 @@ func makeCronJobHandler(sched *scheduler.Scheduler, msgBus *bus.MessageBus, cfg 
 			return nil, fmt.Errorf("cron job %s timed out after %s", job.Name, jobTimeout)
 		}
 		if err := outcome.Failure(); err != nil {
+			if errors.Is(err, providers.ErrAgyNoAnswer) {
+				deliverCronOutput(msgBus, job, providers.AgyNoAnswerNotice, nil, peerKind)
+			}
 			return nil, err
 		}
 
 		result := outcome.Result
 
 		// If job wants delivery to a channel, send the agent response to the target chat.
-		deliverCronOutput(msgBus, job, result.Content, result.Media, peerKind)
+		deliverCronOutput(msgBus, job, result.Content, result.Media, peerKind, result.MentionedFiles...)
 
 		cronResult := &store.CronJobResult{
 			Content: result.Content,
@@ -221,7 +225,7 @@ func makeCronJobHandler(sched *scheduler.Scheduler, msgBus *bus.MessageBus, cfg 
 // deliverCronOutput publishes a cron job's output to the configured delivery
 // channel, honoring the NO_REPLY sentinel. Shared by the agent-turn and the
 // deterministic command-payload paths.
-func deliverCronOutput(msgBus *bus.MessageBus, job *store.CronJob, content string, media []agent.MediaResult, peerKind string) {
+func deliverCronOutput(msgBus *bus.MessageBus, job *store.CronJob, content string, media []agent.MediaResult, peerKind string, mentioned ...string) {
 	if job.Deliver && job.DeliverChannel != "" && job.DeliverTo != "" {
 		if cronOutputContainsNoReplySentinel(content) {
 			slog.Info("cron: suppressed delivery because output contained NO_REPLY",
@@ -242,6 +246,7 @@ func deliverCronOutput(msgBus *bus.MessageBus, job *store.CronJob, content strin
 			outMsg.Metadata = map[string]string{"group_id": job.DeliverTo}
 		}
 		appendMediaToOutbound(&outMsg, media)
+		outMsg.MentionedFiles = mentioned
 		msgBus.PublishOutbound(outMsg)
 		return
 	}

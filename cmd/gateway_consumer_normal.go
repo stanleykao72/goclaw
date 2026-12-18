@@ -501,6 +501,7 @@ func processNormalMessage(
 		LocalKey:                   msg.Metadata["local_key"],
 		UserID:                     userID,
 		SenderID:                   effectiveSenderID,
+		UserTurn:                   isUserTurn(msg),
 		Role:                       effectiveRole,
 		SenderName:                 resolveSenderName(msg),
 		RunID:                      runID,
@@ -563,7 +564,7 @@ func processNormalMessage(
 			// Empty Content still triggers placeholder/typing cleanup downstream.
 			errContent := formatAgentError(outcome.Err)
 			if deps.ChannelMgr != nil {
-				if ct := deps.ChannelMgr.ChannelTypeForName(channel); isExternalChannel(ct) {
+				if ct := deps.ChannelMgr.ChannelTypeForName(channel); hideErrorFrom(ct, outcome.Err) {
 					slog.Info("inbound: suppressed error for external channel", "channel", channel, "type", ct)
 					errContent = ""
 				}
@@ -641,7 +642,7 @@ func processNormalMessage(
 			AgentOtherConfig: agentOtherConfig,
 		}
 
-		appendMediaToOutbound(&outMsg, outcome.Result.Media)
+		appendResultToOutbound(&outMsg, outcome.Result)
 
 		parts := []string{replyContent}
 		if !streaming && len(outMsg.Media) == 0 {

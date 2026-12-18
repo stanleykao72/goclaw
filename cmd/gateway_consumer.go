@@ -239,6 +239,18 @@ func truncateForReminder(content string, maxLen int) string {
 	return msg
 }
 
+// isUserTurn reports whether msg is a person's own message, as opposed to a
+// system trigger (also one that acts on a person's behalf).
+func isUserTurn(msg bus.InboundMessage) bool {
+	return msg.SenderID != "" && !bus.IsInternalSender(msg.SenderID) && msg.Metadata["run_kind"] == ""
+}
+
+// appendResultToOutbound carries a run's files onto its reply.
+func appendResultToOutbound(msg *bus.OutboundMessage, result *agent.RunResult) {
+	appendMediaToOutbound(msg, result.Media)
+	msg.MentionedFiles = result.MentionedFiles
+}
+
 // appendMediaToOutbound converts agent MediaResults to outbound MediaAttachments
 // on the given OutboundMessage. Handles voice annotation when applicable.
 func appendMediaToOutbound(msg *bus.OutboundMessage, media []agent.MediaResult) {
@@ -247,6 +259,7 @@ func appendMediaToOutbound(msg *bus.OutboundMessage, media []agent.MediaResult) 
 			URL:         mr.Path,
 			ContentType: mr.ContentType,
 			Caption:     mr.Caption,
+			Root:        mr.Root,
 		})
 		if mr.AsVoice {
 			if msg.Metadata == nil {

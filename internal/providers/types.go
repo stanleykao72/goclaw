@@ -92,6 +92,9 @@ type ChatResponse struct {
 	// Agent loop must persist this on assistant messages for Codex performance.
 	Phase string `json:"phase,omitempty"`
 
+	// HiddenPaths are host paths the provider took out of Content.
+	HiddenPaths []string `json:"-"`
+
 	// RawAssistantContent preserves the raw content blocks array from the provider response.
 	// Used by Anthropic to pass thinking blocks back in tool use loops (required by API).
 	RawAssistantContent json.RawMessage `json:"-"`

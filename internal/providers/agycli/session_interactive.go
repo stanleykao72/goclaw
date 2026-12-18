@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nextlevelbuilder/goclaw/internal/hostpaths"
 )
 
 // session_interactive.go implements the PERSISTENT interactive agy session — the
@@ -95,6 +98,7 @@ type SessionOptions struct {
 	PaneHeight      int           // tmux pane height; default defaultPaneHeight (50)
 	ReadyTimeout    time.Duration // wait for the initial prompt-ready; default 60s
 	TurnTimeout     time.Duration // per-turn wait; default DefaultRunTimeout (5m)
+	ScreenOnly      bool          // set when Workdir is shared, so agy's transcript cannot be attributed to this session
 }
 
 // TurnResult is the outcome of one prompt/slash turn.
@@ -102,7 +106,9 @@ type TurnResult struct {
 	Answer     string     // extracted + cleaned answer text for THIS turn
 	RawCapture string     // full rendered pane capture (debug aid)
 	Confidence Confidence // high = cleanly bounded between echo and footer; medium otherwise
-	TimedOut   bool       // true when the turn did not reach ready before TurnTimeout/ctx
+	// HiddenPaths are the host paths taken out of Answer.
+	HiddenPaths []string
+	TimedOut    bool // true when the turn did not reach ready before TurnTimeout/ctx
 }
 
 // Session is a persistent interactive agy process driven over tmux. It is safe
@@ -112,6 +118,9 @@ type Session struct {
 	name   string // tmux session name
 	binary string // resolved agy binary path
 	opts   SessionOptions
+
+	// conversation is the transcript this session was first matched to.
+	conversation string
 
 	mu     sync.Mutex
 	closed bool
@@ -238,8 +247,8 @@ func (s *Session) SendPrompt(ctx context.Context, text string) (TurnResult, erro
 }
 
 // SendSlash sends a slash command (e.g. "/clear", "/model gemini-3-pro"). Some
-// slash commands don't produce a normal answer block; SendSlash returns whatever
-// the pane shows and does not hang waiting for an answer (it still waits for the
+// slash commands don't produce a normal answer block; the Answer is then empty.
+// SendSlash does not hang waiting for an answer (it still waits for the
 // footer to return to ready, bounded by TurnTimeout).
 func (s *Session) SendSlash(ctx context.Context, cmd string) (TurnResult, error) {
 	return s.sendAndAwait(ctx, cmd)
@@ -254,10 +263,7 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 		return TurnResult{}, errors.New("agycli: session is closed")
 	}
 
-	// Snapshot before sending. Currently passed to extractTurnAnswer for future
-	// scrollback-diff disambiguation; extraction today relies on the last-echo +
-	// footer bounding, so this is a debug/forward-compat hook (see extractTurnAnswer).
-	before, _ := tmuxCapturePane(s.name, 0, false)
+	start := time.Now()
 
 	if err := tmuxSendKeys(s.name, text, true); err != nil {
 		return TurnResult{}, fmt.Errorf("agycli: send prompt: %w", err)
@@ -270,13 +276,44 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 		return TurnResult{TimedOut: timedOut}, fmt.Errorf("agycli: capture after turn: %w", capErr)
 	}
 
-	answer, conf := extractTurnAnswer(raw, text, before)
+	answer, conf := "", ConfidenceLow
+	switch {
+	case timedOut:
+		// A half-drawn screen holds narration and tool output. The turn may
+		// still be running, so the caller must not reuse this session.
+		slog.Warn("agycli: turn timed out, no answer taken")
+	case s.opts.ScreenOnly:
+		// A call without a session: nobody reads this as a chat reply.
+		answer, conf = extractTurnAnswer(raw, text)
+		slog.Info("agycli: answer read from the screen", "confidence", conf, "empty", answer == "")
+	default:
+		// What a user is sent comes from the transcript only: the screen mixes
+		// the answer with tool output.
+		var id string
+		answer, id = awaitTranscriptAnswer(ctx, s.opts.Workdir, text, start, s.conversation,
+			start.Add(s.opts.TurnTimeout), s.working)
+		// Given up on a turn that may still be running: not to be reused.
+		timedOut = ctx.Err() != nil || id == "" && s.working()
+		if id != "" {
+			conf = ConfidenceHigh
+		}
+		// Not found: look for the conversation afresh next time.
+		s.conversation = id
+	}
+	shown, hidden := hostpaths.HideRefs(answer, []string{s.opts.Workdir, AgyAppDir()})
 	return TurnResult{
-		Answer:     answer,
-		RawCapture: raw,
-		Confidence: conf,
-		TimedOut:   timedOut,
+		Answer:      shown,
+		HiddenPaths: hidden,
+		RawCapture:  raw,
+		Confidence:  conf,
+		TimedOut:    timedOut,
 	}, nil
+}
+
+// working reports whether the screen shows agy busy.
+func (s *Session) working() bool {
+	screen, err := tmuxCapturePane(s.name, 0, false)
+	return err == nil && classifyState(string(StripANSI([]byte(screen)))) == stateBusy
 }
 
 // Capture returns the full rendered pane (full scrollback, no escapes).
@@ -499,84 +536,105 @@ func isTrustGate(clean string) bool {
 	return false
 }
 
-// extractTurnAnswer pulls THIS turn's answer out of a full-scrollback capture.
-//
-// Strategy:
-//  1. ANSI-strip the whole capture.
-//  2. Find the LAST line that looks like the echoed prompt input (begins with the
-//     ">" input glyph and contains the prompt text — matched robustly because the
-//     text may be soft-wrapped, which tmux -J already rejoins). For slash
-//     commands the echoed line is the command itself.
-//  3. Take everything AFTER that echoed line, up to (but excluding) the footer /
-//     ready line (the line containing readyMarker or the model label).
-//  4. Clean: drop input-box border lines, drop the footer, drop the bare ">"
-//     prompt line, trim — while PRESERVING internal blank lines so multi-line
-//     answers survive.
-//
-// Confidence is high when the answer is cleanly bounded by both an echo line and
-// a footer line; medium otherwise (e.g. echo not found, footer absent).
-func extractTurnAnswer(raw, promptText, before string) (string, Confidence) {
-	text := string(StripANSI([]byte(raw)))
-	lines := strings.Split(text, "\n")
-
-	// Locate the echoed prompt line (last match), and the footer line after it.
-	echoIdx := lastEchoIndex(lines, promptText)
-	footerIdx := footerIndexAfter(lines, echoIdx)
-
-	conf := ConfidenceMedium
-	lo := 0
-	hi := len(lines)
-	if echoIdx >= 0 {
-		lo = echoIdx + 1
+// extractTurnAnswer pulls THIS turn's answer out of a full-scrollback capture,
+// for calls without a session. It returns "" whenever it cannot tell the answer
+// from other screen content: the turn must end at a footer, and nothing printed
+// by a tool may lie between the last thought summary and that footer.
+func extractTurnAnswer(raw, promptText string) (string, Confidence) {
+	lines := screenLines(raw)
+	echoes := promptEchoes(lines, promptText)
+	if len(echoes) == 0 {
+		return "", ConfidenceLow
 	}
-	if footerIdx >= 0 {
-		hi = footerIdx
-	}
-	if echoIdx >= 0 && footerIdx >= 0 {
-		conf = ConfidenceHigh
-	}
-	if lo > hi {
-		lo, hi = 0, len(lines)
-		conf = ConfidenceMedium
+	lo := echoes[len(echoes)-1]
+	hi := footerIndexAfter(lines, lo-1)
+	if hi < 0 || !strings.Contains(lines[hi], readyMarker) {
+		return "", ConfidenceLow
 	}
 
-	body := lines[lo:hi]
-	cleaned := cleanAnswerLines(body)
+	thought, tool := -1, -1
+	for i := lo; i < hi; i++ {
+		switch {
+		case isThoughtSummary(lines[i]):
+			thought = i
+		case startsWithMarker(lines[i]):
+			tool = i
+		}
+	}
+	// A tool's output carries no marker of its own, so without a later thought
+	// there is no telling where it ends.
+	if tool > thought {
+		return "", ConfidenceLow
+	}
+	if thought >= 0 {
+		lo = thought
+	}
+
+	cleaned := cleanAnswerLines(lines[lo:hi])
 	if strings.TrimSpace(cleaned) == "" {
-		// Nothing between echo and footer (e.g. a slash command that produced no
-		// answer block). Fall back to a low-confidence scan of the whole capture
-		// minus chrome so callers still see something.
-		alt := cleanAnswerLines(lines)
-		return strings.TrimSpace(alt), ConfidenceLow
+		return "", ConfidenceLow
 	}
-	return cleaned, conf
+	return cleaned, ConfidenceHigh
 }
 
-// lastEchoIndex returns the index of the LAST line that is the echoed prompt.
-// agy renders the submitted prompt in an input box prefixed by ">". We match a
-// line that, after trimming the leading ">" glyph and box padding, contains a
-// meaningful chunk of promptText. Because tmux -J rejoins soft-wraps, the whole
-// prompt is usually on one logical line. If the prompt is long we fall back to
-// matching its first non-trivial token sequence.
-func lastEchoIndex(lines []string, promptText string) int {
-	needle := strings.TrimSpace(promptText)
-	// Use a prefix of the prompt as a robust anchor (first ~40 runes) so wrapping
-	// / truncation in the box doesn't defeat the match.
-	anchor := needle
-	if len([]rune(anchor)) > 40 {
-		anchor = string([]rune(anchor)[:40])
-	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		ln := stripPromptGlyph(lines[i])
-		if needle != "" && strings.Contains(ln, needle) {
-			return i
-		}
-		if anchor != "" && anchor != needle && strings.Contains(ln, anchor) {
-			return i
-		}
-	}
-	return -1
+func screenLines(raw string) []string {
+	return strings.Split(string(StripANSI([]byte(raw))), "\n")
 }
+
+// startsWithMarker reports whether a line opens with a status glyph at the left
+// edge; answer text is indented.
+func startsWithMarker(line string) bool {
+	for _, g := range append([]string{"○", "⎿", "└"}, agenticGlyphs...) {
+		if strings.HasPrefix(line, g) {
+			return true
+		}
+	}
+	return false
+}
+
+// isThoughtSummary matches "▸ Thought for 3s" and the expandable form marked
+// "○", which is matched only here because answers may use it as a bullet.
+func isThoughtSummary(line string) bool {
+	t := strings.TrimPrefix(strings.TrimSpace(line), "○")
+	return strings.HasPrefix(stripLeadingAgenticGlyphs(t), "Thought for ")
+}
+
+// The echo starts at the left edge, inside an input box border or not.
+var echoLine = regexp.MustCompile(`^(?:[│|] ?)?>`)
+
+// promptEchoes returns, for each echo of the whole prompt, the index of the
+// line after it. A prompt that is multi-line or wrapped spans several lines,
+// each of which must be exactly what comes next in the prompt.
+func promptEchoes(lines []string, promptText string) []int {
+	var after []int
+	for i, l := range lines {
+		if !echoLine.MatchString(l) {
+			continue
+		}
+		rest := unspaced(promptText)
+		first := unspaced(strings.TrimRight(stripPromptGlyph(l), "│ \t"))
+		if first == "" || !strings.HasPrefix(rest, first) {
+			continue
+		}
+		rest, next := rest[len(first):], i+1
+		for j := next; j < len(lines) && rest != ""; j++ {
+			line := unspaced(strings.TrimRight(stripPromptGlyph(lines[j]), "│ \t"))
+			if line == "" {
+				continue
+			}
+			if !strings.HasPrefix(rest, line) {
+				break
+			}
+			rest, next = rest[len(line):], j+1
+		}
+		if rest == "" {
+			after = append(after, next)
+		}
+	}
+	return after
+}
+
+func unspaced(s string) string { return strings.Join(strings.Fields(s), "") }
 
 // footerIndexAfter returns the index of the first footer/ready line at or after
 // `after`+1, or -1 if none. A footer line is one containing the ready marker or
@@ -610,26 +668,19 @@ func stripPromptGlyph(line string) string {
 // Leading/trailing blank lines are trimmed.
 func cleanAnswerLines(lines []string) string {
 	out := make([]string, 0, len(lines))
-	dropThoughtTitle := false
-	for _, ln := range lines {
-		trimmed := strings.TrimRight(ln, " \t")
-		// A "Thought for ..." summary is followed by an indented thought-title
-		// line that carries no glyph (e.g. "Determining the Query's Intent").
-		// Drop that single following non-blank line so the title doesn't leak.
-		if dropThoughtTitle {
-			if strings.TrimSpace(trimmed) == "" {
-				continue // skip blanks between the summary and its title
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimRight(lines[i], " \t")
+		// The summary may carry a leading agentic glyph ("▸ Thought for 3s").
+		if isThoughtSummary(trimmed) {
+			// A wrapped reasoning summary runs on until its parenthesis closes.
+			depth := strings.Count(trimmed, "(") - strings.Count(trimmed, ")")
+			for depth > 0 && i+1 < len(lines) && strings.TrimSpace(lines[i+1]) != "" {
+				i++
+				depth += strings.Count(lines[i], "(") - strings.Count(lines[i], ")")
 			}
-			dropThoughtTitle = false
-			continue // drop the title line itself
-		}
-		// Detect the "Thought for ..." summary even when agy renders it with a
-		// leading agentic glyph ("▸ Thought for 3s, 200 tokens"). Without the
-		// glyph-tolerant strip this falls through to isChromeLine, which drops the
-		// summary but leaves dropThoughtTitle false — so the indented thought-title
-		// on the next line (e.g. "Locating Access Information") leaks into the answer.
-		if strings.HasPrefix(stripLeadingAgenticGlyphs(trimmed), "Thought for ") {
-			dropThoughtTitle = true
+			if isThoughtTitle(lines, i+1) {
+				i++
+			}
 			continue
 		}
 		if isChromeLine(trimmed) {
@@ -650,6 +701,29 @@ func cleanAnswerLines(lines []string) string {
 	// prefix shared by every non-blank line.
 	out = dedent(out)
 	return strings.Join(out, "\n")
+}
+
+// thoughtTitle matches a phrase of two or more English words, capitalised.
+var thoughtTitle = regexp.MustCompile(`^[A-Z][A-Za-z'-]*( [A-Za-z'-]+)+$`)
+
+// isThoughtTitle reports whether lines[i], directly under a "Thought for"
+// summary, is the thought's title rather than the answer. agy often shows no
+// title, so anything doubtful is kept: a leaked title is one extra line, a
+// dropped answer is lost. A title must also have answer text after it.
+func isThoughtTitle(lines []string, i int) bool {
+	if i >= len(lines) {
+		return false
+	}
+	t := strings.TrimSpace(lines[i])
+	if len(t) > 80 || !thoughtTitle.MatchString(t) {
+		return false
+	}
+	for _, later := range lines[i+1:] {
+		if strings.TrimSpace(later) != "" && !isChromeLine(later) {
+			return true
+		}
+	}
+	return false
 }
 
 // dedent strips the longest leading run of space/tab characters common to every
