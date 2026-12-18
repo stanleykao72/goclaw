@@ -536,6 +536,13 @@ func AgyNotice(err error) string {
 	return AgyNoAnswerNotice
 }
 
+// IsAgyNoReply reports whether a chat should show AgyNotice for err:
+// there is no answer, or no agy took the message. In the second case nothing was
+// done, so err may still be retried.
+func IsAgyNoReply(err error) bool {
+	return errors.Is(err, ErrAgyNoAnswer) || errors.Is(err, agycli.ErrNotSent)
+}
+
 // OptSideEffects marks a request without a session whose turn can still act,
 // such as a subagent's.
 const OptSideEffects = "side_effects"
@@ -606,16 +613,17 @@ func (p *AgyCLIProvider) getOrCreateEntry(ctx context.Context, sessionKey, model
 // BEFORE the agy process is launched, in this strict order:
 //  1. Start a per-session 127.0.0.1 loopback listener bound to bc's identity
 //     (variant 2: the port IS the credential).
-//  2. Write the static-shape goclaw-bridge entry (that listener's URL + shared
+//  2. Write the static-shape bridge entry (that listener's URL + shared
 //     bearer) into agy's global MCP config. This MUST precede launch because agy
 //     reads the config and connects to the bridge during startup.
 //  3. Launch agy (NewSession).
 //
 // CONCURRENCY (probe 2026-06-22, MEASURED): the config file is SHARED, but agy
 // reads it ONLY at startup and does NOT re-read mid-session, so a concurrent
-// session overwriting the file after THIS agy has launched does not affect it —
-// overlapping sessions are safe. Step 2 must still precede launch so the fresh
-// agy snapshots THIS session's URL. See BridgeSessionListeners.Start and
+// session overwriting the file after THIS agy has launched does not affect it.
+// Step 2 must still precede launch so the fresh agy snapshots THIS session's URL.
+// Sessions are launched one at a time, and each is allowed only the server with
+// its own name, so an agy that does find another session's URL cannot use it. See BridgeSessionListeners.Start and
 // docs/agy-bridge-design.md.
 //
 // If anything fails after the listener is started, the listener is torn down so
@@ -650,13 +658,14 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 			return nil, ctx.Err()
 		}
 		if !withBridge {
-			if _, err := writeCfg(agycli.NoAgyBridgeServers()); err != nil {
+			if _, err := writeCfg(nil); err != nil {
 				return nil, fmt.Errorf("agy-cli: remove bridge config: %w", err)
 			}
 		}
 	}
 
 	var bridgeCloser func() error
+	bridgeServer := ""
 	if withBridge {
 		// 1. Bind a per-session loopback listener to this session's identity.
 		bridgeURL, closer, err := bridge.StartForBridgeContext(bc, sessionKey)
@@ -664,11 +673,16 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 			return nil, fmt.Errorf("agy-cli: start bridge listener: %w", err)
 		}
 		bridgeCloser = closer
+		seed := bc.TenantID + "\x00" + sessionKey
+		if sessionKey == "" { // several may run at once
+			seed = bridgeURL
+		}
+		bridgeServer = agycli.BridgeServerName(seed)
 
 		// 2. Write the bridge entry into agy's global config BEFORE launch so the
 		// freshly-spawned agy loads THIS session's bridge URL.
 		if writeCfg != nil {
-			servers := agycli.BuildAgyBridgeServers(bridgeURL, gatewayToken)
+			servers := agycli.BuildAgyBridgeServers(bridgeServer, bridgeURL, gatewayToken)
 			if _, werr := writeCfg(servers); werr != nil {
 				// Could not publish the bridge entry — reclaim the port and fail
 				// rather than launch an agy that can't reach the bridge.
@@ -685,7 +699,7 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 		SystemPrompt:    systemPrompt,
 		SkipPermissions: p.skipPermissions,
 		Sandbox:         p.sandbox,
-		BridgeTools:     withBridge,
+		BridgeServer:    bridgeServer,
 		BridgeDenied:    denied,
 		// Keyless (ephemeral) sessions share one workdir and may run at once.
 		ScreenOnly: sessionKey == "",

@@ -94,6 +94,20 @@ func awaitTranscriptAnswer(ctx context.Context, workdir, prompt string, since ti
 	}
 }
 
+// finishedAnswer looks for this turn's answer once agy has ended. Only a turn
+// that was over counts; the wait is for the files to be complete.
+func finishedAnswer(workdir, prompt string, since time.Time, pinned string) (answer, id string) {
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(transcriptRetry) {
+		answer, id, _, stage := lookup(workdir, prompt, since, pinned, false)
+		if stage == "" {
+			return answer, id
+		}
+		if time.Now().After(deadline) {
+			return "", ""
+		}
+	}
+}
+
 // conversation is a transcript id and where it was learned.
 type conversation struct{ id, from string }
 

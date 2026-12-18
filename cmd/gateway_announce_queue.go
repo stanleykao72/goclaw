@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -154,7 +153,7 @@ func processAnnounceLoop(
 
 			if outcome.Err != nil {
 				slog.Error("teammate announce: lead run failed", "error", outcome.Err, "batch_size", len(entries))
-				if errors.Is(outcome.Err, providers.ErrAgyNoAnswer) {
+				if providers.IsAgyNoReply(outcome.Err) {
 					msgBus.PublishOutbound(bus.OutboundMessage{Channel: r.OrigChannel, ChatID: r.OrigChatID,
 						Content: providers.AgyNotice(outcome.Err), Metadata: r.OutMeta})
 				}

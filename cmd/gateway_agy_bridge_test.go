@@ -46,7 +46,7 @@ func TestWireAgyBridgeDeniesCommandCrons(t *testing.T) {
 			t.Fatalf("settings files: %v", files)
 		}
 		rules, _ := os.ReadFile(files[0])
-		if got := strings.Contains(string(rules), `"mcp(goclaw-bridge/cron)"`); got != commands {
+		if got := strings.Contains(string(rules), `/cron)"`); got != commands {
 			t.Errorf("command crons %v: cron denied=%v", commands, got)
 		}
 	}

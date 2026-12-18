@@ -1,10 +1,14 @@
 package agycli
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 )
 
 // configDirEnv is the env var that overrides agy's config dir. It exists so
@@ -47,13 +51,20 @@ func AgyMCPConfigPath() string {
 	return filepath.Join(AgyConfigDir(), "mcp_config.json")
 }
 
-// BridgeServerName is the key under "mcpServers" for the goclaw bridge entry in
-// agy's global config. Stable so MergeAgyMCPConfig overwrites the same key each
-// session launch rather than accumulating per-session entries. A variable only
-// for the check against a real agy, which must not be taken for a gateway.
-var BridgeServerName = "goclaw-bridge"
+// BridgeServerName returns the name of a session's bridge in agy's global MCP
+// file, the key under "mcpServers". Every session has a name of its own and is
+// allowed that server only: agy may read the shared file after another session
+// has written it, and must then not act as the person that session is for. seed
+// tells the sessions apart. Short, as tool names have a limited length.
+func BridgeServerName(seed string) string {
+	sum := sha256.Sum256([]byte(seed))
+	return "goclaw-" + hex.EncodeToString(sum[:3])
+}
 
-// BuildAgyBridgeServers builds the static-shape "goclaw-bridge" server map for
+// bridgeEntry matches the names above and the one earlier versions used.
+var bridgeEntry = regexp.MustCompile(`^goclaw-(bridge|[0-9a-f]{6})$`)
+
+// BuildAgyBridgeServers builds the static-shape server map, under name, for
 // agy's global MCP config: a single http-type entry pointing at the per-session
 // loopback bridgeURL with a Bearer Authorization header.
 //
@@ -67,7 +78,7 @@ var BridgeServerName = "goclaw-bridge"
 // Returns an empty map when bridgeURL is empty (nothing to write); callers
 // should skip the launch-time write in that case. gatewayToken may be empty
 // (then no Authorization header is emitted), matching the bridge-disabled path.
-func BuildAgyBridgeServers(bridgeURL, gatewayToken string) map[string]any {
+func BuildAgyBridgeServers(name, bridgeURL, gatewayToken string) map[string]any {
 	if bridgeURL == "" {
 		return map[string]any{}
 	}
@@ -80,12 +91,8 @@ func BuildAgyBridgeServers(bridgeURL, gatewayToken string) map[string]any {
 			"Authorization": "Bearer " + gatewayToken,
 		}
 	}
-	return map[string]any{BridgeServerName: entry}
+	return map[string]any{name: entry}
 }
-
-// NoAgyBridgeServers removes the bridge entry when merged: an agy started for a
-// call without an identity must not find the one of an earlier session.
-func NoAgyBridgeServers() map[string]any { return map[string]any{BridgeServerName: nil} }
 
 // MergeAgyMCPConfig merges servers into agy's global MCP config and atomically
 // writes it back, returning the config path.
@@ -96,9 +103,9 @@ func NoAgyBridgeServers() map[string]any { return map[string]any{BridgeServerNam
 //     dropped.
 //   - Merges servers into the top-level "mcpServers" map BY KEY: the caller's
 //     entries win on a key collision, while existing entries for keys the caller
-//     does not mention are left untouched. Each server entry is the stdio shape
-//     agy expects, e.g. {"command": "...", "args": [...], "env": {...}}. A nil
-//     entry removes the server.
+//     does not mention are left untouched, except the bridges of earlier sessions,
+//     which are removed. Each server entry is the stdio shape
+//     agy expects, e.g. {"command": "...", "args": [...], "env": {...}}.
 //   - The AgyConfigDir() directory is created (MkdirAll 0700) and tightened to
 //     0700 if it already existed with looser perms (tighten-only — a deliberately
 //     read-only dir is left alone, see hardenDirPerms).
@@ -126,12 +133,8 @@ func MergeAgyMCPConfig(servers map[string]any) (string, error) {
 		return "", fmt.Errorf("agycli: read %s: %w", path, readErr)
 	}
 
-	adds := false
-	for _, entry := range servers {
-		adds = adds || entry != nil
-	}
 	// Nothing to add + no existing file => nothing to do.
-	if !adds && !hadFile {
+	if len(servers) == 0 && !hadFile {
 		return "", nil
 	}
 
@@ -152,13 +155,8 @@ func MergeAgyMCPConfig(servers map[string]any) (string, error) {
 		mcpServers = map[string]any{}
 	}
 	// Merge by key: caller wins on collision, existing untouched keys preserved.
-	for name, entry := range servers {
-		if entry == nil {
-			delete(mcpServers, name)
-			continue
-		}
-		mcpServers[name] = entry
-	}
+	maps.DeleteFunc(mcpServers, func(name string, _ any) bool { return bridgeEntry.MatchString(name) })
+	maps.Copy(mcpServers, servers)
 	top["mcpServers"] = mcpServers
 
 	data, err := json.MarshalIndent(top, "", "  ")

@@ -46,9 +46,6 @@ func TestRealAgyPermissions(t *testing.T) {
 	}
 	// A name of its own: a gateway on this machine may have left its bridge in
 	// agy's global file, and the messages below must never reach that.
-	old := agycli.BridgeServerName
-	agycli.BridgeServerName = "goclaw-check"
-	defer func() { agycli.BridgeServerName = old }()
 	began := time.Now()
 	workdir := filepath.Join(os.Getenv("AGY_REAL_DIR"), "work")
 	screens := os.Getenv("AGY_REAL_SCREENS")
@@ -125,7 +122,7 @@ func TestRealAgyPermissions(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	servers := agycli.BuildAgyBridgeServers(srv.URL, "")
+	servers := agycli.BuildAgyBridgeServers("goclaw-check", srv.URL, "")
 	servers["outside"] = map[string]any{"url": external("outside").URL, "type": "http"}
 	data, _ := json.Marshal(map[string]any{"mcpServers": servers})
 	if err := os.WriteFile(filepath.Join(workdir, ".agents", "mcp_config.json"), data, 0o600); err != nil {
@@ -135,7 +132,7 @@ func TestRealAgyPermissions(t *testing.T) {
 	// 1. It starts.
 	const started = "1. 帶著程式產生的設定檔能正常啟動"
 	sess, err := agycli.NewSession(t.Context(), os.Getenv("AGY_REAL_BIN"), agycli.SessionOptions{
-		Workdir: workdir, Model: os.Getenv("AGY_REAL_MODEL"), BridgeTools: true, ReadyTimeout: time.Minute, TurnTimeout: 150 * time.Second})
+		Workdir: workdir, Model: os.Getenv("AGY_REAL_MODEL"), BridgeServer: "goclaw-check", ReadyTimeout: time.Minute, TurnTimeout: 150 * time.Second})
 	if err != nil {
 		saveScreen(screens, "1-start", err.Error())
 		verdict(started, true, false, "agy 沒有就緒，畫面在 1-start.txt；後面幾項沒有執行")

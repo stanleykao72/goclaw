@@ -417,10 +417,13 @@ func TestSessionHookDeniesBuiltinTools(t *testing.T) {
 	t.Setenv(appDirEnv, filepath.Join(t.TempDir(), "it's app"))
 	descriptions := filepath.Join(AgyAppDir(), "mcp", "goclaw-bridge")
 	dir := t.TempDir()
-	if err := writeBuiltinToolHook(dir); err != nil {
+	if err := writeBuiltinToolHook(dir, "goclaw-bridge"); err != nil {
 		t.Fatal(err)
 	}
 	for tool, want := range map[string]string{"run_command": "deny", "write_file": "deny", "edit_file": "deny",
+		"code_action": "deny", "write_to_file": "deny", "grep_search": "deny", "list_directory": "deny", "list_dir": "deny",
+		"find": "deny", "find_by_name": "deny", "view_code_item": "deny", "send_command_input": "deny", "trajectory_search": "deny",
+		"browser_subagent": "deny", "open_browser_url": "deny", "search_web": "", "mcp_tool": "", "find_something": "",
 		"call_mcp_tool": "", "mcp_goclaw-bridge_write_file": "", "mcp_goclaw-bridge_read_file": ""} {
 		if got := hookVerdict(t, dir, tool, `{"CommandLine":"ls"}`); got != want {
 			t.Errorf("%s: %q", tool, got)
@@ -431,29 +434,37 @@ func TestSessionHookDeniesBuiltinTools(t *testing.T) {
 		return string(b)
 	}
 	for args, want := range map[string]string{
-		path(descriptions + "/list_files.json"):   "",
-		path(dir + "/a.txt"):                      "",
-		path("mcp/goclaw-bridge/message.json"):    "",
-		"{\n \"Path\" : \"" + dir + "/a.txt\"\n}": "",
-		path(AgyMCPConfigPath()):                  "deny",
-		path("/etc/passwd"):                       "deny",
-		path(dir):                                 "deny",
-		path(dir + "x/a.txt"):                     "deny",
-		path(dir + "/../x"):                       "deny",
-		path("../x"):                              "deny",
-		path("~/x"):                               "deny",
-		path("file:///etc/passwd"):                "deny",
+		path(descriptions + "/list_files.json"):                    "",
+		path(dir + "/a.txt"):                                       "",
+		path("mcp/goclaw-bridge/message.json"):                     "",
+		"{\n \"Path\" : \"" + dir + "/a.txt\"\n}":                  "",
+		`{"AbsolutePath":"` + dir + `/a.txt"}`:                     "",
+		`{"AbsolutePath":"/etc/passwd"}`:                           "deny",
+		`{"AbsolutePath":"` + dir + `/a","Path":"/etc/passwd"}`:    "deny",
+		path("settings.json"):                                      "deny",
+		path("brain/x/y"):                                          "deny",
+		path("mcp/other/a.json"):                                   "deny",
+		path(AgyMCPConfigPath()):                                   "deny",
+		path("/etc/passwd"):                                        "deny",
+		path(dir):                                                  "deny",
+		path(dir + "x/a.txt"):                                      "deny",
+		path(dir + "/../x"):                                        "deny",
+		path("../x"):                                               "deny",
+		path("~/x"):                                                "deny",
+		path("file:///etc/passwd"):                                 "deny",
 		path(filepath.Join(AgyAppDir(), "mcp", "other", "a.json")): "deny",
-		path(`a"b`):                         "deny",
-		path(""):                            "deny",
-		`{}`:                                "deny",
-		`{"Path":1}`:                        "deny",
-		`{"Path":"\u002fetc/passwd"}`:       "deny",
-		`{"Path":"a","path":"/etc/passwd"}`: "deny",
-		`{"Path":"` + dir + `/a","x":{"Path":"/etc/x"}}`: "deny",
+		path(`a"b`):                                                "deny",
+		path(""):                                                   "deny",
+		`{}`:                                                       "deny",
+		`{"Path":1}`:                                               "deny",
+		`{"Path":"\u002fetc/passwd"}`:                              "deny",
+		`{"Path":"a","path":"/etc/passwd"}`:                        "deny",
+		`{"Path":"` + dir + `/a","x":{"Path":"/etc/x"}}`:           "deny",
 	} {
-		if got := hookVerdict(t, dir, "read_file", args); got != want {
-			t.Errorf("%s: %q, want %q", args, got, want)
+		for _, tool := range []string{"view_file", "read_file"} {
+			if got := hookVerdict(t, dir, tool, args); got != want {
+				t.Errorf("%s %s: %q, want %q", tool, args, got, want)
+			}
 		}
 	}
 }
@@ -462,7 +473,7 @@ func TestBridgeSessionInstructions(t *testing.T) {
 	if got := sessionInstructions(SessionOptions{SystemPrompt: "S"}); got != "S" {
 		t.Errorf("without a bridge: %q", got)
 	}
-	got := sessionInstructions(SessionOptions{SystemPrompt: "S", BridgeTools: true})
+	got := sessionInstructions(SessionOptions{SystemPrompt: "S", BridgeServer: "goclaw-bridge"})
 	for _, want := range []string{"S", "list_files", "read_file", "MEDIA:", "run_command"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q", want)
@@ -497,9 +508,9 @@ func TestSessionSettings(t *testing.T) {
 	app, conf := t.TempDir(), t.TempDir()
 	t.Setenv(appDirEnv, app)
 	t.Setenv(configDirEnv, conf)
-	rules := func(bridge bool, alsoDenied ...string) map[string][]string {
+	rules := func(server string, alsoDenied ...string) map[string][]string {
 		t.Helper()
-		path, err := writeSessionSettings(t.TempDir(), bridge, alsoDenied)
+		path, err := writeSessionSettings(t.TempDir(), server, alsoDenied)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -508,22 +519,22 @@ func TestSessionSettings(t *testing.T) {
 	denied := []string{"command(*)", "write_file(*)", "read_file(" + AgyMCPConfigPath() + ")", "mcp(goclaw-bridge/exec)", "mcp(goclaw-bridge/workstation_exec)",
 		"mcp(goclaw-bridge/delegate)", "mcp(goclaw-bridge/sessions_send)", "mcp(goclaw-bridge/team_tasks)",
 		"mcp(goclaw-bridge/browser)"}
-	if got := rules(true); !slices.Equal(got["allow"], []string{"mcp(goclaw-bridge/*)"}) || !slices.Equal(got["deny"], denied) || len(got) != 2 {
+	if got := rules("goclaw-bridge"); !slices.Equal(got["allow"], []string{"mcp(goclaw-bridge/*)"}) || !slices.Equal(got["deny"], denied) || len(got) != 2 {
 		t.Errorf("without global settings: %v", got)
 	}
-	if got := rules(false); !slices.Equal(got["deny"], denied) || len(got) != 1 {
+	if got := rules(""); !slices.Equal(got["deny"], denied[:3]) || len(got) != 1 {
 		t.Errorf("without the bridge: %v", got)
 	}
 
 	global := filepath.Join(app, "settings.json")
 	mine := `{"model":"x","permissions":{"mode":"y","allow":["command(git status)","mcp(*)"],"ask":["mcp(goclaw-bridge/exec)"],"deny":["command(rm)"]}}`
 	os.WriteFile(global, []byte(mine), 0o600)
-	got := rules(true)
+	got := rules("goclaw-bridge")
 	if !slices.Equal(got["allow"], []string{"mcp(goclaw-bridge/*)"}) || len(got) != 3 ||
 		!slices.Equal(got["ask"], []string{"mcp(goclaw-bridge/exec)"}) || !slices.Equal(got["deny"], append([]string{"command(rm)"}, denied...)) {
 		t.Errorf("rules=%v", got)
 	}
-	if got = rules(true, "cron"); !slices.Contains(got["deny"], "mcp(goclaw-bridge/cron)") {
+	if got = rules("goclaw-bridge", "cron"); !slices.Contains(got["deny"], "mcp(goclaw-bridge/cron)") {
 		t.Errorf("extra tool not denied: %v", got)
 	}
 	if after, _ := os.ReadFile(global); string(after) != mine {
@@ -533,11 +544,11 @@ func TestSessionSettings(t *testing.T) {
 	// The owner's other MCP servers are turned off, the bridge is not.
 	servers := filepath.Join(conf, "mcp_config.json")
 	os.WriteFile(servers, []byte(`{"mcpServers":{"mine":{"url":"x"},"goclaw-bridge":{"url":"y"}}}`), 0o600)
-	if got = rules(true); !slices.Contains(got["deny"], "mcp(mine/*)") || slices.Contains(got["deny"], "mcp(goclaw-bridge/*)") {
+	if got = rules("goclaw-bridge"); !slices.Contains(got["deny"], "mcp(mine/*)") || slices.Contains(got["deny"], "mcp(goclaw-bridge/*)") {
 		t.Errorf("deny=%v", got["deny"])
 	}
 	os.WriteFile(servers, []byte("{broken"), 0o600)
-	if _, err := writeSessionSettings(t.TempDir(), true, nil); err == nil {
+	if _, err := writeSessionSettings(t.TempDir(), "goclaw-bridge", nil); err == nil {
 		t.Error("unreadable MCP configuration accepted")
 	}
 	os.Remove(servers)
@@ -546,7 +557,7 @@ func TestSessionSettings(t *testing.T) {
 	for _, bad := range []string{"{broken", "{} // note", `{"permissions":[]}`, `{"permissions":{"deny":"command(rm)"}}`, `{"permissions":{"ask":[1]}}`} {
 		os.WriteFile(global, []byte(bad), 0o600)
 		wd := t.TempDir()
-		_, err := NewSession(t.Context(), "/bin/false", SessionOptions{Workdir: wd, BridgeTools: true, ReadyTimeout: time.Second})
+		_, err := NewSession(t.Context(), "/bin/false", SessionOptions{Workdir: wd, BridgeServer: "goclaw-bridge", ReadyTimeout: time.Second})
 		if err == nil || !strings.Contains(err.Error(), "settings.json") || strings.Contains(err.Error(), app) {
 			t.Errorf("%s: err=%v", bad, err)
 		}
@@ -564,7 +575,7 @@ func TestLaunchWithSessionSettings(t *testing.T) {
 	bin := writeStub(t, t.TempDir(), "agy.sh", "#!/bin/sh\nprintf '%s\\n' \"$@\" > args\necho '? for shortcuts'\nsleep 60\n")
 	for bridge, file := range map[bool]string{true: "goclaw-settings.json", false: "goclaw-settings-no-bridge.json"} {
 		wd := t.TempDir()
-		sess, err := NewSession(t.Context(), bin, SessionOptions{Workdir: wd, BridgeTools: bridge, ReadyTimeout: 15 * time.Second})
+		sess, err := NewSession(t.Context(), bin, SessionOptions{Workdir: wd, BridgeServer: map[bool]string{true: "goclaw-bridge"}[bridge], ReadyTimeout: 15 * time.Second})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -617,7 +628,7 @@ func TestBridgeSessionRunsOnlyWhatIsAllowed(t *testing.T) {
 	t.Setenv(appDirEnv, t.TempDir())
 	t.Setenv(configDirEnv, t.TempDir())
 	bin := writeStub(t, t.TempDir(), "agy.sh", ruleAgy)
-	sess, err := NewSession(t.Context(), bin, SessionOptions{Workdir: t.TempDir(), BridgeTools: true,
+	sess, err := NewSession(t.Context(), bin, SessionOptions{Workdir: t.TempDir(), BridgeServer: "goclaw-bridge",
 		ReadyTimeout: 15 * time.Second, TurnTimeout: 30 * time.Second})
 	if err != nil {
 		t.Fatal(err)

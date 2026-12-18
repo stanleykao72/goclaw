@@ -2,8 +2,10 @@ package tools
 
 import (
 	"context"
+	"maps"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -63,6 +65,21 @@ func TestSubagentNamesItsCaller(t *testing.T) {
 			t.Errorf("%s is set for every provider", key)
 		}
 	}
+	// In the background it outlives the turn that started it.
+	background := &noAnswerProvider{}
+	turn, end := context.WithCancel(ctx)
+	if _, err := newMediaSubagentManager(background).Spawn(turn, "parent", 0, "task", "label", "", "ch", "c1", "direct", nil); err != nil {
+		t.Fatal(err)
+	}
+	end()
+	for until := time.Now().Add(5 * time.Second); background.last.Load() == nil && time.Now().Before(until); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	later, _ := background.last.Load().(map[string]any)
+	if got, _ := later[providers.OptCallerIdentity].(map[string]any); !maps.Equal(got, who) {
+		t.Errorf("in the background: %v, want %v", got, who)
+	}
+	// Without an agent no subagent starts at all.
 	if callerIdentity(store.WithUserID(context.Background(), "u1")) != nil {
 		t.Error("an identity without an agent")
 	}

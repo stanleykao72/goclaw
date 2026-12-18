@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -176,9 +177,9 @@ func TestAgyCLI_Bridge_StartAndConfigOnCreate(t *testing.T) {
 		t.Fatalf("writeBridgeConfig calls = %d, want 1", cw.calls)
 	}
 	servers := cw.last()
-	entry, ok := servers["goclaw-bridge"].(map[string]any)
+	entry, ok := servers[ff.optsSeen[0].BridgeServer].(map[string]any)
 	if !ok {
-		t.Fatalf("no goclaw-bridge entry written; got %v", servers)
+		t.Fatalf("no bridge entry written; got %v", servers)
 	}
 	if entry["url"] != "http://127.0.0.1:40001/mcp/bridge" {
 		t.Errorf("bridge url = %v, want the URL Start returned", entry["url"])
@@ -321,7 +322,7 @@ func TestAgyCLI_Bridge_MergeWritesHTTPShape(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AGY_CONFIG_DIR", dir)
 
-	servers := agycli.BuildAgyBridgeServers("http://127.0.0.1:40002/mcp/bridge", "gw-secret")
+	servers := agycli.BuildAgyBridgeServers("goclaw-bridge", "http://127.0.0.1:40002/mcp/bridge", "gw-secret")
 	path, err := agycli.MergeAgyMCPConfig(servers)
 	if err != nil {
 		t.Fatalf("MergeAgyMCPConfig: %v", err)
@@ -348,9 +349,8 @@ func TestAgyCLI_Bridge_NotWithoutAnAgent(t *testing.T) {
 			if _, err := p.Chat(context.Background(), req); err != nil {
 				t.Fatal(err)
 			}
-			entry, named := cw.last()["goclaw-bridge"]
-			if br.starts() != 0 || (*opened)[0].BridgeTools || !named || entry != nil {
-				t.Errorf("agent=%v key=%q: starts=%d bridge=%v written=%v", agentID, key, br.starts(), (*opened)[0].BridgeTools, cw.last())
+			if br.starts() != 0 || (*opened)[0].BridgeServer != "" || cw.calls != 1 || len(cw.last()) != 0 {
+				t.Errorf("agent=%v key=%q: starts=%d bridge=%q written=%v", agentID, key, br.starts(), (*opened)[0].BridgeServer, cw.last())
 			}
 		}
 	}
@@ -391,13 +391,12 @@ func TestAgyCLI_Bridge_LaunchesOneAtATime(t *testing.T) {
 
 func TestAgyCLI_Bridge_MergeRemovesEntry(t *testing.T) {
 	t.Setenv("AGY_CONFIG_DIR", t.TempDir())
-	gone := map[string]any{"goclaw-bridge": nil}
-	if path, err := agycli.MergeAgyMCPConfig(gone); err != nil || path != "" {
+	if path, err := agycli.MergeAgyMCPConfig(nil); err != nil || path != "" {
 		t.Errorf("nothing to remove: %q %v", path, err)
 	}
 	_, _ = agycli.MergeAgyMCPConfig(map[string]any{"mine": map[string]any{"command": "x"}})
-	_, _ = agycli.MergeAgyMCPConfig(agycli.BuildAgyBridgeServers("http://127.0.0.1:1/mcp/bridge", "t"))
-	path, err := agycli.MergeAgyMCPConfig(gone)
+	_, _ = agycli.MergeAgyMCPConfig(agycli.BuildAgyBridgeServers("goclaw-bridge", "http://127.0.0.1:1/mcp/bridge", "t"))
+	path, err := agycli.MergeAgyMCPConfig(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +423,75 @@ func TestAgyCLI_Bridge_SubagentActsForItsCaller(t *testing.T) {
 	if _, err := p.Chat(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
-	if bl.gotBC != (BridgeContext{AgentID: agent, UserID: "u1", ChatID: "c1", Subagent: true}) || !ff.optsSeen[0].BridgeTools {
+	if bl.gotBC != (BridgeContext{AgentID: agent, UserID: "u1", ChatID: "c1", Subagent: true}) || ff.optsSeen[0].BridgeServer == "" {
 		t.Errorf("identity=%+v options=%+v", bl.gotBC, ff.optsSeen[0])
 	}
+}
+
+// Two sessions may start together and agy may read the shared file late, so a
+// session can find another person's bridge there. It must not be one it may use.
+func TestAgyCLI_Bridge_OtherSessionsBridgeIsNotAllowed(t *testing.T) {
+	t.Setenv("AGY_CONFIG_DIR", t.TempDir())
+	p, _, _ := scriptedAgy(t, agycli.TurnResult{Answer: "ok"})
+	p.writeBridgeConfig = agycli.MergeAgyMCPConfig
+	bl := &urlPerKey{}
+	p.SetBridge(bl, "tok")
+	var mu sync.Mutex
+	var late sync.WaitGroup
+	others, own := 0, map[string]string{}
+	launch := p.newSession
+	p.newSession = func(ctx context.Context, o agycli.SessionOptions) (agySession, error) {
+		read := func() map[string]string {
+			raw, _ := os.ReadFile(agycli.AgyMCPConfigPath())
+			var top struct {
+				Servers map[string]struct{ URL string } `json:"mcpServers"`
+			}
+			_ = json.Unmarshal(raw, &top)
+			found := map[string]string{}
+			for name, s := range top.Servers {
+				found[name] = s.URL
+			}
+			return found
+		}
+		mine := read()[o.BridgeServer]
+		mu.Lock()
+		own[o.Workdir] = mine
+		mu.Unlock()
+		if mine == "" {
+			t.Errorf("no bridge for %s", o.BridgeServer)
+		}
+		late.Add(1)
+		go func() {
+			defer late.Done()
+			time.Sleep(50 * time.Millisecond)
+			found := read()
+			mu.Lock()
+			defer mu.Unlock()
+			if len(found) != 1 {
+				t.Errorf("entries of earlier sessions pile up: %v", found)
+			}
+			if url, ok := found[o.BridgeServer]; ok && url != mine {
+				t.Errorf("%s leads to another session's bridge", o.BridgeServer)
+			} else if !ok {
+				others++
+			}
+		}()
+		return launch(ctx, o)
+	}
+	var wg sync.WaitGroup
+	for _, key := range []string{"a", "b", "c", "", ""} {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, _ = p.Chat(context.Background(), bridgeChatReq(key, "q")) }()
+	}
+	wg.Wait()
+	late.Wait()
+	if others == 0 {
+		t.Error("no session read the file late: nothing was tested")
+	}
+}
+
+type urlPerKey struct{ n atomic.Int32 }
+
+func (u *urlPerKey) StartForBridgeContext(BridgeContext, string) (string, func() error, error) {
+	return fmt.Sprintf("http://127.0.0.1:%d/mcp/bridge", 40000+u.n.Add(1)), func() error { return nil }, nil
 }

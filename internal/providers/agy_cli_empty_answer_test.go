@@ -116,7 +116,7 @@ func TestAgyCLITellsAgyAboutTheBridge(t *testing.T) {
 	if d := (*opened)[2].BridgeDenied; len(d) != 1 || d[0] != "cron" {
 		t.Errorf("denied=%v", d)
 	}
-	if (*opened)[0].BridgeTools || !(*opened)[1].BridgeTools {
+	if (*opened)[0].BridgeServer != "" || (*opened)[1].BridgeServer == "" {
 		t.Errorf("opened=%+v", *opened)
 	}
 }

@@ -250,7 +250,7 @@ const agyBridgeDirective = "\n\n# Files and commands\n" +
 // bridgeToolRule lets agy call the bridge's tools without asking. GoClaw checks
 // every bridge call itself, against the rights of the person who asked. It
 // covers no built-in tool and no other MCP server.
-func bridgeToolRule() string { return "mcp(" + BridgeServerName + "/*)" }
+func bridgeToolRule(server string) string { return "mcp(" + server + "/*)" }
 
 // BridgeToolsDenied are the bridge tools that can run commands on the host,
 // directly or through another agent, or act from inside the host's network
@@ -263,11 +263,13 @@ var BridgeToolsDenied = []string{"exec", "workstation_exec", "delegate", "sessio
 // Auto mode would otherwise run some commands and edits without asking.
 // The other servers of agy's global MCP file belong to its owner, not to the
 // people in a chat.
-func deniedRules(alsoDenied []string) ([]string, error) {
+func deniedRules(server string, alsoDenied []string) ([]string, error) {
 	// The MCP config holds the gateway's token.
 	rules := []string{"command(*)", "write_file(*)", "read_file(" + AgyMCPConfigPath() + ")"}
-	for _, tool := range slices.Concat(BridgeToolsDenied, alsoDenied) {
-		rules = append(rules, "mcp("+BridgeServerName+"/"+tool+")")
+	if server != "" {
+		for _, tool := range slices.Concat(BridgeToolsDenied, alsoDenied) {
+			rules = append(rules, "mcp("+server+"/"+tool+")")
+		}
 	}
 	var known struct {
 		Servers map[string]json.RawMessage `json:"mcpServers"`
@@ -276,7 +278,7 @@ func deniedRules(alsoDenied []string) ([]string, error) {
 		return nil, fmt.Errorf("agycli: agy's MCP configuration cannot be read, so its other servers cannot be turned off: %w", err)
 	}
 	for _, name := range slices.Sorted(maps.Keys(known.Servers)) {
-		if name != BridgeServerName {
+		if name != server {
 			rules = append(rules, "mcp("+name+"/*)")
 		}
 	}
@@ -301,12 +303,12 @@ func readJSON(path string, into any) error {
 
 // writeSessionSettings writes the file given to agy as --settings, which holds
 // for that process only and is never saved: what is turned off and, with the
-// bridge, that its tools need no approval. The user's own deny and ask rules are
+// bridge, that the tools of server, its bridge, need no approval. The user's own deny and ask rules are
 // repeated, because agy's documentation does not say whether such a list adds to
 // the global one or replaces it. Their allow rules are not: they were given for
 // work of their own, not to the people in a chat. alsoDenied names further
 // bridge tools to turn off. Rules that cannot be read are an error.
-func writeSessionSettings(workdir string, bridge bool, alsoDenied []string) (string, error) {
+func writeSessionSettings(workdir, server string, alsoDenied []string) (string, error) {
 	var global struct {
 		Permissions struct {
 			Ask  []string `json:"ask"`
@@ -317,7 +319,7 @@ func writeSessionSettings(workdir string, bridge bool, alsoDenied []string) (str
 		return "", fmt.Errorf("agycli: agy is not started because the permission rules in its settings.json cannot be read; "+
 			"the file must be plain JSON with lists of strings for permissions.ask and permissions.deny: %w", err)
 	}
-	denied, err := deniedRules(alsoDenied)
+	denied, err := deniedRules(server, alsoDenied)
 	if err != nil {
 		return "", err
 	}
@@ -331,8 +333,8 @@ func writeSessionSettings(workdir string, bridge bool, alsoDenied []string) (str
 		permissions["ask"] = global.Permissions.Ask
 	}
 	name := "goclaw-settings-no-bridge.json"
-	if bridge {
-		name, permissions["allow"] = "goclaw-settings.json", []string{bridgeToolRule()}
+	if server != "" {
+		name, permissions["allow"] = "goclaw-settings.json", []string{bridgeToolRule(server)}
 	}
 	path := filepath.Join(workdir, ".agents", name)
 	data, err := json.MarshalIndent(map[string]any{"permissions": permissions}, "", "  ")
@@ -367,8 +369,8 @@ func replaceFile(path string, data []byte) error {
 
 // sessionInstructions is the system prompt plus what the session's tools need.
 func sessionInstructions(o SessionOptions) string {
-	if o.BridgeTools {
-		return o.SystemPrompt + strings.ReplaceAll(agyBridgeDirective, "goclaw-bridge", BridgeServerName)
+	if o.BridgeServer != "" {
+		return o.SystemPrompt + strings.ReplaceAll(agyBridgeDirective, "goclaw-bridge", o.BridgeServer)
 	}
 	return o.SystemPrompt
 }
@@ -384,26 +386,45 @@ const (
 		`Read the user's files with the read_file tool of the goclaw-bridge MCP server."}`
 )
 
+// builtinToolsOff are agy's own tools that run something, write, look through
+// files, conversations or terminals, or browse from the host. The names for
+// hooks are the step types that agy 1.6.0 describes in the help it carries, where
+// a file is written by code_action and read by view_file; the names of the tools
+// and those on its website differ, so they are listed too.
+var builtinToolsOff = []string{
+	"run_command", "shell_exec", "send_command_input", "command_status", "run_extension_code", "execute_notebook",
+	"code_action", "file_change", "write_blob", "delete_directory", "move", "edit_notebook",
+	"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
+	"list_directory", "list_dir", "find", "find_by_name", "grep_search", "code_search", "codebase_search", "find_all_references",
+	"view_file_outline", "view_code_item", "read_notebook", "read_terminal", "trajectory_search",
+	"browser_.*", "open_browser_url", "execute_browser_javascript", "read_browser_page", "list_browser_pages",
+}
+
 // readHook lets the built-in read_file through in the given directories only. agy
 // needs it for the descriptions of MCP tools, and by itself reads any file of the
 // account without asking. It refuses whatever it is not sure of: anything but
 // one plain path.
-func readHook(dirs []string) string {
-	deny := "printf '%s' " + shellSingleQuote(strings.ReplaceAll(readOff, "goclaw-bridge", BridgeServerName))
-	var allowed []string
+func readHook(server string, dirs []string) string {
+	deny := "printf '%s' " + shellSingleQuote(strings.ReplaceAll(readOff, "goclaw-bridge", server))
+	// agy shows these descriptions relative to its own directory, which also holds
+	// other conversations and its settings.
+	allowed := []string{shellSingleQuote("mcp/"+server) + "/*"}
 	for _, dir := range dirs {
 		allowed = append(allowed, shellSingleQuote(dir)+"/*")
 	}
-	return `p=$(tr '\n' ' ' | grep -io '"path"[[:space:]]*:[[:space:]]*"[^"]*"') || p=; ` +
+	return `p=$(tr '\n' ' ' | grep -iEo '"(absolute)?path"[[:space:]]*:[[:space:]]*"[^"]*"') || p=; ` +
 		`case "$p" in *'` + "\n" + `'*) p=;; esac; p=${p#*:}; p=${p#*\"}; p=${p%\"}; ` +
 		`case "$p" in ''|*\\*|*..*|*:*|'~'*) ` + deny + `;; ` +
-		strings.Join(allowed, "|") + `) ;; /*) ` + deny + `;; esac`
+		strings.Join(allowed, "|") + `) ;; *) ` + deny + `;; esac`
 }
 
 // writeBuiltinToolHook writes the hook for a session.
-func writeBuiltinToolHook(workdir string) error {
+func writeBuiltinToolHook(workdir, server string) error {
+	if server == "" {
+		server = "goclaw-bridge" // no such server: only named in the refusals
+	}
 	var dirs []string
-	for _, dir := range []string{workdir, filepath.Join(AgyAppDir(), "mcp", BridgeServerName)} {
+	for _, dir := range []string{workdir, filepath.Join(AgyAppDir(), "mcp", server)} {
 		dirs = append(dirs, dir)
 		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
 			dirs = append(dirs, real)
@@ -412,10 +433,10 @@ func writeBuiltinToolHook(workdir string) error {
 	hook := func(matcher, command string) map[string]any {
 		return map[string]any{"matcher": matcher, "hooks": []any{map[string]any{"command": command, "timeout": 10}}}
 	}
-	off := strings.ReplaceAll(toolsOff, "goclaw-bridge", BridgeServerName)
+	off := strings.ReplaceAll(toolsOff, "goclaw-bridge", server)
 	data, err := json.MarshalIndent(map[string]any{"goclaw": map[string]any{"PreToolUse": []any{
-		hook("^(run_command|write_file|edit_file)$", "printf '%s' "+shellSingleQuote(off)),
-		hook("^read_file$", readHook(dirs)),
+		hook("^("+strings.Join(builtinToolsOff, "|")+")$", "printf '%s' "+shellSingleQuote(off)),
+		hook("^(view_file|read_file)$", readHook(server, dirs)),
 	}}}, "", "  ")
 	if err != nil {
 		return err
