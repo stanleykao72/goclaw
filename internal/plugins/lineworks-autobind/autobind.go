@@ -65,7 +65,7 @@ const (
 // of the binding too.
 type DirUser struct {
 	UserID       string
-	Name         string // LINE WORKS display name (e.g. 高玉明)
+	Name         string // LINE WORKS display name (e.g. 王小明)
 	Email        string // LINE WORKS account id ("<local>@<domain>")
 	PrivateEmail string // 個人電子郵件地址 == Odoo login
 	ExternalKey  string // "odoo-emp-{id}" (sync'd accounts only)
@@ -106,7 +106,7 @@ type Config struct {
 	MCPURL string
 	// MCPToken is the gateway bearer token for MCPURL and the openclaw API.
 	MCPToken string
-	// OdooBaseURL is the Odoo web origin (e.g. https://odoo-esmith.odoo.com)
+	// OdooBaseURL is the Odoo web origin (e.g. https://odoo-example.odoo.com)
 	// the openclaw bind/verify endpoints live under. If empty it is derived
 	// from MCPURL by stripping the "/mcp/..." suffix.
 	OdooBaseURL string
@@ -264,7 +264,7 @@ func (h *Hook) evaluate(ctx context.Context, lwUserID, userKey string, isDM bool
 	}
 
 	// 2. Determine the login_or_email to bind by. Primary: privateEmail (the
-	// e-smith login email == Odoo res.users login). Fallback: externalKey
+	// example login email == Odoo res.users login). Fallback: externalKey
 	// "odoo-emp-{id}" → Odoo MCP res.users lookup → login.
 	bindID := strings.TrimSpace(du.PrivateEmail)
 	if bindID == "" {

@@ -74,7 +74,7 @@ func testTenant() uuid.UUID { return uuid.MustParse(testTenantUUID) }
 func dmCtx() context.Context {
 	ctx := store.WithTenantID(context.Background(), testTenant())
 	ctx = store.WithUserID(ctx, "user-777")
-	ctx = store.WithAgentKey(ctx, "e-smith-hub")
+	ctx = store.WithAgentKey(ctx, "example-hub")
 	return ctx
 }
 
@@ -96,7 +96,7 @@ func TestScopeKeyForCtx_DM(t *testing.T) {
 		t.Fatalf("user = %+v ok=%v", sk, ok)
 	}
 	// agent → AgentKey (string), NOT the agent UUID.
-	if sk, ok := scopeKeyForCtx(ctx, store.ScopeKindAgent); !ok || sk.ID != "e-smith-hub" {
+	if sk, ok := scopeKeyForCtx(ctx, store.ScopeKindAgent); !ok || sk.ID != "example-hub" {
 		t.Fatalf("agent = %+v ok=%v", sk, ok)
 	}
 	// group must be skipped outside a group chat.
@@ -168,8 +168,8 @@ func TestResolveNotebookSet_ExistingOnlyOrdered(t *testing.T) {
 	st.rows[ptrKey(tenant, store.ScopeKindShared, "")] = store.NotebookPointer{
 		TenantID: tenant, ScopeKind: store.ScopeKindShared, NotebookID: "nb-shared", DriveDocID: "doc-shared",
 	}
-	st.rows[ptrKey(tenant, store.ScopeKindAgent, "e-smith-hub")] = store.NotebookPointer{
-		TenantID: tenant, ScopeKind: store.ScopeKindAgent, ScopeID: "e-smith-hub", NotebookID: "nb-agent", DriveDocID: "doc-agent",
+	st.rows[ptrKey(tenant, store.ScopeKindAgent, "example-hub")] = store.NotebookPointer{
+		TenantID: tenant, ScopeKind: store.ScopeKindAgent, ScopeID: "example-hub", NotebookID: "nb-agent", DriveDocID: "doc-agent",
 	}
 
 	got, err := resolveNotebookSet(dmCtx(), st, tenant)
@@ -220,8 +220,8 @@ func TestResolveNotebookSet_EmptyWhenNoPointers(t *testing.T) {
 // must be the BARE uid (matching ingest), not the "lineworks:<uid>" raw value.
 func TestNormalizeScopeUserID(t *testing.T) {
 	cases := map[string]string{
-		"lineworks:2e56b7af-f9c5-463b-1cfd-04440ec2d00d": "2e56b7af-f9c5-463b-1cfd-04440ec2d00d",
-		"2e56b7af-f9c5-463b-1cfd-04440ec2d00d":           "2e56b7af-f9c5-463b-1cfd-04440ec2d00d",
+		"lineworks:aaaaaaaa-1111-4222-8333-444444444444": "aaaaaaaa-1111-4222-8333-444444444444",
+		"aaaaaaaa-1111-4222-8333-444444444444":           "aaaaaaaa-1111-4222-8333-444444444444",
 		"line:abc":                                       "abc",
 		"":                                               "",
 	}

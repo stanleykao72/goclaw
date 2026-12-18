@@ -192,7 +192,7 @@ func TestMemoryVaultRoundTripChinese(t *testing.T) {
 	mi := NewMemoryInterceptor(ms, "/workspace", dir)
 	ctx := vaultTestCtx("vault", "lineworks", "group", "Cabc", "")
 
-	content := "## 偏好\n- 使用者偏好正體中文回覆\n- 名稱：高玉明"
+	content := "## 偏好\n- 使用者偏好正體中文回覆\n- 名稱：王小明"
 	res, err := mi.WriteFile(ctx, "LONGTERM.md", content, false)
 	if err != nil || !res.Handled {
 		t.Fatalf("vault write: handled=%v err=%v", res.Handled, err)

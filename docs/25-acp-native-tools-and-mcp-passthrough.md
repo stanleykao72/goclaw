@@ -8,7 +8,7 @@
 
 ## 1. Problem
 
-When an agent runs through the **ACP provider** (e.g. `e-smith-hub` now on
+When an agent runs through the **ACP provider** (e.g. `example-hub` now on
 `acp-claude` → Opus 4.8), GoClaw delegates the whole turn to the ACP subprocess.
 GoClaw's own tool-call loop does **not** run (`v3.run.completed … iterations=0`).
 The subprocess only has the ACP `ToolBridge` filesystem/terminal tools, sandboxed

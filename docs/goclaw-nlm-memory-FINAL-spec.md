@@ -21,7 +21,7 @@
 對話 append 進 Doc → nlm source sync 刷新 notebook
 ```
 - Doc 永遠 1 個/scope(不爆 source 上限)、可無限長、人可查看、durable、離 VPS。
-- 建/append Doc 用 **Google Docs API**(create + batchUpdate insertText),auth 重用 **rclone gdrive 的 OAuth refresh token**(帳號 = stanleykao72 = nlm 帳號;drive scope 涵蓋 Docs;**免新 OAuth 同意**)。
+- 建/append Doc 用 **Google Docs API**(create + batchUpdate insertText),auth 重用 **rclone gdrive 的 OAuth refresh token**(帳號 = example-user = nlm 帳號;drive scope 涵蓋 Docs;**免新 OAuth 同意**)。
 - rclone 用於 Drive 檔案操作備援;Doc 內容編輯走 Docs API。
 
 ## 3. Pointer table(goclaw DB,唯一持久狀態)
@@ -75,7 +75,7 @@ user U / agent A / (DM 或 group G):
 
 ## 8. 前置(全確認)
 
-- ✅ 帳號:rclone gdrive == nlm == stanleykao72@gmail.com
+- ✅ 帳號:rclone gdrive == nlm == user@example.com
 - ✅ Drive 寫入:rclone 5TiB;OAuth refresh token 可重用呼叫 Docs API(免新同意)
 - ✅ 群組捕捉:channel_pending_messages 已 live
 - ✅ Phase 0(nlm 基座)+ Phase 1(notebook_recall recall)已驗證
@@ -143,9 +143,9 @@ legacy),不會直接跳到預設,避免遷移過程中同時帶新舊 key 的 ro
 
 > 注意 notebook 的不對稱:UP 把 `(notebook, 任何 backend)` 都折成 `notebook`(mode wins),
 > 所以 DOWN 展開 notebook row 時 backend 一律回 `db`——即使原本帶 `memory_backend=vault`
-> (例如 live esmith-general)。因為 mode=notebook 時 backend 本就惰性,此折損可接受。
+> (例如 live example-general)。因為 mode=notebook 時 backend 本就惰性,此折損可接受。
 >
-> 遷移後預期結果(僅驗證目標,不動 live DB):esmith-general
-> `{memory_mode:notebook, memory_backend:vault}` → `{memory:notebook}`;e-smith-hub
+> 遷移後預期結果(僅驗證目標,不動 live DB):example-general
+> `{memory_mode:notebook, memory_backend:vault}` → `{memory:notebook}`;example-hub
 > `{memory_backend:vault}`(無 mode → both)→ `{memory:both-vault}`;空 `other_config`
 > 不動 → 讀取時預設 `both-db`。

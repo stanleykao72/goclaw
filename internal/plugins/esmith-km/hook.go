@@ -17,7 +17,7 @@ var (
 	_ line.Lifecycle   = (*Hook)(nil)
 )
 
-// Hook is the e-smith km-meeting plugin's line.MessageHook implementation.
+// Hook is the example km-meeting plugin's line.MessageHook implementation.
 // It owns the full ingest → conversation → Odoo writeback pipeline.
 type Hook struct {
 	cfg   Config

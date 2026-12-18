@@ -106,7 +106,7 @@ func TestChannel_HookErrorDoesNotBlockOthers(t *testing.T) {
 }
 
 // TestChannel_NoHooksRegistered_EventsDropped verifies that the channel
-// works fine with zero hooks registered (the upstream / non-e-smith use
+// works fine with zero hooks registered (the upstream / non-example use
 // case). Fan-out must not panic on a nil/empty slice.
 func TestChannel_NoHooksRegistered_EventsDropped(t *testing.T) {
 	c := &Channel{}

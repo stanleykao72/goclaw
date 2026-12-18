@@ -2,7 +2,7 @@
 
 > Status: **Draft / in progress**
 > Base: `esmith/main` (0 behind main, +91 esmith commits, compiles green)
-> Branch: `grok-cli-provider` (worktree `~/Documents/goclaw-grok`)
+> Branch: `grok-cli-provider` (worktree `~/dev/goclaw-grok`)
 > Precedents in-repo:
 > - `internal/providers/claude_cli*.go` — subprocess Provider, subscription auth (structural template)
 > - `internal/plugins/esmith-ocr/vision_runner.go` — **already shells out to the grok CLI** (invocation template)

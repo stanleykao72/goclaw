@@ -13,8 +13,8 @@ func TestExtractGdriveURLs(t *testing.T) {
 	}{
 		{
 			name: "single view URL",
-			in:   "https://drive.google.com/file/d/1-quJG9lECE2LvznAvzWQ8D7CDSwAob9H/view",
-			want: []string{"https://drive.google.com/file/d/1-quJG9lECE2LvznAvzWQ8D7CDSwAob9H/view"},
+			in:   "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/view",
+			want: []string{"https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/view"},
 		},
 		{
 			name: "view + usp=sharing",
@@ -23,8 +23,8 @@ func TestExtractGdriveURLs(t *testing.T) {
 		},
 		{
 			name: "view + usp=drivesdk",
-			in:   "https://drive.google.com/file/d/1-quJG9lECE2LvznAvzWQ8D7CDSwAob9H/view?usp=drivesdk",
-			want: []string{"https://drive.google.com/file/d/1-quJG9lECE2LvznAvzWQ8D7CDSwAob9H/view?usp=drivesdk"},
+			in:   "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/view?usp=drivesdk",
+			want: []string{"https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/view?usp=drivesdk"},
 		},
 		{
 			name: "edit URL",

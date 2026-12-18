@@ -2,10 +2,10 @@
 
 Verification of nextlevelbuilder/goclaw#715 (LINE Messaging API channel adapter)
 performed 2026-04-16 against branch `feat/line-channel-clean` head `84c2254b`
-deployed to a staging goclaw instance on `161.33.36.219:18790` reverse-proxied
-behind `https://goclaw.e-smith.com.tw`.
+deployed to a staging goclaw instance on `203.0.113.10:18789` reverse-proxied
+behind `https://goclaw.example.com`.
 
-LINE channel: borrowed credentials from the e-smith Field Recorder bot for the
+LINE channel: borrowed credentials from the example field bot for the
 window. All channel access tokens / secrets are `<REDACTED>` in this document.
 
 ## Group Messages
@@ -14,8 +14,8 @@ window. All channel access tokens / secrets are `<REDACTED>` in this document.
 2026-04-16 14:03 ~ 14:25 CST (UTC 06:03 ~ 06:25)
 
 ### Screenshots
-LINE app screen capture: bot "E-Smith 現場記錄" present in test group "現場記錄
-測試 (2)" member list. Group messages "Hello", "ping", "@E-Smith 現場記錄 ping"
+LINE app screen capture: bot "Example Bot" present in test group "測試群組"
+member list. Group messages "Hello", "ping", "@Example Bot ping"
 sent in the group window.
 
 ### Log Excerpt
@@ -37,7 +37,7 @@ because the LINE Official Account Manager has "Chat" mode ON with "Manual
 chat" response method (production setting). When Chat mode is enabled the
 LINE platform routes group messages to the OA Manager Chat panel instead of
 forwarding them to the webhook URL. This is the same setting that the
-e-smith production sync_line module relies on for its livechat → Discuss
+example production sync_line module relies on for its livechat → Discuss
 integration; turning it off would break a live integration so we did not
 modify it for this test.
 
@@ -66,21 +66,21 @@ uploads.
 
 ### Screenshots
 Phone (1:1 conversation with bot) sent JPEG photos of CAD drawings. Bot
-replied with vision-aware analysis ("看到了，這是 CAD/2026-15/1228 ..."
+replied with vision-aware analysis ("看到了，這是 CAD/0000-00/0000 ..."
 plus a markdown table from Odoo MCP query).
 
 ### Log Excerpt
 ```
-06:04:51.308 inbound: scheduling message (main lane)  channel=line-esmith
-              chat_id=Ue76c7096... peer_kind=direct  agent=e-smith-hub
+06:04:51.308 inbound: scheduling message (main lane)  channel=line-example
+              chat_id=Uxxxxxxxx... peer_kind=direct  agent=example-hub
 06:04:52.257 vision: attached images inline to main provider  count=1
-              agent=e-smith-hub
+              agent=example-hub
 06:05:12.672 vision: attached images inline to main provider  count=1
-              agent=e-smith-hub
-06:10:10.464 inbound: scheduling message (main lane)  channel=line-esmith
-              chat_id=Ue76c7096... peer_kind=direct  agent=e-smith-hub
+              agent=example-hub
+06:10:10.464 inbound: scheduling message (main lane)  channel=line-example
+              chat_id=Uxxxxxxxx... peer_kind=direct  agent=example-hub
 06:10:11.432 vision: attached images inline to main provider  count=1
-              agent=e-smith-hub
+              agent=example-hub
 ```
 
 ### Conclusion
@@ -104,7 +104,7 @@ image/jpeg / unknown → .jpg).
 
 ### Screenshots
 N/A — staging environment had only one LINE channel access token available
-(borrowed from production Field Recorder bot), so multi-channel staging was
+(borrowed from production field bot), so multi-channel staging was
 not attempted to avoid creating a second disposable LINE channel.
 
 ### Log Excerpt

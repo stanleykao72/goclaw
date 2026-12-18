@@ -33,7 +33,7 @@ func makeToken(secret, uid string, exp int64) string {
 var tinyJPEG = []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}
 
 func newTestHandler(runner func(ctx context.Context, imagePath string) (*Result, error)) *Handler {
-	h := NewHandler(testSecret, []string{"https://odoo-esmith*.odoo.com"})
+	h := NewHandler(testSecret, []string{"https://odoo-example*.odoo.com"})
 	if runner != nil {
 		h.runner = runner
 	}
@@ -54,7 +54,7 @@ func postExtract(t *testing.T, mux *http.ServeMux, body map[string]string) *http
 	}
 	req := httptest.NewRequest(http.MethodPost, "/fr/ocr/extract", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", "https://odoo-esmith.odoo.com")
+	req.Header.Set("Origin", "https://odoo-example.odoo.com")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	return rec
@@ -108,7 +108,7 @@ func TestExtractHappyPath(t *testing.T) {
 		t.Fatalf("temp file %s was not removed after request (stat err = %v)", sawPath, err)
 	}
 	// CORS echo on the actual response.
-	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://odoo-esmith.odoo.com" {
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://odoo-example.odoo.com" {
 		t.Fatalf("Access-Control-Allow-Origin = %q", got)
 	}
 }
@@ -251,7 +251,7 @@ func TestExtractMethodNotAllowed(t *testing.T) {
 	h := newTestHandler(nil)
 	mux := newMux(h)
 	req := httptest.NewRequest(http.MethodGet, "/fr/ocr/extract", nil)
-	req.Header.Set("Origin", "https://odoo-esmith.odoo.com")
+	req.Header.Set("Origin", "https://odoo-example.odoo.com")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
@@ -265,13 +265,13 @@ func TestExtractPreflight(t *testing.T) {
 
 	t.Run("allowed origin", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodOptions, "/fr/ocr/extract", nil)
-		req.Header.Set("Origin", "https://odoo-esmith-v18-stage39.odoo.com")
+		req.Header.Set("Origin", "https://odoo-example-v18-stage2.odoo.com")
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("status = %d, want 204", rec.Code)
 		}
-		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://odoo-esmith-v18-stage39.odoo.com" {
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://odoo-example-v18-stage2.odoo.com" {
 			t.Fatalf("Access-Control-Allow-Origin = %q", got)
 		}
 	})

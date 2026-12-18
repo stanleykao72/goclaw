@@ -263,7 +263,7 @@ func TestSweep_DMRoutesToUserScope_GroupToGroupScope(t *testing.T) {
 	prov := &fakeProvisioner{}
 	docs := &fakeDocs{}
 	sync := &fakeSync{}
-	w := newWorker(p, c, prov, docs, sync, &fakeNames{user: "高玉明", group: "Project Room"})
+	w := newWorker(p, c, prov, docs, sync, &fakeNames{user: "王小明", group: "Project Room"})
 
 	w.sweep(context.Background())
 
@@ -306,7 +306,7 @@ func TestSweep_DMRoutesToUserScope_GroupToGroupScope(t *testing.T) {
 
 	// Display name forwarded to provision.
 	for _, call := range prov.calls {
-		if call.scopeKind == store.ScopeKindUser && call.displayName != "高玉明" {
+		if call.scopeKind == store.ScopeKindUser && call.displayName != "王小明" {
 			t.Errorf("user displayName not forwarded, got %q", call.displayName)
 		}
 		if call.scopeKind == store.ScopeKindGroup && call.displayName != "Project Room" {

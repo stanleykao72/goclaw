@@ -6,7 +6,7 @@ import (
 	"github.com/nextlevelbuilder/goclaw/internal/channels/line"
 )
 
-// Config holds everything the e-smith km-meeting plugin needs to run. All
+// Config holds everything the example km-meeting plugin needs to run. All
 // paths, URLs and tunables are explicit struct fields (not env-var reads
 // buried inside helper functions) so tests can pass a literal Config and
 // skip env entirely. Production wiring in cmd/ reads env vars into this

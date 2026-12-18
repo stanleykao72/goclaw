@@ -34,7 +34,7 @@ func DocName(scopeKind, scopeID, displayName string) string {
 
 // idPrefix returns the first idPrefixLen runes of s (rune-safe so multibyte
 // ids are not split mid-character), trimming a trailing separator left by the
-// cut so names like "agent-e-smith-hub" → "agent-e-smith" (not "e-smith-").
+// cut so names like "agent-example-hub" → "agent-example" (not "example-").
 func idPrefix(s string) string {
 	r := []rune(s)
 	if len(r) <= idPrefixLen {

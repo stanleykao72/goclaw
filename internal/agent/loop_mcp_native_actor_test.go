@@ -101,7 +101,7 @@ var actorCases = []actorCase{
 	{"lineworks_group_sender_merged", "lineworks", "group", "group:lineworks-hub:C1", "lineworks:U1",
 		"11111111-2222-3333-4444-555555555555", "lineworks:U1"},
 	{"lineworks_group_second_member", "lineworks", "group", "group:lineworks-hub:C1", "lineworks:U2", "", "lineworks:U2"},
-	{"line_official_group_unbound", "line", "group", "group:line-esmith:C9", "Uline-public-1", "", "Uline-public-1"},
+	{"line_official_group_unbound", "line", "group", "group:line-example:C9", "Uline-public-1", "", "Uline-public-1"},
 	{"line_official_dm_unbound", "line", "direct", "Uline-public-1", "Uline-public-1", "", "Uline-public-1"},
 	// System identities (curation / cron): no sender, never a per-user key.
 	{"system_curation", "lineworks", "group", "system:curation", "", "", "system:curation"},

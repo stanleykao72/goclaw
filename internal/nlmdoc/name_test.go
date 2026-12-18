@@ -27,8 +27,8 @@ func TestDocName(t *testing.T) {
 		},
 		{
 			name:      "agent uses key as id",
-			scopeKind: "agent", scopeID: "e-smith-hub", displayName: "",
-			want: "agent-e-smith",
+			scopeKind: "agent", scopeID: "example-hub", displayName: "",
+			want: "agent-example",
 		},
 		{
 			name:      "group chatId truncated to 8",

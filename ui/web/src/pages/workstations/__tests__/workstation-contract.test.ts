@@ -113,7 +113,7 @@ describe("workstation list contract", () => {
     tenantId: "11111111-2222-3333-4444-555555555555",
     name: "Aether",
     backendType: "ssh",
-    defaultCwd: "/home/ubuntu",
+    defaultCwd: "/home/app",
     active: true,
     createdAt: "2026-06-22T15:06:38Z",
     updatedAt: "2026-06-22T15:06:38Z",

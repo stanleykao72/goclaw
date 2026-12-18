@@ -51,10 +51,10 @@ func TestParseEmployeeID(t *testing.T) {
 
 func TestDeriveBaseURL(t *testing.T) {
 	cases := map[string]string{
-		"https://odoo-esmith.odoo.com/mcp/v1/message": "https://odoo-esmith.odoo.com",
-		"https://h.example.com/mcp/v2/x":              "https://h.example.com",
-		"https://h.example.com/":                      "https://h.example.com",
-		"https://h.example.com":                       "https://h.example.com",
+		"https://odoo-example.odoo.com/mcp/v1/message": "https://odoo-example.odoo.com",
+		"https://h.example.com/mcp/v2/x":               "https://h.example.com",
+		"https://h.example.com/":                       "https://h.example.com",
+		"https://h.example.com":                        "https://h.example.com",
 	}
 	for in, want := range cases {
 		if got := deriveBaseURL(in); got != want {
@@ -106,8 +106,8 @@ func (s stubDir) ResolveUser(context.Context, string) (*DirUser, error) {
 	}
 	return &DirUser{
 		UserID:       "lw-uid",
-		Name:         "高玉明",
-		Email:        "stanleykao72@esmith",
+		Name:         "王小明",
+		Email:        "user@example",
 		PrivateEmail: s.privateEmail,
 		ExternalKey:  s.externalKey,
 	}, nil
@@ -156,7 +156,7 @@ func odooStubLang(t *testing.T, login, lang, code, apiKey string) *httptest.Serv
 	mux.HandleFunc("/api/openclaw/user/verify", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"success": true, "api_key": apiKey,
-			"user": map[string]any{"id": 6, "login": "stanleykao72@gmail.com", "name": "高玉明"},
+			"user": map[string]any{"id": 6, "login": "user@example.com", "name": "王小明"},
 		})
 	})
 	return httptest.NewServer(mux)
@@ -171,7 +171,7 @@ func TestProvision_PrivateEmailPrimary(t *testing.T) {
 	serverID := uuid.New()
 	agentID := uuid.New()
 	h := New(Config{
-		Directory: stubDir{privateEmail: "stanleykao72@gmail.com"}, // no externalKey
+		Directory: stubDir{privateEmail: "user@example.com"}, // no externalKey
 		Creds:     creds,
 		ServerID:  serverID,
 		MCPURL:    srv.URL + "/mcp/v1/message",
@@ -197,7 +197,7 @@ func TestProvision_PrivateEmailPrimary(t *testing.T) {
 	if doc == "" {
 		t.Fatal("expected identity.md context file to be written")
 	}
-	for _, want := range []string{"高玉明", "stanleykao72@gmail.com", "res.users id：6"} {
+	for _, want := range []string{"王小明", "user@example.com", "res.users id：6"} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("identity doc missing %q; got:\n%s", want, doc)
 		}
@@ -206,13 +206,13 @@ func TestProvision_PrivateEmailPrimary(t *testing.T) {
 
 func TestProvision_StoresOdooLang(t *testing.T) {
 	// verify returns user id=6; lookupLang searches res.users(id=6) → lang.
-	srv := odooStubLang(t, "stanleykao72@gmail.com", "zh_TW", "123456", "langkey")
+	srv := odooStubLang(t, "user@example.com", "zh_TW", "123456", "langkey")
 	defer srv.Close()
 
 	creds := newFakeCredStore()
 	serverID := uuid.New()
 	h := New(Config{
-		Directory: stubDir{privateEmail: "stanleykao72@gmail.com"},
+		Directory: stubDir{privateEmail: "user@example.com"},
 		Creds:     creds,
 		ServerID:  serverID,
 		MCPURL:    srv.URL + "/mcp/v1/message",
@@ -235,13 +235,13 @@ func TestProvision_StoresOdooLang(t *testing.T) {
 func TestProvision_NoLangNoEnv(t *testing.T) {
 	// res.users.lang empty → credential stored without an Env map (unchanged
 	// behavior on lookup miss).
-	srv := odooStubLang(t, "stanleykao72@gmail.com", "", "123456", "nolangkey")
+	srv := odooStubLang(t, "user@example.com", "", "123456", "nolangkey")
 	defer srv.Close()
 
 	creds := newFakeCredStore()
 	serverID := uuid.New()
 	h := New(Config{
-		Directory: stubDir{privateEmail: "stanleykao72@gmail.com"},
+		Directory: stubDir{privateEmail: "user@example.com"},
 		Creds:     creds,
 		ServerID:  serverID,
 		MCPURL:    srv.URL + "/mcp/v1/message",
@@ -265,7 +265,7 @@ func TestProvision_NoLangNoEnv(t *testing.T) {
 // gets odoo_lang backfilled on their next message via the already-bound path,
 // WITHOUT re-binding, preserving the existing api_key.
 func TestBackfill_AlreadyBoundUserGetsLang(t *testing.T) {
-	srv := odooStubLang(t, "stanleykao72@gmail.com", "zh_TW", "123456", "ignored")
+	srv := odooStubLang(t, "user@example.com", "zh_TW", "123456", "ignored")
 	defer srv.Close()
 
 	creds := newFakeCredStore()
@@ -275,7 +275,7 @@ func TestBackfill_AlreadyBoundUserGetsLang(t *testing.T) {
 		store.MCPUserCredentials{APIKey: "preexisting"})
 
 	h := New(Config{
-		Directory: stubDir{privateEmail: "stanleykao72@gmail.com"},
+		Directory: stubDir{privateEmail: "user@example.com"},
 		Creds:     creds,
 		ServerID:  serverID,
 		MCPURL:    srv.URL + "/mcp/v1/message",
@@ -296,7 +296,7 @@ func TestBackfill_AlreadyBoundUserGetsLang(t *testing.T) {
 }
 
 func TestProvision_ExternalKeyFallback(t *testing.T) {
-	srv := odooStub(t, "suci@esmith.com", "123456", "fallbackkey")
+	srv := odooStub(t, "user@example.com", "123456", "fallbackkey")
 	defer srv.Close()
 
 	creds := newFakeCredStore()
@@ -329,7 +329,7 @@ func TestProvision_ExistingCredentialNotReminted(t *testing.T) {
 
 	h := New(Config{
 		// privateEmail set → bindID resolves without any MCP/openclaw call.
-		Directory: stubDir{privateEmail: "stanleykao72@gmail.com"},
+		Directory: stubDir{privateEmail: "user@example.com"},
 		Creds:     creds,
 		ServerID:  serverID,
 		// bind/verify point nowhere; with an existing credential they must NOT
@@ -384,7 +384,7 @@ func TestGate_GroupUnboundPromptsDM(t *testing.T) {
 	creds := newFakeCredStore()
 	serverID := uuid.New()
 	h := New(Config{
-		Directory:   stubDir{privateEmail: "stanleykao72@gmail.com"}, // staff, but not bound yet
+		Directory:   stubDir{privateEmail: "user@example.com"}, // staff, but not bound yet
 		Creds:       creds,
 		ServerID:    serverID,
 		OdooBaseURL: "http://127.0.0.1:0", // bind/verify must NOT be hit in a group
@@ -410,7 +410,7 @@ func TestGate_GroupAdmittedAfterBind(t *testing.T) {
 	creds := newFakeCredStore()
 	serverID := uuid.New()
 	h := New(Config{
-		Directory:   stubDir{privateEmail: "stanleykao72@gmail.com"},
+		Directory:   stubDir{privateEmail: "user@example.com"},
 		Creds:       creds,
 		ServerID:    serverID,
 		OdooBaseURL: "http://127.0.0.1:0",

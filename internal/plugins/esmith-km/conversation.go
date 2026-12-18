@@ -581,7 +581,7 @@ func (h *Hook) handlePostback(ev line.PostbackEvent) {
 
 // chatIDFromSource extracts a stable chat id from any LINE event source.
 // Kept in the plugin (instead of exported from channels/line) because it
-// is an e-smith-specific helper used only when a LINE-typed source leaks
+// is an example-specific helper used only when a LINE-typed source leaks
 // through a test fixture.
 func chatIDFromSource(src *linebot.EventSource) string {
 	if src == nil {
@@ -915,7 +915,7 @@ var mcpToolCall = func(ctx context.Context, endpoint, token, tool string, args m
 // fetchUserProjects returns up to maxProjectsPerPicker projects to show
 // in the picker bubble.
 //
-// Primary path: call the e-smith job_field_recorder LIFF endpoint
+// Primary path: call the example job_field_recorder LIFF endpoint
 // `/liff/field_recorder/projects` with the LINE user ID. That endpoint
 // applies the FR module's "my projects" logic: favorites → recent →
 // others, scoped via Odoo record rules under the employee's user
@@ -943,7 +943,7 @@ func (h *Hook) fetchUserProjects(ctx context.Context, lineUserID string, fallbac
 	return h.fetchUserProjectsViaMCP(ctx, fallbackUserID)
 }
 
-// fetchProjectsViaLIFF calls the e-smith job_field_recorder LIFF endpoint
+// fetchProjectsViaLIFF calls the example job_field_recorder LIFF endpoint
 // `/liff/field_recorder/projects`. The endpoint uses `type='json'` which
 // means it follows the Odoo JSON-RPC 2.0 envelope:
 //

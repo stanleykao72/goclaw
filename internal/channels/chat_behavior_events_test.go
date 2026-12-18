@@ -595,7 +595,7 @@ func (g captureDeliveryGenerator) GenerateDeliveryMessage(_ context.Context, req
 // state of the two switched agents) the resolved behavior has intermediate
 // replies off, so a three-round turn delivers nothing intermediate.
 func TestNativeMultiToolTurnSendsNoIntermediateMessagesByDefault(t *testing.T) {
-	for _, name := range []string{"lineworks-hub", "line-esmith"} {
+	for _, name := range []string{"lineworks-hub", "line-example"} {
 		t.Run(name, func(t *testing.T) {
 			mb := bus.New()
 			mgr := NewManager(mb)

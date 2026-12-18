@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	testTenantID = "401190607"
+	testTenantID = "123456789"
 	testClientID = "WOFF_CLIENT_abc"
 	testKid      = "key-1"
 )

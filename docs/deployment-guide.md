@@ -9,11 +9,11 @@ Production target uses a hybrid deployment:
 - Nginx reverse proxies public HTTP/HTTPS traffic to GoClaw on localhost.
 - Codex CLI is installed on the host for future agent-controlled CLI work.
 
-> **Actual current runtime (verified 2026-07-22, Oracle ARM64 VPS).** The live host does **not** use the `/opt/goclaw/releases` + `goclaw-upgrade-release` release-tarball model documented in the sections below (that pipeline pulls GitHub Releases from `digitopvn/goclaw` and is not active here). Instead the gateway runs from a **git checkout at `/home/ubuntu/goclaw`** (remote `fork` → the esmith fork, branch `esmith/main`), built in place with `make build` (`CGO_ENABLED=0 go build`; Go toolchain at `/usr/local/go/bin`, `go.mod` pins `go 1.26.0` so an older host `go` auto-downloads the matching toolchain), and supervised by a **user-level** systemd unit — `systemctl --user … goclaw`, parented by `systemd --user` — **not** the system-level `goclaw.service` (which is present but `inactive`). The binary listens on `127.0.0.1:18790` behind Nginx.
+> **Actual current runtime (verified 2026-07-22, ARM64 VPS).** The live host does **not** use the `/opt/goclaw/releases` + `goclaw-upgrade-release` release-tarball model documented in the sections below (that pipeline pulls GitHub Releases from `digitopvn/goclaw` and is not active here). Instead the gateway runs from a **git checkout at `/home/app/goclaw`** (remote `fork` → the downstream fork, branch `esmith/main`), built in place with `make build` (`CGO_ENABLED=0 go build`; Go toolchain at `/usr/local/go/bin`, `go.mod` pins `go 1.26.0` so an older host `go` auto-downloads the matching toolchain), and supervised by a **user-level** systemd unit — `systemctl --user … goclaw`, parented by `systemd --user` — **not** the system-level `goclaw.service` (which is present but `inactive`). The binary listens on `127.0.0.1:18790` behind Nginx.
 >
 > **Deploy on this host** = update the checkout, rebuild, restart, verify:
 > ```bash
-> cd /home/ubuntu/goclaw
+> cd /home/app/goclaw
 > git fetch fork && git merge --ff-only fork/esmith/main
 > PATH=$PATH:/usr/local/go/bin make build          # produces ./goclaw
 > systemctl --user restart goclaw
@@ -52,7 +52,7 @@ LLM providers are configured in **two** places. Keep this split intentional:
 
 | Provider | `config.json` key | Notes |
 |---|---|---|
-| Claude CLI | `providers.claude_cli` | `cli_path` (e.g. `/home/ubuntu/.local/bin/claude`) |
+| Claude CLI | `providers.claude_cli` | `cli_path` (e.g. `/home/app/.local/bin/claude`) |
 | Grok CLI | `providers.grok_cli` | `cli_path` (`~/.grok/bin/grok`), `model` `grok-4.5`, `perm_mode` `bypassPermissions` |
 | Agy CLI | `providers.agy_cli` | `cli_path` (`~/.local/bin/agy`) |
 | ACP (Gemini/other) | `providers.acp` | `binary` |

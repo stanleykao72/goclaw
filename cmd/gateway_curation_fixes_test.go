@@ -93,7 +93,7 @@ func TestCurateGroup_UsesChannelServingAgent(t *testing.T) {
 	agents := &fakeAgentResolver{
 		agent: &store.AgentData{AgentKey: "field-recorder", TenantID: store.MasterTenantID}, // the (wrong) default
 		byID: map[uuid.UUID]*store.AgentData{
-			chanAgentID: {AgentKey: "e-smith-hub", TenantID: store.MasterTenantID}, // the channel's agent
+			chanAgentID: {AgentKey: "example-hub", TenantID: store.MasterTenantID}, // the channel's agent
 		},
 	}
 	channels := &fakeChannelResolver{instances: []store.ChannelInstanceData{
@@ -108,8 +108,8 @@ func TestCurateGroup_UsesChannelServingAgent(t *testing.T) {
 		t.Fatalf("expected 1 run, got %d", len(sched.captured))
 	}
 	// The session key embeds the agent key — it MUST be the channel's agent, not the default.
-	if !strings.Contains(sched.captured[0].SessionKey, "e-smith-hub") {
-		t.Fatalf("curation must run as the channel's agent (e-smith-hub), got SessionKey %q", sched.captured[0].SessionKey)
+	if !strings.Contains(sched.captured[0].SessionKey, "example-hub") {
+		t.Fatalf("curation must run as the channel's agent (example-hub), got SessionKey %q", sched.captured[0].SessionKey)
 	}
 	if strings.Contains(sched.captured[0].SessionKey, "field-recorder") {
 		t.Fatalf("curation wrongly ran as the default agent (field-recorder): %q", sched.captured[0].SessionKey)

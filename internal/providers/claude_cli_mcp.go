@@ -23,7 +23,7 @@ import (
 // HTTP header field-values must be ISO-8859-1 (latin-1). The Node-based `claude`
 // CLI's MCP HTTP client REJECTS non-latin-1 header bytes, so when a bridge
 // context header carries non-ASCII content — e.g. `X-Channel`, `X-Session-Key`
-// or `X-Workspace` derived from a CJK group name like "主管群" — the CLI fails
+// or `X-Workspace` derived from a CJK group name like "測試群組" — the CLI fails
 // to connect to goclaw-bridge entirely (mcp_servers status "failed"), making
 // ALL bridge tools (builtins AND force-routed external MCP tools) unavailable
 // for that session. The old CRLF-only guard did not catch this.

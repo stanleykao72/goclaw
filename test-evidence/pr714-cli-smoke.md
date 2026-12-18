@@ -3,7 +3,7 @@
 Verification of nextlevelbuilder/goclaw#714 (`fix(cmd): add --user flag to
 agent chat for user_id authentication`) performed 2026-04-16 against branch
 `fix/cli-chat-user-id` head `8f78f19f` built on
-`/home/ubuntu/goclaw-fork/` and run as `/tmp/goclaw-714` against the same
+`/home/app/goclaw/` and run as `/tmp/goclaw-714` against the same
 gateway used for PR #715 staging (`localhost:18790`).
 
 ## --user testuser success path
@@ -13,7 +13,7 @@ gateway used for PR #715 staging (`localhost:18790`).
 
 ### Command
 ```bash
-/tmp/goclaw-714 agent chat --name e-smith-hub --user testuser \
+/tmp/goclaw-714 agent chat --name example-hub --user testuser \
     -m "ping from PR714 smoke test scenario 1"
 ```
 
@@ -38,7 +38,7 @@ frame.
 
 ### Command
 ```bash
-/tmp/goclaw-714 agent chat --name e-smith-hub -m "ping from scenario 2"
+/tmp/goclaw-714 agent chat --name example-hub -m "ping from scenario 2"
 ```
 
 ### Output
@@ -62,15 +62,15 @@ that is independent of this PR's user_id-propagation scope.
 ### Command
 ```bash
 printf "first message\nsecond message\nthird message\n" | \
-    /tmp/goclaw-714 agent chat --name e-smith-hub --user testuser
+    /tmp/goclaw-714 agent chat --name example-hub --user testuser
 ```
 
 ### Output
 ```
 Connected to gateway at 127.0.0.1:18790
 
-GoClaw Interactive Chat (agent: e-smith-hub, model: openai-codex/gpt-4.1)
-Session: agent:e-smith-hub:cli:direct:local
+GoClaw Interactive Chat (agent: example-hub, model: openai-codex/gpt-4.1)
+Session: agent:example-hub:cli:direct:local
 Type "exit" to quit, "/new" for new session
 
 You: <agent reply 1: "Hey! Glad you're here. ...">
@@ -81,7 +81,7 @@ You: exit code: 0
 
 ### Conclusion
 **PASS.** REPL initialised, the per-session ID
-`agent:e-smith-hub:cli:direct:local` remained stable across all three
+`agent:example-hub:cli:direct:local` remained stable across all three
 messages, no `user_id is required` errors, and each round-trip received
 an agent reply. user_id propagates correctly through the persistent WS
 session.

@@ -11,7 +11,7 @@
 --
 -- NOT a perfect inverse for notebook rows: the UP folds (notebook, <any backend>)
 -- into 'notebook' (mode wins), so a row that originally carried
--- memory_backend=vault alongside memory_mode=notebook (e.g. the live esmith-general
+-- memory_backend=vault alongside memory_mode=notebook (e.g. the live example-general
 -- agent) comes back as backend=db. This is acceptable because backend is inert
 -- when mode=notebook — the notebook subsystem ignores the backend entirely.
 

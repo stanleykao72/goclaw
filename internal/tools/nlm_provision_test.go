@@ -106,7 +106,7 @@ func TestGetOrCreate_MissCreatesInOrder(t *testing.T) {
 	nb := &fakeNotebookRunner{}
 	p := newProvisioner(st, docs, nb)
 
-	ctx := store.WithTenantSlug(dmCtx(), "esmith")
+	ctx := store.WithTenantSlug(dmCtx(), "acme")
 	nbID, docID, err := p.GetOrCreateScopeNotebook(ctx, testTenant(), store.ScopeKindUser, "user-777", "王小明")
 	if err != nil {
 		t.Fatalf("GetOrCreate: %v", err)
@@ -330,7 +330,7 @@ func TestGetOrCreate_RaceOnlyOneWins(t *testing.T) {
 	docs := &fakeDocLibrary{}
 	nb := &fakeNotebookRunner{}
 	p := newProvisioner(st, docs, nb)
-	ctx := store.WithTenantSlug(dmCtx(), "esmith")
+	ctx := store.WithTenantSlug(dmCtx(), "acme")
 
 	const goroutines = 8
 	var wg sync.WaitGroup
@@ -376,8 +376,8 @@ func TestGetOrCreate_RaceOnlyOneWins(t *testing.T) {
 // source add / delete → exit 1/2 → orphan notebooks).
 func TestExtractNotebookID(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"✓ Created notebook: user-2e56b7af-高玉明\n  ID: b72e6774-aeef-4fa6-841a-18ad8cf3321f\n", "b72e6774-aeef-4fa6-841a-18ad8cf3321f"},
-		{"b0dbfb3d-4c18-4006-a01a-a4e09abf597f", "b0dbfb3d-4c18-4006-a01a-a4e09abf597f"},
+		{"✓ Created notebook: user-aaaaaaaa-王小明\n  ID: bbbbbbbb-1111-4222-8333-444444444444\n", "bbbbbbbb-1111-4222-8333-444444444444"},
+		{"cccccccc-1111-4222-8333-444444444444", "cccccccc-1111-4222-8333-444444444444"},
 		{"no id here", ""},
 	}
 	for _, c := range cases {

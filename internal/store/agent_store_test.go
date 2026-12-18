@@ -125,23 +125,23 @@ func TestParseMemory(t *testing.T) {
 		//    the notebook→db fold happens at MIGRATION time, not in the legacy
 		//    fallback, so backend=vault is honored here exactly as stored) ─────
 		{
-			"esmith-general PRE-migrate: legacy notebook + vault backend → verbatim",
+			"example-general PRE-migrate: legacy notebook + vault backend → verbatim",
 			`{"memory_mode":"notebook","memory_backend":"vault"}`,
 			"notebook", "vault",
 		},
 		{
-			"e-smith-hub PRE-migrate: legacy backend vault, no mode → both,vault",
+			"example-hub PRE-migrate: legacy backend vault, no mode → both,vault",
 			`{"memory_backend":"vault"}`,
 			"both", "vault",
 		},
 		// ── live shapes (POST-migration single memory field) ───────────
 		{
-			"esmith-general POST-migrate: memory notebook → notebook,db (backend folds)",
+			"example-general POST-migrate: memory notebook → notebook,db (backend folds)",
 			`{"memory":"notebook"}`,
 			"notebook", "db",
 		},
 		{
-			"e-smith-hub POST-migrate: memory both-vault → both,vault",
+			"example-hub POST-migrate: memory both-vault → both,vault",
 			`{"memory":"both-vault"}`,
 			"both", "vault",
 		},
@@ -206,8 +206,8 @@ func TestMergeMemoryMigrationMappingMirror(t *testing.T) {
 		// coalesce defaults: missing mode→both, missing backend→db
 		{"both", "db", "both-db"},
 		// live shapes
-		{"notebook", "vault", "notebook"}, // esmith-general
-		{"both", "vault", "both-vault"},   // e-smith-hub (no mode → both)
+		{"notebook", "vault", "notebook"}, // example-general
+		{"both", "vault", "both-vault"},   // example-hub (no mode → both)
 	}
 	for _, c := range cases {
 		got := deriveMemoryFromLegacy(c.mode, c.backend)

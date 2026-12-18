@@ -55,7 +55,7 @@ import (
 //  3. One set but not the other → hook NOT registered, log at ERROR
 //     level. Partial config indicates operator intent to use esmith-km
 //     that failed at env-var wiring; silently skipping would be a
-//     silent functional regression for an e-smith deployment.
+//     silent functional regression for an example deployment.
 //
 // This helper does not return an error because LINE channel startup
 // should not block on plugin config — but the error log in case 3 is
@@ -113,7 +113,7 @@ func buildEsmithKmLiffHandler(ch *linechannel.Channel) *esmithkm.LiffHandler {
 	}
 
 	// Derive LIFF client id. Path ends in `<channel_id>-<app_token>` — e.g.
-	// `https://liff.line.me/2009610420-ClGgYLB1` → client id `2009610420`.
+	// `https://liff.line.me/1234567890-AbCdEfGh` → client id `1234567890`.
 	clientID := ""
 	if liffURL != "" {
 		if idx := strings.LastIndex(liffURL, "/"); idx >= 0 && idx+1 < len(liffURL) {
@@ -159,7 +159,7 @@ func buildEsmithKmLiffHandler(ch *linechannel.Channel) *esmithkm.LiffHandler {
 
 // liffHandlerOnce guarantees the km-meeting LIFF HTTP handler is registered
 // on the gateway mux at most once even if multiple LINE channel instances are
-// loaded. The handler is wired to the first LINE channel it sees — e-smith
+// loaded. The handler is wired to the first LINE channel it sees — example
 // runs a single LINE channel, so this is the expected shape. A multi-channel
 // deployment would need a per-tenant dispatch front-end in front of
 // NewLiffHandler, which is out of scope for T-057.
