@@ -180,6 +180,7 @@
       "read_file": "Read the contents of a file from the agent's workspace by path",
       "write_file": "Write content to a file in the workspace, creating directories as needed",
       "list_files": "List files and directories in a given path within the workspace",
+      "create_spreadsheet": "Create an Excel file (.xlsx) from tabular data the agent already has. Private chats only unless allowed_conversations is \"direct_and_group\"",
       "edit": "Apply targeted search-and-replace edits to existing files without rewriting the entire file",
       "exec": "Execute a shell command in the workspace and return stdout/stderr",
       "web_search": "Search the web for information using a search engine (Brave or DuckDuckGo)",

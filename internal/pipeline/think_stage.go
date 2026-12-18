@@ -365,11 +365,12 @@ func toolCallsHaveParseErrors(calls []providers.ToolCall) bool {
 // datetime/heartbeat/web_search always carry args. Conservative scope — expand
 // only with telemetry justification.
 var mutatingToolsRequireArgs = map[string]struct{}{
-	"write_file":   {},
-	"edit":         {},
-	"exec":         {},
-	"create_image": {},
-	"read_file":    {},
+	"write_file":         {},
+	"edit":               {},
+	"exec":               {},
+	"create_image":       {},
+	"create_spreadsheet": {}, // large arguments, the likeliest to be cut off
+	"read_file":          {},
 }
 
 // toolCallsHaveMissingRequiredArgs returns true when any call in the batch

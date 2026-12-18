@@ -85,6 +85,9 @@ var bridgeSurfaceCap = map[string]bool{
 	"browser": true, "cron": true, "message": true,
 	"sessions_list": true, "session_status": true, "sessions_history": true, "sessions_send": true,
 	"team_tasks": true,
+	// Added after the merge. Seeded disabled, so an upgrade alone still does not
+	// widen what an agent sees; an administrator has to switch it on.
+	"create_spreadsheet": true,
 }
 
 // Memory-tool families gated by the per-agent memory mode. The VAULT family is
@@ -206,7 +209,11 @@ func newBridgeToolFilter(reg *tools.Registry, policyEngine *tools.PolicyEngine) 
 	return func(ctx context.Context, listed []mcpgo.Tool) []mcpgo.Tool {
 		filtered := make([]mcpgo.Tool, 0, len(listed))
 		for _, tool := range listed {
-			if _, isBuiltin := reg.Get(tool.Name); !isBuiltin || bridgeToolAllowed(reg, policyEngine, ctx, tool.Name) {
+			_, isBuiltin := reg.Get(tool.Name)
+			if !isBuiltin && bridgeSurfaceCap[tool.Name] {
+				continue // a builtin switched off after the bridge was built
+			}
+			if !isBuiltin || bridgeToolAllowed(reg, policyEngine, ctx, tool.Name) {
 				filtered = append(filtered, tool)
 			}
 		}
