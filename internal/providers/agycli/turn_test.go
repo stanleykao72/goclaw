@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -400,5 +401,119 @@ func TestScreenShape(t *testing.T) {
 	got := screenShape("gone\n秘密 token-123\n\n────────\n> /home/someone\n────────\n? for shortcuts   high\n", 5)
 	if got != "a a-0 | ─ | > /a/a | ─ | ? a a a" {
 		t.Errorf("shape=%q", got)
+	}
+}
+
+func TestAsMessage(t *testing.T) {
+	for in, want := range map[string]string{
+		"hello": "hello", "你好 /clear": "你好 /clear", "": "", "3 件": "3 件",
+		"/clear": "Message: /clear", "  /clear": "Message: /clear", "!ls": "Message: !ls", "?": "Message: ?",
+		"！ls": "Message: ！ls", "／clear": "Message: ／clear", "\u3000!ls": "Message: !ls", "\u200b!ls": "Message: \u200b!ls",
+		"\n!ls":                    "Message: !ls",
+		"\x1b!ls":                  "Message: !ls",
+		"看\r!ls":                   "看 !ls",
+		"看\n!ls\n/clear":           "看\n!ls\n/clear",
+		"@/etc/passwd":             "Message: @ /etc/passwd",
+		"看 @notes.md":              "看 @ notes.md",
+		"（@a.txt）":                 "Message: （@ a.txt）",
+		"mail a.b@example.com":     "mail a.b@example.com",
+		"a\x03b\x1b[201~c\r\nd\te": "ab[201~c\nd e",
+	} {
+		if got := asMessage(in); got != want {
+			t.Errorf("%q: got %q want %q", in, got, want)
+		}
+	}
+}
+
+// Through the session: agy's input line gets the plain message, and the answer
+// to it is found.
+func TestSendPromptTypesAPlainMessage(t *testing.T) {
+	t.Setenv(appDirEnv, t.TempDir())
+	sess := fakeAgy(t, "printf '%s' \"$line\" > typed; "+screenReply("q1", "done"))
+	record(sess, "Message: !touch x", "好")
+	if r := turn(t, sess, "!touch x"); r.Answer != "好" {
+		t.Errorf("answer=%q", r.Answer)
+	}
+	if typed, _ := os.ReadFile(filepath.Join(sess.opts.Workdir, "typed")); string(typed) != "Message: !touch x" {
+		t.Errorf("typed=%q", typed)
+	}
+}
+
+// Lines further down that begin with ! or / stay inside one paste, so none is
+// the start of an input line; a message cannot end the paste itself.
+func TestSendPromptPastesLinesAsOneMessage(t *testing.T) {
+	if !tmuxAvailable() {
+		t.Skip("tmux not available on PATH")
+	}
+	t.Setenv(appDirEnv, t.TempDir())
+	want := "\x1b[200~first\r!touch x\r/clear [201~\r!y\x1b[201~\r"
+	dir := t.TempDir()
+	bin := writeStub(t, t.TempDir(), "agy.sh", fmt.Sprintf("#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h? for shortcuts\\r\\n'\n"+
+		"dd bs=1 count=%d of=typed 2>/dev/null\nsleep 60\n", len(want)))
+	sess, err := NewSession(context.Background(), bin, SessionOptions{Workdir: dir, ReadyTimeout: 15 * time.Second, TurnTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	turn(t, sess, "first\n!touch x\r\n/clear \x1b[201~\n!y")
+	if typed, _ := os.ReadFile(filepath.Join(dir, "typed")); string(typed) != want {
+		t.Errorf("typed=%q want %q", typed, want)
+	}
+}
+
+// Enter may have arrived although tmux reports an error: the message is then not
+// one that is safe to send again. Typing the text alone does nothing.
+func TestSendPromptFailureOfEnterIsNotUnsent(t *testing.T) {
+	for _, tc := range []struct {
+		failing string
+		unsent  bool
+	}{{"Enter", false}, {"--", true}} {
+		sess := fakeAgy(t)
+		real, err := tmuxPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrapper := writeStub(t, t.TempDir(), "tmux", "#!/bin/sh\nfor a; do [ \"$a\" = "+tc.failing+" ] && exit 1; done\nexec "+shellSingleQuote(real)+" \"$@\"\n")
+		old := lookupTmux
+		lookupTmux = func() (string, error) { return wrapper, nil }
+		resetTmuxPathCache()
+		_, err = sess.SendPrompt(context.Background(), "q1")
+		lookupTmux = old
+		resetTmuxPathCache()
+		if err == nil || errors.Is(err, ErrNotSent) != tc.unsent {
+			t.Errorf("%s fails: err=%v, want unsent=%v", tc.failing, err, tc.unsent)
+		}
+	}
+}
+
+// agy ends in the middle of its work: what it had said so far is not an answer.
+func TestSendPromptAgyEndsInTheMiddleOfATurn(t *testing.T) {
+	t.Setenv(appDirEnv, t.TempDir())
+	sess := fakeAgy(t, "draw; echo 'esc to cancel'; sleep 1; exit 0")
+	now := time.Now().Add(2 * time.Second)
+	call := stamped(now, "我先查一下")
+	call["tool_calls"] = []string{"run_command"}
+	writeTranscript("c1", userInput(now, "q1"), call)
+	writeHistory(map[string]string{"workspace": sess.opts.Workdir, "conversationId": "c1"})
+	if r := turn(t, sess, "q1"); r.Answer != "" || !r.TimedOut {
+		t.Errorf("answer=%q timedOut=%v", r.Answer, r.TimedOut)
+	}
+}
+
+// A startup screen nobody knows: the message was not sent. Not so when the
+// caller gave up.
+func TestNewSessionNotReady(t *testing.T) {
+	if !tmuxAvailable() {
+		t.Skip("tmux not available on PATH")
+	}
+	bin := writeStub(t, t.TempDir(), "agy.sh", "#!/bin/sh\necho 'Something new'\nsleep 60\n")
+	_, err := NewSession(context.Background(), bin, SessionOptions{Workdir: t.TempDir(), ReadyTimeout: time.Second})
+	if !errors.Is(err, ErrNotSent) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err=%v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err = NewSession(ctx, bin, SessionOptions{Workdir: t.TempDir()}); err == nil || errors.Is(err, ErrNotSent) {
+		t.Errorf("given up by the caller: err=%v", err)
 	}
 }

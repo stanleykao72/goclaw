@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nextlevelbuilder/goclaw/internal/hostpaths"
@@ -54,7 +55,7 @@ const (
 // busyMarker, so without this detection it would look like a perpetual
 // not-ready screen.
 // The word alone is not enough: a directory on screen may be named after it.
-var trustMarkers = []string{"Do you trust", "trust the contents"}
+var trustMarkers = []string{"Do you trust", "trust the contents", "Trust this folder?"}
 
 // Session defaults.
 const (
@@ -177,6 +178,9 @@ func NewSession(ctx context.Context, binary string, opts SessionOptions) (*Sessi
 		// Capture a final screen into the error for diagnosis before teardown.
 		final, _ := tmuxCapturePane(name, 0, false)
 		s.Close()
+		if ctx.Err() == nil { // else it is the caller who gave up
+			err = fmt.Errorf("%w: %w", ErrNotSent, err)
+		}
 		return nil, fmt.Errorf("agycli: agy never became ready: %w\n--- last pane ---\n%s", err, final)
 	}
 
@@ -261,7 +265,33 @@ var inputWait = 10 * time.Second
 // SendPrompt types text into the live agy process, waits for the turn to
 // complete, and returns this turn's extracted answer.
 func (s *Session) SendPrompt(ctx context.Context, text string) (TurnResult, error) {
-	return s.sendAndAwait(ctx, text)
+	return s.sendAndAwait(ctx, asMessage(text))
+}
+
+var fileReference = regexp.MustCompile(`(^|[^\pL\pN._%+-])@(\S)`)
+
+// asMessage makes text a plain message to agy, whose input line gives a meaning
+// of its own to a first character such as / or !, to @ before a file name, and
+// to control characters. An e-mail address stays as it is.
+func asMessage(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n':
+			return r
+		case r == '\t' || r == '\r':
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		}
+		return r
+	}, text)
+	text = fileReference.ReplaceAllString(text, "$1@ $2")
+	first, _ := utf8.DecodeRuneInString(strings.TrimSpace(text))
+	if strings.TrimSpace(text) != "" && !unicode.IsLetter(first) && !unicode.IsDigit(first) {
+		text = "Message: " + strings.TrimSpace(text)
+	}
+	return text
 }
 
 // SendSlash sends a slash command (e.g. "/clear", "/model gemini-3-pro"). Some
