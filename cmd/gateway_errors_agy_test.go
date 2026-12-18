@@ -21,3 +21,13 @@ func TestFormatAgentErrorNoAnswer(t *testing.T) {
 		t.Error("technical errors stay off public channels")
 	}
 }
+
+func TestFormatAgentErrorBlocked(t *testing.T) {
+	err := fmt.Errorf("llm call: %w", providers.ErrAgyBlocked)
+	if got := formatAgentError(err); got != providers.AgyBlockedNotice {
+		t.Errorf("got %q", got)
+	}
+	if hideErrorFrom("telegram", err) || hideErrorFrom("lineworks", err) {
+		t.Error("the notice must be delivered")
+	}
+}

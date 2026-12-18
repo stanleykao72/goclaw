@@ -156,7 +156,7 @@ func processAnnounceLoop(
 				slog.Error("teammate announce: lead run failed", "error", outcome.Err, "batch_size", len(entries))
 				if errors.Is(outcome.Err, providers.ErrAgyNoAnswer) {
 					msgBus.PublishOutbound(bus.OutboundMessage{Channel: r.OrigChannel, ChatID: r.OrigChatID,
-						Content: providers.AgyNoAnswerNotice, Metadata: r.OutMeta})
+						Content: providers.AgyNotice(outcome.Err), Metadata: r.OutMeta})
 				}
 			} else {
 				isSilent := outcome.Result.Content == "" || agent.IsSilentReply(outcome.Result.Content)

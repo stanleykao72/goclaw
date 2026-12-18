@@ -85,3 +85,38 @@ func TestAgyCLIWorkDirFailureIsAnError(t *testing.T) {
 		t.Error("want an error")
 	}
 }
+
+// A turn ended over permission prompts is a no-answer (never sent again) with
+// its own notice, and its process is not reused.
+func TestAgyCLIBlockedTurn(t *testing.T) {
+	p, opened, _ := scriptedAgy(t, agycli.TurnResult{TimedOut: true, Blocked: true})
+	for range 2 {
+		_, err := p.Chat(context.Background(), askWith(map[string]any{OptSessionKey: "k"}))
+		var once interface{ NoResend() bool }
+		if !errors.Is(err, ErrAgyNoAnswer) || !errors.As(err, &once) || !once.NoResend() || AgyNotice(err) != AgyBlockedNotice {
+			t.Errorf("err=%v notice=%q", err, AgyNotice(err))
+		}
+	}
+	if len(*opened) != 2 {
+		t.Errorf("sessions opened: %d", len(*opened))
+	}
+	if AgyNotice(ErrAgyNoAnswer) != AgyNoAnswerNotice {
+		t.Error("an ordinary no-answer keeps its notice")
+	}
+}
+
+func TestAgyCLITellsAgyAboutTheBridge(t *testing.T) {
+	p, opened, _ := scriptedAgy(t, agycli.TurnResult{Answer: "好"})
+	p.Chat(context.Background(), askWith(map[string]any{OptSessionKey: "without"}))
+	p.writeBridgeConfig = func(map[string]any) (string, error) { return "", nil }
+	p.SetBridge(&fakeBridgeListeners{}, "token")
+	p.Chat(context.Background(), askWith(map[string]any{OptSessionKey: "with"}))
+	p.DenyBridgeTools("cron")
+	p.Chat(context.Background(), askWith(map[string]any{OptSessionKey: "denied"}))
+	if d := (*opened)[2].BridgeDenied; len(d) != 1 || d[0] != "cron" {
+		t.Errorf("denied=%v", d)
+	}
+	if (*opened)[0].BridgeTools || !(*opened)[1].BridgeTools {
+		t.Errorf("opened=%+v", *opened)
+	}
+}

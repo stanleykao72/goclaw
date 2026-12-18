@@ -99,6 +99,8 @@ type SessionOptions struct {
 	ReadyTimeout    time.Duration // wait for the initial prompt-ready; default 60s
 	TurnTimeout     time.Duration // per-turn wait; default DefaultRunTimeout (5m)
 	ScreenOnly      bool          // set when Workdir is shared, so agy's transcript cannot be attributed to this session
+	BridgeTools     bool          // the goclaw bridge is wired: agy is to use its tools, not its own command and file tools
+	BridgeDenied    []string      // bridge tools agy may not use, besides BridgeToolsDenied
 }
 
 // TurnResult is the outcome of one prompt/slash turn.
@@ -109,6 +111,7 @@ type TurnResult struct {
 	// HiddenPaths are the host paths taken out of Answer.
 	HiddenPaths []string
 	TimedOut    bool // true when the turn did not reach ready before TurnTimeout/ctx
+	Blocked     bool // ended early because agy kept asking for permission; TimedOut is set too
 }
 
 // Session is a persistent interactive agy process driven over tmux. It is safe
@@ -148,7 +151,8 @@ func NewSession(ctx context.Context, binary string, opts SessionOptions) (*Sessi
 	// otherwise a previous run's instructions would silently survive. A failure
 	// here is logged but non-fatal: the session can still run without it.
 	if opts.Workdir != "" {
-		syncGeminiInstructions(opts.Workdir, opts.SystemPrompt)
+		syncGeminiInstructions(opts.Workdir, sessionInstructions(opts))
+		syncBuiltinToolHook(opts.Workdir, opts.BridgeTools)
 	}
 
 	name := uniqueSessionName()
@@ -161,6 +165,11 @@ func NewSession(ctx context.Context, binary string, opts SessionOptions) (*Sessi
 	// Launch interactive agy (NO --print) in the pane. agy with no prompt opens
 	// the TUI directly.
 	cmdLine := buildInteractiveLaunch(binary, opts)
+	if opts.BridgeTools && opts.Workdir != "" {
+		if path := writeBridgeSettings(opts.Workdir, opts.BridgeDenied); path != "" {
+			cmdLine += " --settings " + shellSingleQuote(path)
+		}
+	}
 	if err := tmuxSendKeys(name, cmdLine, true); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("agycli: launch agy: %w", err)
@@ -263,13 +272,32 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 		return TurnResult{}, errors.New("agycli: session is closed")
 	}
 
+	deadline := time.Now().Add(s.opts.TurnTimeout)
+	guard := &permissionGuard{session: s}
+	if err := guard.clearWaiting(ctx, s.opts.TurnTimeout); err != nil {
+		return TurnResult{TimedOut: true, Blocked: guard.blocked}, nil
+	}
+	guard.startTurn(text)
+
+	res, err := s.ask(ctx, text, deadline, guard)
+	// agy stops at a refusal instead of looking for another way: tell it to.
+	if err == nil && guard.refused > 0 && res.Answer == "" && !res.TimedOut && !s.opts.ScreenOnly {
+		slog.Info("agycli: no answer after a refusal, asking agy to go on another way")
+		res, err = s.ask(ctx, continueAfterRefusal, deadline, guard)
+	}
+	return res, err
+}
+
+// ask sends one message and collects its answer.
+func (s *Session) ask(ctx context.Context, text string, deadline time.Time, guard *permissionGuard) (TurnResult, error) {
 	start := time.Now()
+	refusedBefore := guard.refused
 
 	if err := tmuxSendKeys(s.name, text, true); err != nil {
 		return TurnResult{}, fmt.Errorf("agycli: send prompt: %w", err)
 	}
 
-	timedOut := s.awaitTurn(ctx, s.opts.TurnTimeout) != nil
+	timedOut := s.awaitTurn(ctx, time.Until(deadline), guard) != nil
 
 	raw, capErr := tmuxCapturePane(s.name, 0, false)
 	if capErr != nil {
@@ -278,6 +306,7 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 
 	answer, conf := "", ConfidenceLow
 	switch {
+	case guard.blocked: // already logged
 	case timedOut:
 		// A half-drawn screen holds narration and tool output. The turn may
 		// still be running, so the caller must not reuse this session.
@@ -289,11 +318,20 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 	default:
 		// What a user is sent comes from the transcript only: the screen mixes
 		// the answer with tool output.
+		waitCtx, stop := context.WithCancel(ctx)
+		working := func() bool {
+			prompting := guard.check()
+			if guard.blocked {
+				stop()
+			}
+			return prompting || s.working()
+		}
 		var id string
-		answer, id = awaitTranscriptAnswer(ctx, s.opts.Workdir, text, start, s.conversation,
-			start.Add(s.opts.TurnTimeout), s.working)
+		answer, id = awaitTranscriptAnswer(waitCtx, s.opts.Workdir, text, start, s.conversation,
+			deadline, working, func() bool { return guard.refused > refusedBefore })
+		stop()
 		// Given up on a turn that may still be running: not to be reused.
-		timedOut = ctx.Err() != nil || id == "" && s.working()
+		timedOut = guard.blocked || ctx.Err() != nil || id == "" && s.working()
 		if id != "" {
 			conf = ConfidenceHigh
 		}
@@ -307,6 +345,7 @@ func (s *Session) sendAndAwait(ctx context.Context, text string) (TurnResult, er
 		RawCapture:  raw,
 		Confidence:  conf,
 		TimedOut:    timedOut,
+		Blocked:     guard.blocked,
 	}, nil
 }
 
@@ -350,12 +389,14 @@ func (s *Session) Name() string { return s.name }
 // it is never already-ready before we start, so there is no pre-turn ready frame
 // to guard against.
 func (s *Session) awaitReady(ctx context.Context, timeout time.Duration) error {
-	return s.pollUntilReady(ctx, timeout, true, false)
+	return s.pollUntilReady(ctx, timeout, true, false, nil)
 }
 
 // awaitTurn polls the pane until the footer returns to the ready state after a
-// prompt was sent. It still guards against (and auto-accepts) a trust gate in
-// case one surfaces mid-session, and enforces the 2-consecutive-idle rule.
+// prompt was sent, refusing permission prompts on the way, and enforces the
+// 2-consecutive-idle rule. The trust gate is not looked for here: it belongs to
+// startup, and accepting it presses Enter, which would approve a permission
+// prompt that mentions trust.
 // Returns a non-nil error on timeout/cancel (the caller maps it to TimedOut).
 //
 // requireLeaveReady is TRUE here: immediately after send-keys the pane is still
@@ -365,8 +406,8 @@ func (s *Session) awaitReady(ctx context.Context, timeout time.Duration) error {
 // silently extracts the previous turn's answer and breaks multi-turn memory. The
 // guard makes the loop first observe a non-ready (busy / re-rendering) frame
 // before any ready streak can count.
-func (s *Session) awaitTurn(ctx context.Context, timeout time.Duration) error {
-	return s.pollUntilReady(ctx, timeout, true, true)
+func (s *Session) awaitTurn(ctx context.Context, timeout time.Duration, guard *permissionGuard) error {
+	return s.pollUntilReady(ctx, timeout, false, true, guard)
 }
 
 // pollUntilReady is the shared polling loop. It waits for two consecutive idle
@@ -377,7 +418,10 @@ func (s *Session) awaitTurn(ctx context.Context, timeout time.Duration) error {
 // When requireLeaveReady is true the loop will NOT accept any ready streak until
 // it has first seen at least one non-ready (busy or unknown) frame — this defeats
 // the post-send race where the pre-turn ready footer is still on screen.
-func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acceptTrust, requireLeaveReady bool) error {
+//
+// guard, when set, refuses permission prompts; errPermissionBlocked is returned
+// once it gives up.
+func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acceptTrust, requireLeaveReady bool, guard *permissionGuard) error {
 	deadline := time.Now().Add(timeout)
 	pollCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -394,6 +438,11 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 	defer ticker.Stop()
 
 	check := func() (done bool) {
+		if guard != nil && guard.check() {
+			idleStreak = 0
+			leftReady = true
+			return guard.blocked
+		}
 		raw, err := tmuxCapturePane(s.name, 0, false)
 		if err != nil {
 			idleStreak = 0
@@ -443,8 +492,14 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 	}
 
 	// Immediate first check (don't wait a full tick before the first capture).
-	if check() {
+	finished := func() error {
+		if guard != nil && guard.blocked {
+			return errPermissionBlocked
+		}
 		return nil
+	}
+	if check() {
+		return finished()
 	}
 	for {
 		select {
@@ -452,11 +507,13 @@ func (s *Session) pollUntilReady(ctx context.Context, timeout time.Duration, acc
 			return pollCtx.Err()
 		case <-ticker.C:
 			if check() {
-				return nil
+				return finished()
 			}
 		}
 	}
 }
+
+var errPermissionBlocked = errors.New("agycli: agy keeps asking for permission")
 
 // paneState classifies the rendered footer into the three Phase 0 Q3 states.
 type paneState int

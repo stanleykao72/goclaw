@@ -148,6 +148,7 @@ type AgyCLIProvider struct {
 	// behaviour bit-for-bit.
 	bridge       AgyBridgeListeners
 	gatewayToken string
+	bridgeDenied []string // bridge tools refused besides agycli.BridgeToolsDenied
 
 	// writeBridgeConfig writes the goclaw-bridge entry into agy's global MCP
 	// config and returns the config path. Injectable for tests so unit tests can
@@ -229,6 +230,14 @@ func WithAgyCLIBridge(listeners AgyBridgeListeners, gatewayToken string) AgyCLIO
 		p.bridge = listeners
 		p.gatewayToken = gatewayToken
 	}
+}
+
+// DenyBridgeTools turns off further bridge tools for agy sessions started from
+// now on, such as cron on a gateway whose cron jobs may be shell commands.
+func (p *AgyCLIProvider) DenyBridgeTools(names ...string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.bridgeDenied = append(p.bridgeDenied, names...)
 }
 
 // SetBridge wires the per-session bridge after construction. The agy provider is
@@ -464,6 +473,10 @@ func (p *AgyCLIProvider) turnOnEntry(ctx context.Context, entry *sessionEntry, u
 	}
 	// An error, not stand-in text: callers that store answers (summaries,
 	// memory, titles) must not store a notice.
+	if turn.Blocked {
+		slog.Warn("agy-cli: turn ended, agy kept asking for permission", "name", p.name)
+		return nil, ErrAgyBlocked
+	}
 	if strings.TrimSpace(turn.Answer) == "" {
 		slog.Warn("agy-cli: no answer found for the turn", "name", p.name, "timed_out", turn.TimedOut)
 		return nil, ErrAgyNoAnswer
@@ -477,11 +490,32 @@ func (p *AgyCLIProvider) turnOnEntry(ctx context.Context, entry *sessionEntry, u
 
 // ErrAgyNoAnswer reports that a turn's answer could not be obtained. agy may
 // have done the work already, so a turn that can have effects is never sent
-// again, by retry or by another model. Chat surfaces show AgyNoAnswerNotice.
+// again, by retry or by another model. Chat surfaces show AgyNotice.
 var ErrAgyNoAnswer error = agyNoAnswer{}
 
-// AgyNoAnswerNotice is what the user is told.
+// AgyNoAnswerNotice is what the user is told when nothing more is known.
 const AgyNoAnswerNotice = "（這次沒有取得回覆內容，請再問一次。）"
+
+// ErrAgyBlocked is an ErrAgyNoAnswer whose turn was ended because agy kept
+// asking for permissions nobody can give on a chat channel.
+var ErrAgyBlocked error = agyBlocked{}
+
+// AgyBlockedNotice is what the user is told then.
+const AgyBlockedNotice = "（這次沒有完成：助理想用的方式需要有人授權，這裡無法授權。請換個說法再試一次；要找檔案的話，請附上完整檔名。）"
+
+type agyBlocked struct{ agyNoAnswer }
+
+func (agyBlocked) Error() string { return "agy-cli: turn ended, agy kept asking for permission" }
+
+func (agyBlocked) Is(target error) bool { return target == ErrAgyNoAnswer }
+
+// AgyNotice returns what to tell the user about an ErrAgyNoAnswer.
+func AgyNotice(err error) string {
+	if errors.Is(err, ErrAgyBlocked) {
+		return AgyBlockedNotice
+	}
+	return AgyNoAnswerNotice
+}
 
 // OptSideEffects marks a request without a session whose turn can still act,
 // such as a subagent's.
@@ -567,6 +601,7 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 	p.mu.Lock()
 	bridge := p.bridge
 	gatewayToken := p.gatewayToken
+	denied := slices.Clone(p.bridgeDenied)
 	writeCfg := p.writeBridgeConfig
 	p.mu.Unlock()
 
@@ -604,6 +639,8 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 		SystemPrompt:    systemPrompt,
 		SkipPermissions: p.skipPermissions,
 		Sandbox:         p.sandbox,
+		BridgeTools:     bridge != nil,
+		BridgeDenied:    denied,
 		// Keyless (ephemeral) sessions share one workdir and may run at once.
 		ScreenOnly: sessionKey == "",
 	})

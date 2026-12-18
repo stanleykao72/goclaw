@@ -306,7 +306,7 @@ func (t *Ticker) runOne(ctx context.Context, hb store.AgentHeartbeat) {
 		if errors.Is(lastErr, providers.ErrAgyNoAnswer) {
 			// Not retried: the work may already be done. Say so once.
 			if hb.Channel != nil && *hb.Channel != "" && hb.ChatID != nil && *hb.ChatID != "" {
-				t.msgBus.PublishOutbound(bus.OutboundMessage{Channel: *hb.Channel, ChatID: *hb.ChatID, Content: providers.AgyNoAnswerNotice})
+				t.msgBus.PublishOutbound(bus.OutboundMessage{Channel: *hb.Channel, ChatID: *hb.ChatID, Content: providers.AgyNotice(lastErr)})
 			}
 			break
 		}
