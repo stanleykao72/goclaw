@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,9 +49,14 @@ const (
 	SpreadsheetDirectAndGroup = "direct_and_group"
 )
 
-const spreadsheetRefusal = "Excel files can only be made in a private chat with the assistant. " +
-	"Tell the user to ask for this file in a private chat. " +
-	"Do not paste the whole table into this conversation instead."
+const (
+	spreadsheetNoPaste = "Do not paste the whole table into this conversation instead."
+	spreadsheetRefusal = "Excel files can only be made in a private chat with the assistant. " +
+		"Tell the user to ask for this file in a private chat. " + spreadsheetNoPaste
+	// The user may already be in a private chat, so do not send them to one.
+	spreadsheetUnknownRefusal = "The system cannot tell whether this conversation is a private chat, so no Excel file can be made here. " +
+		"Tell the user that Excel files are not available in this conversation. " + spreadsheetNoPaste
+)
 
 // CreateSpreadsheetTool turns tabular data the assistant already holds into an
 // .xlsx file in the conversation's own directory. It does not send the file.
@@ -74,7 +80,7 @@ func (t *CreateSpreadsheetTool) Description() string {
 		"Every row must come from a query result: copy values exactly and never fill in, estimate or invent a value. "+
 		"Limits: %d data rows over all sheets, %d columns, %d cells, %d sheets, %d characters per cell, %d MB. "+
 		"If there is more data, do not copy part of it: tell the user how many rows there are and ask them to narrow the query. "+
-		"The file is not sent: send it to the current conversation with send_file, or with the message tool as MEDIA:<filename>.",
+		"The file is not sent: send it to the current conversation, for example with the message tool as MEDIA:<filename>.",
 		sheetMaxRows, sheetMaxColumns, sheetMaxCells, sheetMaxSheets, sheetMaxCellChars, sheetMaxBytes>>20)
 }
 
@@ -131,8 +137,14 @@ func (t *CreateSpreadsheetTool) Execute(ctx context.Context, args map[string]any
 	if IsDelegationArtifactRun(ctx) {
 		return ErrorResult("create_spreadsheet is not available inside a delegated run")
 	}
-	if !t.conversationAllowed(ctx) {
-		return ErrorResult(spreadsheetRefusal)
+	switch conversationKindFromCtx(ctx) {
+	case conversationDirect:
+	case conversationGroup:
+		if !t.groupsAllowed(ctx) {
+			return ErrorResult(spreadsheetRefusal)
+		}
+	default:
+		return ErrorResult(spreadsheetUnknownRefusal)
 	}
 	if err := store.CheckFileWriterPermission(ctx, t.permStore); err != nil {
 		return ErrorResult(err.Error())
@@ -166,7 +178,7 @@ func (t *CreateSpreadsheetTool) Execute(ctx context.Context, args map[string]any
 		return ErrorResult("the Excel file could not be saved")
 	}
 	return NewResult(fmt.Sprintf("Created %s (%d sheet(s), %d data row(s)). It has not been sent yet: "+
-		"use send_file with this path, or the message tool with MEDIA:%s, in the current conversation.", file, len(sheets), rows, file))
+		"send it to the current conversation, for example with the message tool as MEDIA:%s.", file, len(sheets), rows, file))
 }
 
 // --- Who may use it ---
@@ -181,8 +193,8 @@ const (
 
 // conversationKindFromCtx tells a private chat from a group. Scheduled runs count
 // as a group. The session key and the peer kind must agree, because some callers
-// always pass "direct"; anything else, subagents and team tasks included, is
-// unknown.
+// always pass "direct"; anything else, team tasks included, is unknown. A real
+// subagent carries its parent's key, so SubagentDenyAlways is what stops it.
 func conversationKindFromCtx(ctx context.Context) conversationKind {
 	key := ToolSessionKeyFromCtx(ctx)
 	if sessions.IsCronSession(key) || sessions.IsHeartbeatSession(key) {
@@ -207,17 +219,6 @@ func conversationKindFromCtx(ctx context.Context) conversationKind {
 		return conversationGroup
 	}
 	return conversationUnknown
-}
-
-func (t *CreateSpreadsheetTool) conversationAllowed(ctx context.Context) bool {
-	switch conversationKindFromCtx(ctx) {
-	case conversationDirect:
-		return true
-	case conversationGroup:
-		return t.groupsAllowed(ctx)
-	default:
-		return false
-	}
 }
 
 // groupsAllowed reads the setting, the tenant's value before the global one.
@@ -321,17 +322,15 @@ func parseSheets(arg any) ([]sheetData, int, error) {
 	}
 
 	size := 0
-	seen := map[string]bool{}
 	sheets := make([]sheetData, 0, len(list))
 	for _, item := range list {
 		s, n, err := parseSheet(item.(map[string]any))
 		if err != nil {
 			return nil, 0, err
 		}
-		if fold := strings.ToLower(s.name); seen[fold] {
+		// The library compares names this way and would reuse the first sheet.
+		if slices.ContainsFunc(sheets, func(o sheetData) bool { return strings.EqualFold(o.name, s.name) }) {
 			return nil, 0, fmt.Errorf("sheet name %q is used twice", s.name)
-		} else {
-			seen[fold] = true
 		}
 		if size += n; size > sheetMaxBytes {
 			return nil, 0, errors.New(tooLarge())
@@ -361,7 +360,7 @@ func parseSheet(m map[string]any) (sheetData, int, error) {
 		switch kind {
 		case "text", "number", "date", "datetime":
 		default:
-			return s, 0, fmt.Errorf("sheet %q: column %q needs a kind: text, number, date or datetime", s.name, name)
+			return s, 0, fmt.Errorf("sheet %q: column %q needs a kind: text, number, date or datetime", s.name, shortName(name))
 		}
 		s.columns = append(s.columns, sheetColumn{name, kind})
 		size += len(name)
@@ -375,7 +374,7 @@ func parseSheet(m map[string]any) (sheetData, int, error) {
 		for i, v := range in {
 			cell, err := parseCell(v, s.columns[i].kind)
 			if err != nil {
-				return s, 0, fmt.Errorf("sheet %q, row %d, column %q: %w", s.name, r+1, s.columns[i].name, err)
+				return s, 0, fmt.Errorf("sheet %q, row %d, column %q: %w", s.name, r+1, shortName(s.columns[i].name), err)
 			}
 			if text, ok := cell.(string); ok {
 				size += len(text)
@@ -392,7 +391,11 @@ func checkSheetName(name string) error {
 	case strings.TrimSpace(name) == "":
 		return errors.New("every sheet needs a sheet name")
 	case utf16Len(name) > excelize.MaxSheetNameLength:
-		return fmt.Errorf("sheet name %q is longer than %d characters", name, excelize.MaxSheetNameLength)
+		return fmt.Errorf("sheet name %q is longer than %d characters", shortName(name), excelize.MaxSheetNameLength)
+	case strings.EqualFold(name, "History"):
+		return errors.New("sheet name History is reserved by Excel; use another name")
+	case strings.ContainsFunc(name, unicode.IsControl):
+		return errors.New("a sheet name may not contain line breaks, tabs or control characters")
 	case strings.ContainsAny(name, `:\/?*[]`) || strings.HasPrefix(name, "'") || strings.HasSuffix(name, "'"):
 		return fmt.Errorf(`sheet name %q may not contain : \ / ? * [ ] or start or end with '`, name)
 	}
@@ -400,6 +403,14 @@ func checkSheetName(name string) error {
 		return fmt.Errorf("sheet name: %w", err)
 	}
 	return nil
+}
+
+// shortName keeps a refusal short however long the name sent in was.
+func shortName(name string) string {
+	if r := []rune(name); len(r) > 40 {
+		return string(r[:40]) + "..."
+	}
+	return name
 }
 
 func utf16Len(s string) int { return len(utf16.Encode([]rune(s))) }
@@ -431,14 +442,11 @@ func parseCell(v any, kind string) (any, error) {
 	case json.Number:
 		s = val.String()
 	case float64:
-		// The digits beyond float64 precision are already lost at this point.
-		if math.Abs(val) >= 1e15 {
+		// Past 15 digits the number may already differ from the one sent.
+		s = strconv.FormatFloat(val, 'f', -1, 64)
+		if significantDigits(s) > sheetMaxDigits {
 			return nil, errors.New("the number has too many digits; send it as a string in a text column")
 		}
-		if kind == "number" {
-			return val, nil
-		}
-		s = strconv.FormatFloat(val, 'f', -1, 64)
 	case bool:
 		return nil, errors.New("true and false are not accepted; use an empty string for an empty cell, or the words to show")
 	default:
@@ -467,18 +475,30 @@ func parseNumber(s string) (any, error) {
 		}
 		return nil, errors.New("not a plain number such as 1234.5")
 	}
-	digits := strings.TrimPrefix(s, "-")
-	if strings.Contains(digits, ".") {
-		digits = strings.TrimRight(digits, "0")
-	}
-	digits = strings.TrimLeft(strings.Replace(digits, ".", "", 1), "0")
-	if len(digits) > sheetMaxDigits {
+	if significantDigits(s) > sheetMaxDigits {
 		return nil, fmt.Errorf("the number has more than %d digits and Excel would change it; use a text column", sheetMaxDigits)
 	}
 	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return i, nil
 	}
-	return strconv.ParseFloat(s, 64)
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return nil, errors.New("the number is out of range; use a text column")
+	}
+	// Below this, float64 loses digits and Excel stores zero.
+	if math.Abs(f) < 0x1p-1022 && strings.ContainsAny(s, "123456789") {
+		return nil, errors.New("the number is too small for Excel, which would change it; use a text column")
+	}
+	return f, nil
+}
+
+// significantDigits counts the digits of a plain number that a cell must keep.
+func significantDigits(s string) int {
+	s = strings.TrimPrefix(s, "-")
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(s, "0")
+	}
+	return len(strings.TrimLeft(strings.Replace(s, ".", "", 1), "0"))
 }
 
 func parseTime(s, want string, layouts ...string) (any, error) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -260,6 +261,10 @@ func TestCreateSpreadsheet_RefusesWrongValues(t *testing.T) {
 		{"leading zero", "number", "00123", "text"},
 		{"16 digits", "number", "1234567890123456", "text"},
 		{"16 digits sent as a number", "number", float64(1234567890123456), "text"},
+		{"17 digits with decimals sent as a number", "number", 123456789012345.67, "text"},
+		{"17 digits with decimals sent as a number to text", "text", 123456789012345.67, "string"},
+		{"too small to store", "number", "0." + strings.Repeat("0", 400) + "1", "text"},
+		{"stored only roughly", "number", "0." + strings.Repeat("0", 319) + "123456789", "text"},
 		{"thousands separator", "number", "1,234", "number"},
 		{"exponent", "number", "1e5", "number"},
 		{"word", "number", "abc", "number"},
@@ -303,6 +308,10 @@ func TestCreateSpreadsheet_RefusesBadShape(t *testing.T) {
 		"long row":          {sheetArgs("f", sheet("S", a, []any{"1", "2"})), "row 1"},
 		"rows missing":      {sheetArgs("f", map[string]any{"name": "S", "columns": a}), "rows"},
 		"duplicate sheets":  {sheetArgs("f", sheet("Abc", a), sheet("aBC", a)), "twice"},
+		"sigma sheets":      {sheetArgs("f", sheet("σ", a), sheet("ς", a)), "twice"},
+		"long s sheets":     {sheetArgs("f", sheet("s", a), sheet("ſ", a)), "twice"},
+		"reserved name":     {sheetArgs("f", sheet("history", a)), "History"},
+		"two line name":     {sheetArgs("f", sheet("a\nb", a)), "sheet name"},
 		"long sheet name":   {sheetArgs("f", sheet(strings.Repeat("名", 32), a)), "31"},
 		"sheet name slash":  {sheetArgs("f", sheet("a/b", a)), "sheet name"},
 		"empty sheet name":  {sheetArgs("f", sheet("", a)), "sheet name"},
@@ -314,6 +323,44 @@ func TestCreateSpreadsheet_RefusesBadShape(t *testing.T) {
 			wantRefused(t, sheetTool("").Execute(ctx, tc.args), tc.want)
 			wantNoFile(t, ws)
 		})
+	}
+}
+
+// Every number that is accepted reads back as the same number.
+func TestCreateSpreadsheet_NumbersAreNeverChanged(t *testing.T) {
+	values := []any{"123456789012.345", "0.000001", "-0.1", "999999999999999", "1.10", "0.0000000123456789", 0.1, 1234567.89, float64(-3)}
+	want := []float64{123456789012.345, 0.000001, -0.1, 999999999999999, 1.1, 0.0000000123456789, 0.1, 1234567.89, -3}
+	ctx, ws := sheetCtx(t, sheetDMKey, "direct", "u-1")
+	var rows []any
+	for _, v := range values {
+		rows = append(rows, []any{v})
+	}
+	if res := sheetTool("").Execute(ctx, sheetArgs("f", sheet("S", []any{col("A", "number")}, rows...))); res.IsError {
+		t.Fatal(res.ForLLM)
+	}
+	f := openSheet(t, onlyFile(t, ws))
+	for i := range want {
+		raw, _ := rawCell(t, f, "S", fmt.Sprintf("A%d", i+2))
+		if got, err := strconv.ParseFloat(raw, 64); err != nil || got != want[i] {
+			t.Errorf("%v became %q", values[i], raw)
+		}
+	}
+}
+
+// Refusals quote names the caller sent; they must not send megabytes back.
+func TestCreateSpreadsheet_RefusalsStayShort(t *testing.T) {
+	long := strings.Repeat("長", 1<<18)
+	for name, args := range map[string]map[string]any{
+		"sheet name":      sheetArgs("f", sheet(long, []any{col("A", "text")})),
+		"bad sheet name":  sheetArgs("f", sheet("/"+long, []any{col("A", "text")})),
+		"column, no kind": sheetArgs("f", sheet("S", []any{col(long[:30000], "")})),
+		"column, value":   sheetArgs("f", sheet("S", []any{col(long[:30000], "number")}, []any{"x"})),
+	} {
+		ctx, _ := sheetCtx(t, sheetDMKey, "direct", "u-1")
+		res := sheetTool("").Execute(ctx, args)
+		if !res.IsError || len(res.ForLLM) > 1000 {
+			t.Errorf("%s: refused=%v with %d bytes", name, res.IsError, len(res.ForLLM))
+		}
 	}
 }
 
@@ -480,7 +527,12 @@ func TestCreateSpreadsheet_ConversationKinds(t *testing.T) {
 					onlyFile(t, ws)
 					return
 				}
-				wantRefused(t, res, "private chat", "Do not paste")
+				if tc.whenOpen {
+					wantRefused(t, res, "ask for this file in a private chat", "Do not paste")
+				} else {
+					// The user may already be in a private chat: say what is wrong.
+					wantRefused(t, res, "cannot tell whether", "Do not paste")
+				}
 				wantNoFile(t, ws)
 			})
 		}
@@ -579,9 +631,16 @@ func TestCreateSpreadsheet_SchemaSurvivesProviders(t *testing.T) {
 
 func TestCreateSpreadsheet_DescriptionGuidesTheAssistant(t *testing.T) {
 	d := sheetTool("").Description()
-	for _, want := range []string{"query result", "never fill in", "500", "30 columns", "32767", "5 MB", "tell the user", "message", "send_file"} {
+	for _, want := range []string{"query result", "never fill in", "500", "30 columns", "32767", "5 MB", "tell the user", "message tool", "MEDIA:"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("description lacks %q", want)
+		}
+	}
+	// Assistants behind the MCP bridge have no send_file.
+	ctx, _ := sheetCtx(t, sheetDMKey, "direct", "u-1")
+	for _, text := range []string{d, sheetTool("").Execute(ctx, simpleArgs("f")).ForLLM} {
+		if strings.Contains(text, "send_file") {
+			t.Errorf("names a tool the assistant may not have: %s", text)
 		}
 	}
 }
