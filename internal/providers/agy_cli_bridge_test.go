@@ -3,8 +3,11 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -334,9 +337,8 @@ func TestAgyCLI_Bridge_MergeWritesHTTPShape(t *testing.T) {
 }
 
 // A call that names no agent (summary, title, classification, subagent) gets no
-// bridge at all, with a session or without, and no rule that allows one. agy
-// reads one file for every session, so the entry an earlier session left there
-// is taken out before the launch: it leads to that session's person.
+// bridge at all, with a session or without, and no rule that allows one. The
+// file agy reads for every session is left alone.
 func TestAgyCLI_Bridge_NotWithoutAnAgent(t *testing.T) {
 	for _, agentID := range []any{nil, "", "00000000-0000-0000-0000-000000000000", "not-an-id"} {
 		for _, key := range []string{"", "sk"} {
@@ -349,7 +351,7 @@ func TestAgyCLI_Bridge_NotWithoutAnAgent(t *testing.T) {
 			if _, err := p.Chat(context.Background(), req); err != nil {
 				t.Fatal(err)
 			}
-			if br.starts() != 0 || (*opened)[0].BridgeServer != "" || cw.calls != 1 || len(cw.last()) != 0 {
+			if br.starts() != 0 || (*opened)[0].BridgeServer != "" || cw.calls != 0 {
 				t.Errorf("agent=%v key=%q: starts=%d bridge=%q written=%v", agentID, key, br.starts(), (*opened)[0].BridgeServer, cw.last())
 			}
 		}
@@ -494,4 +496,110 @@ type urlPerKey struct{ n atomic.Int32 }
 
 func (u *urlPerKey) StartForBridgeContext(BridgeContext, string) (string, func() error, error) {
 	return fmt.Sprintf("http://127.0.0.1:%d/mcp/bridge", 40000+u.n.Add(1)), func() error { return nil }, nil
+}
+
+// blockedLaunches has every launch wait until open is called, and tells who
+// started, by work directory.
+func blockedLaunches(t *testing.T, p *AgyCLIProvider) (started func() []string, open func()) {
+	var mu sync.Mutex
+	var dirs []string
+	gate := make(chan struct{})
+	p.newSession = func(_ context.Context, o agycli.SessionOptions) (agySession, error) {
+		mu.Lock()
+		dirs = append(dirs, o.Workdir)
+		mu.Unlock()
+		<-gate
+		return scriptedAgySession{agycli.TurnResult{Answer: "ok"}, new(int)}, nil
+	}
+	p.writeBridgeConfig = func(map[string]any) (string, error) { return "", nil }
+	p.SetBridge(&urlPerKey{}, "tok")
+	open = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(open)
+	return func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(dirs) }, open
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for until := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("never happened: " + what)
+		}
+	}
+}
+
+// The wait for other launches ends, with the message known as unsent.
+func TestAgyCLI_LaunchWaitIsLimited(t *testing.T) {
+	old := launchWait
+	launchWait = 100 * time.Millisecond
+	t.Cleanup(func() { launchWait = old })
+	p, _, _ := scriptedAgy(t, agycli.TurnResult{Answer: "ok"})
+	started, open := blockedLaunches(t, p)
+	first := make(chan error, 1)
+	go func() { _, err := p.Chat(context.Background(), bridgeChatReq("a", "q")); first <- err }()
+	waitFor(t, "the first launch", func() bool { return len(started()) == 1 })
+	began := time.Now()
+	_, err := p.Chat(context.Background(), bridgeChatReq("b", "q"))
+	if !IsAgyNoReply(err) || !errors.Is(err, context.DeadlineExceeded) || time.Since(began) > 3*time.Second {
+		t.Errorf("err=%v after %v", err, time.Since(began))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := p.Chat(ctx, bridgeChatReq("c", "q")); IsAgyNoReply(err) || !errors.Is(err, context.Canceled) {
+		t.Errorf("given up by the caller: err=%v", err)
+	}
+	open()
+	if err := <-first; err != nil {
+		t.Error(err)
+	}
+	if _, err := p.Chat(context.Background(), bridgeChatReq("b", "q")); err != nil {
+		t.Errorf("the line is not free again: %v", err)
+	}
+}
+
+// Summaries and titles neither wait for a person's launch nor make one wait;
+// subagents are passed by it, all but one.
+func TestAgyCLI_BackgroundCallsDoNotHoldUpAConversation(t *testing.T) {
+	p, _, _ := scriptedAgy(t, agycli.TurnResult{Answer: "ok"})
+	started, open := blockedLaunches(t, p)
+	var wg sync.WaitGroup
+	chat := func(req ChatRequest) {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, _ = p.Chat(context.Background(), req) }()
+	}
+	background := func() ChatRequest { return chatReq("", "", "title?") }
+	chat(background())
+	chat(background())
+	waitFor(t, "two background calls at once", func() bool { return len(started()) == 2 })
+	if d := started(); d[0] == d[1] {
+		t.Error("two calls at once share a work directory")
+	}
+	chat(bridgeChatReq("person", "q"))
+	waitFor(t, "a conversation beside them", func() bool { return len(started()) == 3 })
+	open()
+	wg.Wait()
+	// Given back: no directory is added by calls one after the other.
+	seen := len(slices.Compact(slices.Sorted(slices.Values(started()))))
+	for range 3 {
+		_, _ = p.Chat(context.Background(), background())
+	}
+	if now := len(slices.Compact(slices.Sorted(slices.Values(started())))); now != seen {
+		t.Errorf("work directories grow from %d to %d", seen, now)
+	}
+
+	// One launch running, three subagents waiting, then a person: the person is
+	// second or third, not fifth.
+	p.launching <- struct{}{}
+	before := len(started())
+	for range 3 {
+		chat(bridgeChatReq("", "work"))
+	}
+	waitFor(t, "a subagent in line", func() bool { return len(p.subagentLaunch) == 1 })
+	time.Sleep(50 * time.Millisecond)
+	chat(bridgeChatReq("second person", "q"))
+	time.Sleep(50 * time.Millisecond)
+	<-p.launching
+	wg.Wait()
+	if at := slices.IndexFunc(started()[before:], func(d string) bool { return strings.Contains(d, "second") }); at < 0 || at > 1 {
+		t.Errorf("the person was launched as number %d", at+1)
+	}
 }

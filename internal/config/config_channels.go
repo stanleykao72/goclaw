@@ -485,8 +485,9 @@ type AgyCLIConfig struct {
 	// means "odoo" only; an empty list means none.
 	BridgeMCPServers []string `json:"bridge_mcp_servers" yaml:"bridge_mcp_servers"`
 	// BridgeMCPTools lists tools of those servers, by server name, that agy may
-	// or may not use. A tool in neither list may be used only if its name says
-	// that it reads.
+	// or may not use, for example {"odoo": {"allow": ["my_report"]}}. A tool in
+	// neither list is refused, except the general reading tools of an Odoo server
+	// (agyReadingTools in internal/mcp).
 	BridgeMCPTools map[string]AgyMCPToolRules `json:"bridge_mcp_tools,omitempty" yaml:"bridge_mcp_tools,omitempty"`
 }
 

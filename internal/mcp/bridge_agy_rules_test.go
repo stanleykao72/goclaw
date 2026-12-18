@@ -118,7 +118,7 @@ func TestBridgeServesAgyOnlyListedServers(t *testing.T) {
 			atomic.AddInt32(n, 100)
 			return mcpgo.NewToolResultText("deleted"), nil
 		})
-		s.AddTool(mcpgo.NewTool("search"), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		s.AddTool(mcpgo.NewTool("search_records"), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 			atomic.AddInt32(n, 1)
 			return mcpgo.NewToolResultText("ok"), nil
 		})
@@ -151,9 +151,9 @@ func TestBridgeServesAgyOnlyListedServers(t *testing.T) {
 		}
 		return c
 	}
-	all := []string{"mcp_odoo__search", "mcp_odoo___search", "mcp_other__search"}
+	all := []string{"mcp_odoo__search_records", "mcp_odoo___search_records", "mcp_other__search_records"}
 	deletes := []string{"mcp_odoo__delete", "mcp_odoo___delete", "mcp_other__delete"}
-	mayDelete := map[string]config.AgyMCPToolRules{"odoo": {Allow: []string{"delete"}, Deny: []string{"search"}}}
+	mayDelete := map[string]config.AgyMCPToolRules{"odoo": {Allow: []string{"delete"}, Deny: []string{"search_records"}}}
 	for who, tc := range map[string]struct {
 		limit *AgyLimits
 		want  []string
@@ -190,16 +190,18 @@ func TestBridgeServesAgyOnlyListedServers(t *testing.T) {
 	}
 }
 
-// Until an administrator says otherwise only what reads by its name is used.
+// Only what is listed is used, whatever a name may suggest.
 func TestAgyExternalToolRules(t *testing.T) {
 	var none config.AgyMCPToolRules
-	for _, name := range []string{"search_records", "read-record", "getModelFields", "list_models", "count_records", "aggregate_records"} {
+	for _, name := range []string{"list_models", "get_model_fields", "search_records", "read_records", "count_records",
+		"aggregate_records", "full_text_search", "list_attachments", "read_attachment"} {
 		if !agyMayUseExternal(none, name) {
 			t.Errorf("%s reads", name)
 		}
 	}
-	for _, name := range []string{"", "create_records", "write_records", "unlink_records", "execute_method", "call_json_api", "getOrCreateTag",
-		"get_or_create", "read_and_delete", "list_delete", "searchAndUpdate", "dashboard", "getter", "records_search", "GETALL", "取得"} {
+	for _, name := range []string{"", "create_records", "write_records", "unlink_records", "upload_attachment", "execute_method",
+		"call_json_api", "call_http_api", "orm", "content", "http", "dashboard", "get_access_token", "fetch_process_payment", "query_sql",
+		"read_record", "Search_Records", "search_records ", "list_something_else"} {
 		if agyMayUseExternal(none, name) {
 			t.Errorf("%s was allowed", name)
 		}

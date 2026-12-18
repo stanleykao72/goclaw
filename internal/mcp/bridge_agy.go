@@ -4,9 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/google/uuid"
@@ -76,7 +74,7 @@ func agyAllowsTool(ctx context.Context, name string) bool {
 	return store.AgentIDFromContext(ctx) != uuid.Nil && agyBridgeTools[name] && !(name == "cron" && l.CronCommands)
 }
 
-var agyHiddenServers sync.Map // servers already logged
+var agyHidden sync.Map // servers and tools already logged
 
 // agyExternalTools drops the tools of servers agy may not use. It goes by the
 // server's registered name, not by the tool name: the prefix of that is free
@@ -95,8 +93,11 @@ func agyExternalTools(ctx context.Context, all []tools.Tool) []tools.Tool {
 		if slices.Contains(l.ExternalServers, bt.ServerName()) {
 			if agyMayUseExternal(l.ExternalTools[bt.ServerName()], bt.OriginalName()) {
 				out = append(out, t)
+			} else if _, logged := agyHidden.LoadOrStore([2]string{bt.ServerName(), bt.OriginalName()}, true); !logged {
+				slog.Info("mcp.bridge: external tool is not allowed for agy, see providers.agy_cli.bridge_mcp_tools",
+					"server", bt.ServerName(), "tool", bt.OriginalName())
 			}
-		} else if _, logged := agyHiddenServers.LoadOrStore(bt.ServerName(), true); !logged {
+		} else if _, logged := agyHidden.LoadOrStore(bt.ServerName(), true); !logged {
 			slog.Warn("mcp.bridge: external server is not in providers.agy_cli.bridge_mcp_servers, agy cannot use it",
 				"server", bt.ServerName())
 		}
@@ -104,33 +105,15 @@ func agyExternalTools(ctx context.Context, all []tools.Tool) []tools.Tool {
 	return out
 }
 
-var (
-	toolNameWord = regexp.MustCompile(`[A-Z]+[a-z0-9]*|[a-z0-9]+`)
-	readingVerbs = []string{"get", "list", "search", "read", "count", "find", "fetch", "lookup", "query", "aggregate",
-		"describe", "show", "view"}
-	writingVerbs = []string{"create", "write", "update", "delete", "unlink", "remove", "add", "set", "edit", "insert",
-		"upsert", "patch", "put", "post", "replace", "clear", "reset", "archive", "cancel", "approve", "confirm",
-		"validate", "execute", "exec", "run", "call", "invoke", "send", "reply", "submit", "upload", "import", "save",
-		"sync", "move", "copy", "mark", "toggle", "apply", "start", "stop", "end", "link", "log", "register", "publish",
-		"enable", "disable", "and", "or"}
-)
+// agyReadingTools are the tools of an Odoo MCP server that only read. They are
+// the general ones; what an installation adds goes into its configuration.
+var agyReadingTools = []string{"list_models", "get_model_fields", "search_records", "read_records", "count_records",
+	"aggregate_records", "full_text_search", "list_attachments", "read_attachment"}
 
-// agyMayUseExternal reports whether agy may use a tool of a listed server. What
-// the lists do not name goes by its name: it must start with a verb that reads
-// and hold none that writes. A name that says neither is refused.
+// agyMayUseExternal reports whether agy may use a tool of a listed server: one
+// that is listed here or by the administrator. Nothing is concluded from a name.
 func agyMayUseExternal(rules config.AgyMCPToolRules, name string) bool {
-	if slices.Contains(rules.Deny, name) {
-		return false
-	}
-	if slices.Contains(rules.Allow, name) {
-		return true
-	}
-	words := toolNameWord.FindAllString(name, -1)
-	for i, w := range words {
-		words[i] = strings.ToLower(w)
-	}
-	return len(words) > 0 && slices.Contains(readingVerbs, words[0]) &&
-		!slices.ContainsFunc(words, func(w string) bool { return slices.Contains(writingVerbs, w) })
+	return !slices.Contains(rules.Deny, name) && (slices.Contains(rules.Allow, name) || slices.Contains(agyReadingTools, name))
 }
 
 // agyCronFields are the fields of a cron job agy may set. Others are refused:

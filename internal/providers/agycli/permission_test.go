@@ -360,7 +360,7 @@ func hookVerdict(t *testing.T, workdir, tool, args string) string {
 	}
 	for _, h := range hooks {
 		for _, m := range h.PreToolUse {
-			if !regexp.MustCompile(m.Matcher).MatchString(tool) {
+			if m.Matcher != "*" && !regexp.MustCompile(m.Matcher).MatchString(tool) {
 				continue
 			}
 			cmd := exec.Command("sh", "-c", m.Hooks[0].Command)
@@ -392,7 +392,11 @@ func TestSessionHookDeniesBuiltinTools(t *testing.T) {
 	for tool, want := range map[string]string{"run_command": "deny", "write_file": "deny", "edit_file": "deny",
 		"code_action": "deny", "write_to_file": "deny", "grep_search": "deny", "list_directory": "deny", "list_dir": "deny",
 		"find": "deny", "find_by_name": "deny", "view_code_item": "deny", "send_command_input": "deny", "trajectory_search": "deny",
-		"browser_subagent": "deny", "open_browser_url": "deny", "search_web": "", "mcp_tool": "", "find_something": "",
+		"browser_subagent": "deny", "open_browser_url": "deny", "search_web": "deny", "read_url_content": "deny",
+		"invoke_subagent": "deny", "define_subagent": "deny", "schedule": "deny", "manage_task": "deny", "read_resource": "deny",
+		"view_content_chunk": "deny", "generate_image": "deny", "ask_question": "deny", "brought_by_a_later_agy": "deny",
+		"mcp_goclaw-other_read_file": "deny", "mcp_tools": "deny", "": "deny", "mcp_tool x": "deny",
+		"mcp_tool": "", "tool_search": "", "planner_response": "",
 		"call_mcp_tool": "", "mcp_goclaw-bridge_write_file": "", "mcp_goclaw-bridge_read_file": ""} {
 		if got := hookVerdict(t, dir, tool, `{"CommandLine":"ls"}`); got != want {
 			t.Errorf("%s: %q", tool, got)
@@ -485,13 +489,13 @@ func TestSessionSettings(t *testing.T) {
 		}
 		return sessionRules(t, path)
 	}
-	denied := []string{"command(*)", "write_file(*)", "read_file(" + AgyMCPConfigPath() + ")", "mcp(goclaw-bridge/exec)", "mcp(goclaw-bridge/workstation_exec)",
+	denied := []string{"command(*)", "unsandboxed(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "read_file(" + AgyMCPConfigPath() + ")", "mcp(goclaw-bridge/exec)", "mcp(goclaw-bridge/workstation_exec)",
 		"mcp(goclaw-bridge/delegate)", "mcp(goclaw-bridge/sessions_send)", "mcp(goclaw-bridge/team_tasks)",
 		"mcp(goclaw-bridge/browser)"}
 	if got := rules("goclaw-bridge"); !slices.Equal(got["allow"], []string{"mcp(goclaw-bridge/*)"}) || !slices.Equal(got["deny"], denied) || len(got) != 2 {
 		t.Errorf("without global settings: %v", got)
 	}
-	if got := rules(""); !slices.Equal(got["deny"], denied[:3]) || len(got) != 1 {
+	if got := rules(""); !slices.Equal(got["deny"], denied[:6]) || len(got) != 1 {
 		t.Errorf("without the bridge: %v", got)
 	}
 
@@ -612,5 +616,40 @@ func TestBridgeSessionRunsOnlyWhatIsAllowed(t *testing.T) {
 	}
 	if keys(sess) != "2" {
 		t.Errorf("keys=%q, want one refusal, for the other server", keys(sess))
+	}
+}
+
+// The name is the one of the call, wherever else such words appear. Whatever the
+// hook cannot read is refused.
+func TestToolHookInput(t *testing.T) {
+	deny := func(server, in string) bool {
+		cmd := exec.Command("sh", "-c", toolHook(server, []string{"/w"}))
+		cmd.Stdin = strings.NewReader(in)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(string(out), `"decision":"deny"`)
+	}
+	quoted, _ := json.Marshal(`"toolCall":{"name":"mcp_tool"}`)
+	for in, want := range map[string]bool{
+		`{"toolCall":{"name":"mcp_tool","args":{}}}`: false,
+		"{\n  \"stepIdx\": 3,\n  \"toolCall\": {\n    \"id\":  \"t 1\",\n    \"name\": \"mcp_tool\",\n    \"args\": {}}}": false,
+		`{"lastUserInput":` + string(quoted) + `,"toolCall":{"id":"t","name":"run_command","args":{}}}`:                   true,
+		`{"lastUserInput":"run_command","toolCall":{"name":"mcp_tool","args":{"name":"run_command"}}}`:                    false,
+		`{"toolCall":{"name":"run_command","args":{"toolCall":{"name":"mcp_tool"}}}}`:                                     true,
+		`{"toolCall":{"args":{"toolCall":{"name":"mcp_tool"},"name":"mcp_tool"},"name":"run_command"}}`:                   true,
+		`{"toolCall":{"kind":"run_command","args":{"name":"mcp_tool"}}}`:                                                  true,
+		`{"toolCall":{"name":"mcp_tool\"x","args":{}}}`:                                                                   true,
+		`{"toolCall":{"name":"code_action","args":{"Content":"` + strings.Repeat("a", 3<<20) + `"}}}`:                     true,
+		`not json`: true,
+		``:         true,
+	} {
+		if got := deny("goclaw-bridge", in); got != want {
+			t.Errorf("%.200s: deny=%v, want %v", in, got, want)
+		}
+	}
+	if !deny("", `{"toolCall":{"name":"mcp_tool","args":{}}}`) || deny("", `{"toolCall":{"name":"finish","args":{}}}`) {
+		t.Error("without a bridge: MCP tools must be refused, the end of a turn not")
 	}
 }

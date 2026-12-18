@@ -103,6 +103,7 @@ type sessionEntry struct {
 	lastUsed     time.Time
 	spent        bool // not to be used again: a turn timed out or failed
 	bridgeCloser func() error
+	release      func() // gives the work directory back, may be nil
 }
 
 // closeEntry closes the live agy session and tears down its per-session bridge
@@ -121,8 +122,14 @@ func closeEntry(entry *sessionEntry) error {
 			firstErr = err
 		}
 	}
+	if entry.release != nil {
+		entry.release()
+	}
 	return firstErr
 }
+
+// launchWait is how long a call waits for the launches before its own.
+var launchWait = 90 * time.Second
 
 // AgyCLIProvider implements Provider by driving persistent interactive agy
 // sessions (one per goclaw session_key) so multi-turn memory works.
@@ -164,7 +171,11 @@ type AgyCLIProvider struct {
 
 	closed    chan struct{} // closed by Close() to stop the reaper
 	launching chan struct{} // held while the shared MCP config is written and an agy reads it
-	closeOnce sync.Once     // makes Close idempotent
+	// subagentLaunch is held by a subagent in line for launching: no more than one
+	// of them is ever ahead of a person's conversation.
+	subagentLaunch chan struct{}
+	keyless        sync.Map  // work directories in use by calls without a session
+	closeOnce      sync.Once // makes Close idempotent
 }
 
 // AgyCLIOption configures the provider.
@@ -289,6 +300,8 @@ func NewAgyCLIProvider(cliPath string, opts ...AgyCLIOption) *AgyCLIProvider {
 		sessions:     make(map[string]*sessionEntry),
 		closed:       make(chan struct{}),
 		launching:    make(chan struct{}, 1),
+
+		subagentLaunch: make(chan struct{}, 1),
 	}
 	// Default factory: wrap agycli.NewSession, closing over the resolved binary.
 	p.newSession = func(ctx context.Context, so agycli.SessionOptions) (agySession, error) {
@@ -622,13 +635,15 @@ func (p *AgyCLIProvider) getOrCreateEntry(ctx context.Context, sessionKey, model
 // reads it ONLY at startup and does NOT re-read mid-session, so a concurrent
 // session overwriting the file after THIS agy has launched does not affect it.
 // Step 2 must still precede launch so the fresh agy snapshots THIS session's URL.
-// Sessions are launched one at a time, and each is allowed only the server with
-// its own name, so an agy that does find another session's URL cannot use it. See BridgeSessionListeners.Start and
+// Sessions with a bridge are launched one at a time, and each is allowed only the
+// server with its own name, so an agy that does find another session's URL cannot
+// use it. Those without one neither wait nor write the file: they are allowed no
+// server at all. See BridgeSessionListeners.Start and
 // docs/agy-bridge-design.md.
 //
 // If anything fails after the listener is started, the listener is torn down so
 // no loopback port leaks.
-func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, systemPrompt string, bc BridgeContext) (*sessionEntry, error) {
+func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, systemPrompt string, bc BridgeContext) (_ *sessionEntry, err error) {
 	// Snapshot bridge deps under the lock (SetBridge may run concurrently).
 	p.mu.Lock()
 	bridge := p.bridge
@@ -637,10 +652,15 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 	writeCfg := p.writeBridgeConfig
 	p.mu.Unlock()
 
-	workDir, err := p.ensureWorkDir(bc.TenantID, sessionKey)
+	workDir, release, err := p.takeWorkDir(bc.TenantID, sessionKey)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			release()
+		}
+	}()
 
 	// The bridge acts for an agent and the person it talks to. A call that names
 	// no agent (summary, title, classification) gets none: there would
@@ -648,20 +668,14 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 	agentID, _ := uuid.Parse(bc.AgentID)
 	withBridge := bridge != nil && agentID != uuid.Nil
 
-	if bridge != nil && writeCfg != nil {
+	if withBridge && writeCfg != nil {
 		// One launch at a time: every agy reads the same file when it starts, and
 		// must not find the bridge of another person there.
-		select {
-		case p.launching <- struct{}{}:
-			defer func() { <-p.launching }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		done, err := p.waitToLaunch(ctx, sessionKey == "")
+		if err != nil {
+			return nil, err
 		}
-		if !withBridge {
-			if _, err := writeCfg(nil); err != nil {
-				return nil, fmt.Errorf("agy-cli: remove bridge config: %w", err)
-			}
-		}
+		defer done()
 	}
 
 	var bridgeCloser func() error
@@ -701,7 +715,7 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 		Sandbox:         p.sandbox,
 		BridgeServer:    bridgeServer,
 		BridgeDenied:    denied,
-		// Keyless (ephemeral) sessions share one workdir and may run at once.
+		// Their work directories are used again: the transcript would be ambiguous.
 		ScreenOnly: sessionKey == "",
 	})
 	if err != nil {
@@ -710,7 +724,61 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 		}
 		return nil, fmt.Errorf("agy-cli: new session: %w", err)
 	}
-	return &sessionEntry{sess: sess, lastUsed: time.Now(), bridgeCloser: bridgeCloser}, nil
+	return &sessionEntry{sess: sess, lastUsed: time.Now(), bridgeCloser: bridgeCloser, release: release}, nil
+}
+
+// waitToLaunch returns when it is this call's turn to start an agy, and what to
+// call afterwards. Nothing has been sent when it gives up.
+func (p *AgyCLIProvider) waitToLaunch(ctx context.Context, subagent bool) (done func(), err error) {
+	waiting, cancel := context.WithTimeout(ctx, launchWait)
+	defer cancel()
+	var held []chan struct{}
+	done = func() {
+		for _, line := range held {
+			<-line
+		}
+	}
+	lines := []chan struct{}{p.launching}
+	if subagent {
+		lines = []chan struct{}{p.subagentLaunch, p.launching}
+	}
+	for _, line := range lines {
+		select {
+		case line <- struct{}{}:
+			held = append(held, line)
+		case <-waiting.Done():
+			done()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			slog.Warn("agy-cli: gave up waiting for other launches", "name", p.name, "waited", launchWait)
+			return nil, fmt.Errorf("agy-cli: other launches take too long: %w: %w", agycli.ErrNotSent, waiting.Err())
+		}
+	}
+	return done, nil
+}
+
+// takeWorkDir returns the directory for a session and what to call when it is no
+// longer used. Calls without a key may run at once and each has rules and
+// instructions of its own there, so each takes one nobody is using. They are
+// taken again later rather than made anew: agy keeps a list of all it has seen.
+func (p *AgyCLIProvider) takeWorkDir(tenantID, sessionKey string) (dir string, release func(), err error) {
+	if sessionKey != "" {
+		dir, err = p.ensureWorkDir(tenantID, sessionKey)
+		return dir, func() {}, err
+	}
+	for n := 0; ; n++ {
+		key := ""
+		if n > 0 {
+			key = fmt.Sprintf("\x00%d", n)
+		}
+		if dir, err = p.ensureWorkDir(tenantID, key); err != nil {
+			return "", nil, err
+		}
+		if _, used := p.keyless.LoadOrStore(dir, true); !used {
+			return dir, sync.OnceFunc(func() { p.keyless.Delete(dir) }), nil
+		}
+	}
 }
 
 // ensureWorkDir returns a stable per-session workdir under baseWorkDir and creates

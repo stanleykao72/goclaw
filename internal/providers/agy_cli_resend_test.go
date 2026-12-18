@@ -3,11 +3,14 @@ package providers
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/nextlevelbuilder/goclaw/internal/cron"
 	"github.com/nextlevelbuilder/goclaw/internal/providers/agycli"
 )
+
+var scriptedMu sync.Mutex // sessions of one test share their records
 
 type scriptedAgySession struct {
 	turn  agycli.TurnResult
@@ -15,6 +18,8 @@ type scriptedAgySession struct {
 }
 
 func (s scriptedAgySession) SendPrompt(context.Context, string) (agycli.TurnResult, error) {
+	scriptedMu.Lock()
+	defer scriptedMu.Unlock()
 	*s.calls++
 	return s.turn, nil
 }
@@ -26,6 +31,8 @@ func scriptedAgy(t *testing.T, turn agycli.TurnResult) (p *AgyCLIProvider, opene
 	t.Cleanup(func() { p.Close() })
 	opened, calls = new([]agycli.SessionOptions), new(int)
 	p.newSession = func(_ context.Context, o agycli.SessionOptions) (agySession, error) {
+		scriptedMu.Lock()
+		defer scriptedMu.Unlock()
 		*opened = append(*opened, o)
 		return scriptedAgySession{turn, calls}, nil
 	}

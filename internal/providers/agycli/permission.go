@@ -265,7 +265,7 @@ var BridgeToolsDenied = []string{"exec", "workstation_exec", "delegate", "sessio
 // people in a chat.
 func deniedRules(server string, alsoDenied []string) ([]string, error) {
 	// The MCP config holds the gateway's token.
-	rules := []string{"command(*)", "write_file(*)", "read_file(" + AgyMCPConfigPath() + ")"}
+	rules := []string{"command(*)", "unsandboxed(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "read_file(" + AgyMCPConfigPath() + ")"}
 	if server != "" {
 		for _, tool := range slices.Concat(BridgeToolsDenied, alsoDenied) {
 			rules = append(rules, "mcp("+server+"/"+tool+")")
@@ -386,18 +386,31 @@ const (
 		`Read the user's files with the read_file tool of the goclaw-bridge MCP server."}`
 )
 
-// builtinToolsOff are agy's own tools that run something, write, look through
-// files, conversations or terminals, or browse from the host. The names for
-// hooks are the step types that agy 1.6.0 describes in the help it carries, where
-// a file is written by code_action and read by view_file; the names of the tools
-// and those on its website differ, so they are listed too.
-var builtinToolsOff = []string{
-	"run_command", "shell_exec", "send_command_input", "command_status", "run_extension_code", "execute_notebook",
-	"code_action", "file_change", "write_blob", "delete_directory", "move", "edit_notebook",
-	"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
-	"list_directory", "list_dir", "find", "find_by_name", "grep_search", "code_search", "codebase_search", "find_all_references",
-	"view_file_outline", "view_code_item", "read_notebook", "read_terminal", "trajectory_search",
-	"browser_.*", "open_browser_url", "execute_browser_javascript", "read_browser_page", "list_browser_pages",
+// toolsOn are the steps of agy that stay on; any other is refused, also one a
+// later agy brings. Hooks get the step types agy 1.6.0 describes in the help it
+// carries. These look up a tool or only belong to the conversation itself. The
+// bridge's tools and the limited file reader are added in toolHook.
+var toolsOn = []string{"tool_search", "planner_response", "user_input", "system_message", "ephemeral_message",
+	"error_message", "checkpoint", "finish"}
+
+// toolName prints the name of the tool a hook is called for, read from the
+// start of the toolCall object: what the model puts into the arguments comes
+// after it and cannot pass for the name. It prints nothing when unsure.
+const toolName = `awk '{ s = s $0 " " } END { i = index(s, "\"toolCall\""); if (!i) exit; s = substr(s, i + 10, 1000); ` +
+	`if (match(s, /^[ \t]*:[ \t]*[{][ \t]*("[A-Za-z_]+"[ \t]*:[ \t]*("[^"\\]*"|[0-9]+)[ \t]*,[ \t]*)*"name"[ \t]*:[ \t]*"[A-Za-z0-9_.-]+"/)) ` +
+	`{ s = substr(s, RSTART, RLENGTH); sub(/"$/, "", s); sub(/.*"/, "", s); print s } }'`
+
+// toolHook is the command agy runs before every tool. No output leaves the call
+// to the permission rules. Without a bridge its tools are refused as well.
+func toolHook(server string, readDirs []string) string {
+	on, named := slices.Clone(toolsOn), "goclaw-bridge"
+	if server != "" {
+		named = server
+		on = append(on, "mcp_tool", "call_mcp_tool", shellSingleQuote("mcp_"+server+"_")+"*")
+	}
+	return `in=$(cat); n=$(printf '%s' "$in" | ` + toolName + `) || n=; case "$n" in ` + strings.Join(on, "|") + `) ;; ` +
+		`view_file|read_file) printf '%s' "$in" | { ` + readHook(named, readDirs) + `; } ;; ` +
+		`*) printf '%s' ` + shellSingleQuote(strings.ReplaceAll(toolsOff, "goclaw-bridge", named)) + ` ;; esac; exit 0`
 }
 
 // readHook lets the built-in read_file through in the given directories only. agy
@@ -420,23 +433,19 @@ func readHook(server string, dirs []string) string {
 
 // writeBuiltinToolHook writes the hook for a session.
 func writeBuiltinToolHook(workdir, server string) error {
-	if server == "" {
-		server = "goclaw-bridge" // no such server: only named in the refusals
+	allowed := []string{workdir}
+	if server != "" {
+		allowed = append(allowed, filepath.Join(AgyAppDir(), "mcp", server))
 	}
 	var dirs []string
-	for _, dir := range []string{workdir, filepath.Join(AgyAppDir(), "mcp", server)} {
+	for _, dir := range allowed {
 		dirs = append(dirs, dir)
 		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
 			dirs = append(dirs, real)
 		}
 	}
-	hook := func(matcher, command string) map[string]any {
-		return map[string]any{"matcher": matcher, "hooks": []any{map[string]any{"command": command, "timeout": 10}}}
-	}
-	off := strings.ReplaceAll(toolsOff, "goclaw-bridge", server)
 	data, err := json.MarshalIndent(map[string]any{"goclaw": map[string]any{"PreToolUse": []any{
-		hook("^("+strings.Join(builtinToolsOff, "|")+")$", "printf '%s' "+shellSingleQuote(off)),
-		hook("^(view_file|read_file)$", readHook(server, dirs)),
+		map[string]any{"matcher": "*", "hooks": []any{map[string]any{"command": toolHook(server, dirs), "timeout": 10}}},
 	}}}, "", "  ")
 	if err != nil {
 		return err

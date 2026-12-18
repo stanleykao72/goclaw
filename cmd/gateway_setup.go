@@ -34,7 +34,7 @@ import (
 // gatewayOwnFiles are the gateway's files and directories in the workspace
 // root. An agent that shares the root must not read or send them.
 var gatewayOwnFiles = []string{
-	"config.json", "memory.db", "memory.db-wal", "memory.db-shm",
+	"config.json", ".env", ".env.local", "memory.db", "memory.db-wal", "memory.db-shm",
 	"goclaw.db", "goclaw.db-wal", "goclaw.db-shm",
 	"memory/", "delegate/",
 }
@@ -279,7 +279,7 @@ func setupToolRegistry(
 	// Non-shared agents are already isolated by resolvePath boundary check, but
 	// deny paths add defense-in-depth.
 	internalDenyPaths := []string{
-		"config.json", "memory.db", "memory.db-wal", "memory.db-shm",
+		"config.json", ".env", ".env.local", "memory.db", "memory.db-wal", "memory.db-shm",
 		"goclaw.db", "goclaw.db-wal", "goclaw.db-shm",
 		"memory/", ".media/", ".uploads/", "delegate/",
 	}
