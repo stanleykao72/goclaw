@@ -1,9 +1,9 @@
-// Package esmithkm is the e-smith km-meeting writeback plugin for goclaw.
+// Package esmithkm is the example km-meeting writeback plugin for goclaw.
 //
 // It implements the line.MessageHook interface to own the entire km-meeting
 // ingest → conversation → Odoo writeback workflow that used to live inside
 // internal/channels/line/. Moving it out lets the channel adapter stay
-// generic (upstream-able to nextlevelbuilder/goclaw) while the e-smith
+// generic (upstream-able to nextlevelbuilder/goclaw) while the example
 // vertical continues to live in fork-only code.
 //
 // # One-way import rule
@@ -22,7 +22,7 @@
 // constructs a *Hook via New, and calls lineCh.RegisterHook(hook).
 // If the env vars are missing, no hook is registered and the channel
 // behaves like a generic LINE adapter — this preserves backwards
-// compatibility for non-esmith deployments that might ever use this fork.
+// compatibility for non-example deployments that might ever use this fork.
 //
 // # Lifecycle
 //

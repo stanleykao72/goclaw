@@ -111,7 +111,7 @@ func identityCtxForUser(uid string) context.Context {
 	ctx := store.WithTenantID(context.Background(), testTenant())
 	ctx = store.WithAgentID(ctx, uuid.New())
 	ctx = store.WithUserID(ctx, uid)
-	ctx = store.WithAgentKey(ctx, "e-smith-hub")
+	ctx = store.WithAgentKey(ctx, "example-hub")
 	ctx = WithToolChannelType(ctx, "telegram")
 	ctx = WithToolPeerKind(ctx, "direct")
 	ctx = WithToolChatID(ctx, "chat-99")
@@ -264,7 +264,7 @@ func TestNotebookRecall_QueriesResolvedSet_DM(t *testing.T) {
 	tool := newSetTool(fr,
 		sharedRow("nb-shared"),
 		userRow("user-42", "nb-user"),
-		agentRow("e-smith-hub", "nb-agent"),
+		agentRow("example-hub", "nb-agent"),
 	)
 
 	res := tool.Execute(identityCtx(), map[string]any{"question": "q"})
@@ -297,7 +297,7 @@ func TestNotebookRecall_CrossUserIsolation(t *testing.T) {
 			sharedRow("nb-shared"),
 			userRow("user-A", "nb-user-A"),
 			userRow("user-B", "nb-user-B"),
-			agentRow("e-smith-hub", "nb-agent"),
+			agentRow("example-hub", "nb-agent"),
 		}
 	}
 
@@ -357,7 +357,7 @@ func TestNotebookRecall_QueriesResolvedSet_Group(t *testing.T) {
 	tool := newSetTool(fr,
 		sharedRow("nb-shared"),
 		userRow("user-777", "nb-user"),
-		agentRow("e-smith-hub", "nb-agent"),
+		agentRow("example-hub", "nb-agent"),
 		groupRow("chat-999", "nb-group"),
 	)
 
@@ -390,7 +390,7 @@ func TestNotebookRecall_MergesMultipleAnswers(t *testing.T) {
 	tool := newSetTool(fr,
 		sharedRow("nb-shared"),
 		userRow("user-42", "nb-user"),
-		agentRow("e-smith-hub", "nb-agent"),
+		agentRow("example-hub", "nb-agent"),
 	)
 
 	res := tool.Execute(identityCtx(), map[string]any{"question": "q"})
@@ -436,7 +436,7 @@ func TestNotebookRecall_PartialFailureKeepsSurvivors(t *testing.T) {
 	tool := newSetTool(fr,
 		sharedRow("nb-shared"),
 		userRow("user-42", "nb-user"),
-		agentRow("e-smith-hub", "nb-agent"),
+		agentRow("example-hub", "nb-agent"),
 	)
 
 	res := tool.Execute(identityCtx(), map[string]any{"question": "q"})
@@ -675,7 +675,7 @@ func TestParseNLMAnswer_ValueWrapper(t *testing.T) {
 		want string
 		ok   bool
 	}{
-		{"value_wrapper", `{"value":{"answer":"林志明、1200萬","citations":{}}}`, "林志明、1200萬", true},
+		{"value_wrapper", `{"value":{"answer":"王大明、100萬","citations":{}}}`, "王大明、100萬", true},
 		{"flat", `{"answer":"hello"}`, "hello", true},
 		{"error_shape", `{"status":"error","error":"Authentication expired"}`, "", false},
 		{"prefix_noise", "Querying...\n{\"value\":{\"answer\":\"ok\"}}", "ok", true},

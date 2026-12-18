@@ -46,7 +46,7 @@ var BridgeToolNames = map[string]bool{
 	// use_skill is deliberately NOT in this legacy fallback set: upstream's
 	// bridgeToolAllowed contract (and its tests) keep it blocked for callers with
 	// no verified agent policy; agents WITH a policy get it via the policy path
-	// (#1373). The pre-upgrade e-smith list had it here — see resolution-log.
+	// (#1373). The pre-upgrade example list had it here — see resolution-log.
 	// Media
 	"read_image":   true,
 	"create_image": true,
@@ -170,7 +170,7 @@ func bridgeRegisteredToolNames(reg *tools.Registry) []string {
 //     anonymous exposure is unchanged;
 //   - callers WITH an agent policy get exactly the policy-filtered surface
 //     (same WouldAllow predicate the call path always enforced);
-//   - on top of that, the per-agent memory mode must permit the tool (e-smith
+//   - on top of that, the per-agent memory mode must permit the tool (example
 //     addition, design D7): the tool is allowed only if BOTH the agent policy
 //     and the memory mode allow it, at list time and at call time alike.
 func bridgeToolAllowed(reg *tools.Registry, policyEngine *tools.PolicyEngine, ctx context.Context, name string) bool {

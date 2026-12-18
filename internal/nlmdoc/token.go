@@ -6,7 +6,7 @@
 // AUTH / TOKEN BROKER: we never store our own OAuth client secret. Instead we
 // reuse rclone's gdrive remote as a token broker — `rclone about gdrive:`
 // forces a refresh and `rclone config show gdrive` exposes the resulting
-// access_token (full drive scope, account = stanleykao72 = the nlm account).
+// access_token (full drive scope, account = example-user = the nlm account).
 //
 // CRITICAL DEVIATION FROM THE SPEC TEXT: the Google Docs API
 // (docs.googleapis.com) is DISABLED on rclone's shared GCP project and cannot

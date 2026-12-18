@@ -402,7 +402,7 @@ func (s *curationSweeper) sweep(ctx context.Context) {
 	// Resolve the default agent's tenant and inject it before any store read so
 	// the whole sweep (ListGroups → curate's ListByKey → trim) shares one
 	// tenant-scoped context. Fall back to MasterTenantID (the single-tenant
-	// e-smith deployment writes pending under Master). Multi-tenant enumeration
+	// example deployment writes pending under Master). Multi-tenant enumeration
 	// (sweeping every tenant) is a followup.
 	tenantID := store.MasterTenantID
 	if s.agents != nil {

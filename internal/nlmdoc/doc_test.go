@@ -76,7 +76,7 @@ func TestEnsureFolder_CreatesMissingLevels(t *testing.T) {
 	}
 
 	lib := newLib(doer)
-	id, err := lib.EnsureFolder(context.Background(), []string{"goclaw-memory", "esmith", "user"})
+	id, err := lib.EnsureFolder(context.Background(), []string{"goclaw-memory", "acme", "user"})
 	if err != nil {
 		t.Fatalf("EnsureFolder: %v", err)
 	}

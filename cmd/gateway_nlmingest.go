@@ -202,7 +202,7 @@ type nlmIngestNameResolver struct {
 	client *lw.Client // lazily built from the first enabled lineworks instance's creds; nil on failure
 }
 
-// UserDisplayName resolves a LINE WORKS user's display name (e.g. 高玉明) via the
+// UserDisplayName resolves a LINE WORKS user's display name (e.g. 王小明) via the
 // directory. Requires directory.read on the bot token; on any error (incl. the
 // scope not being granted) it returns "" so the Doc falls back to an id-only
 // name. The result is naturally cached by the pointer table — the worker only

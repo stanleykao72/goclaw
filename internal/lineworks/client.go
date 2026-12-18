@@ -122,7 +122,7 @@ func (c *Client) sendText(ctx context.Context, path, text string) error {
 //
 // Email is the LINE WORKS account id ("<local>@<domain>", internal — rarely
 // matches an external system's login). PrivateEmail is the directory's
-// "個人電子郵件地址" field, which e-smith populates with the person's real
+// "個人電子郵件地址" field, which example populates with the person's real
 // login email — it equals the Odoo res.users login for both synced and
 // pre-existing accounts, making it the reliable cross-system identity key.
 type User struct {
@@ -137,7 +137,7 @@ type User struct {
 }
 
 // DisplayName returns the LINE WORKS display name ("lastName"+"firstName",
-// e.g. 高玉明). Empty when the directory has no name set.
+// e.g. 王小明). Empty when the directory has no name set.
 func (u *User) DisplayName() string {
 	return strings.TrimSpace(u.UserName.LastName + u.UserName.FirstName)
 }

@@ -58,7 +58,7 @@ func writeDraft(t *testing.T, dir, ref, lineUID, subject string, partnerIDs []in
 
 func newTestHandler(t *testing.T, verifier IDTokenVerifier, dir string, mcpFn func(context.Context, string, string, string, map[string]any, any) error) *LiffHandler {
 	t.Helper()
-	h := NewLiffHandler(verifier, dir, "mcp://stub", "stub-token", []string{"https://odoo-esmith*.odoo.com"})
+	h := NewLiffHandler(verifier, dir, "mcp://stub", "stub-token", []string{"https://odoo-example*.odoo.com"})
 	if mcpFn != nil {
 		h.mcp = mcpFn
 	}
@@ -288,14 +288,14 @@ func TestSubmitEndpoint_AtomicRewrite(t *testing.T) {
 // --- CORS ------------------------------------------------------------------
 
 func TestCORS_AllowsOdooStagingSubdomain(t *testing.T) {
-	h := NewLiffHandler(&fakeVerifier{}, "/tmp", "mcp://stub", "stub", []string{"https://odoo-esmith*.odoo.com"})
+	h := NewLiffHandler(&fakeVerifier{}, "/tmp", "mcp://stub", "stub", []string{"https://odoo-example*.odoo.com"})
 	tests := []struct {
 		origin string
 		want   bool
 	}{
-		{"https://odoo-esmith-v18-stage35-29554478.dev.odoo.com", false}, // host tail differs
-		{"https://odoo-esmith.odoo.com", true},
-		{"https://odoo-esmith-prod.odoo.com", true},
+		{"https://odoo-example-v18-stage1-12345678.dev.odoo.com", false}, // host tail differs
+		{"https://odoo-example.odoo.com", true},
+		{"https://odoo-example-prod.odoo.com", true},
 		{"https://evil.example.com", false},
 		{"", false},
 	}

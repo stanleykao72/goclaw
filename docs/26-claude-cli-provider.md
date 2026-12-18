@@ -4,7 +4,7 @@
 
 ## 1. Context — why `claude_cli`
 
-e-smith-hub currently runs on the **ACP** provider (`acp`, `internal/store/provider_store.go:32`), an Agent Client Protocol subprocess driven via a JS adapter. The switch target is the **Go-native `claude_cli` provider**, which shells out to the real `claude` CLI directly:
+example-hub currently runs on the **ACP** provider (`acp`, `internal/store/provider_store.go:32`), an Agent Client Protocol subprocess driven via a JS adapter. The switch target is the **Go-native `claude_cli` provider**, which shells out to the real `claude` CLI directly:
 
 | Dimension | ACP (`acp`) | `claude_cli` |
 |-----------|-------------|--------------|
@@ -14,7 +14,7 @@ e-smith-hub currently runs on the **ACP** provider (`acp`, `internal/store/provi
 | Session history | Adapter-managed | CLI-managed `.jsonl` under `~/.claude/projects/<enc>/<uuid>.jsonl` |
 | Tool execution | ACP tool calls | CLI-internal + GoClaw MCP bridge (`--mcp-config`) |
 
-Decision: switch e-smith-hub's agent rows from provider `acp` → `claude_cli` to drop the JS hop and gain Opus 4.8 through the system binary. The provider is intentionally **subscription-billed**, so dollar-cost enforcement is excluded by design (`internal/usage/caps/service.go:243` lists `ProviderClaudeCLI` among non-enforced providers).
+Decision: switch example-hub's agent rows from provider `acp` → `claude_cli` to drop the JS hop and gain Opus 4.8 through the system binary. The provider is intentionally **subscription-billed**, so dollar-cost enforcement is excluded by design (`internal/usage/caps/service.go:243` lists `ProviderClaudeCLI` among non-enforced providers).
 
 The provider's own docstring frames the contract (`internal/providers/claude_cli.go:41-43`): *"It acts as a thin proxy: CLI manages session history, tool execution, and context. GoClaw only forwards the latest user message and streams back the response."* That thin-proxy assumption is the root of the K respawn-amnesia regression (§4).
 
@@ -88,7 +88,7 @@ Net vs the docs/25 §12 ACP gap inventory: `claude_cli` **wins** on A/B/D/E/H an
 **Root cause.** Per-agent external servers are injected **directly** into `--mcp-config`: `buildMCPServerLookup` (`gateway_providers.go:213-241`) copies `Name/Transport/Command/URL/Args/Headers/Env` into `MCPServerEntry` (`gateway_providers.go:229-238`) but drops `info.ToolAllow`/`info.ToolDeny` (the store **does** return them: `mcp_store.go:75-76` `MCPAccessInfo.ToolAllow/ToolDeny`), and calls `ListAccessible(ctx, aid, "")` with **empty userID** (`gateway_providers.go:218`) — bypassing per-user grant scoping and per-user credential resolution (the native path's `resolveServerCredentials(ctx, info, userID)`, `manager.go:357,375`, is unreachable). `MCPServerEntry` has no ToolAllow/Deny fields (`claude_cli_mcp.go:20-28`). These rows are written verbatim into `mcpServers` (`claude_cli_mcp.go:116-126`) and the `claude` subprocess connects **directly** (`claude_cli_session.go:51-52`). v3.14's `IsToolAllowed`/`grant_checker` run **only** on the bridge/pool path (`manager_connect.go:156,249`; `bridge_tool.go:192`) — `claude_cli` imports zero of `internal/mcp` (grep-confirmed).
 
 **Two options:**
-- **Option A (force-route, preferred for e-smith-hub security parity).** Stop injecting external servers into `--mcp-config`; proxy them through `goclaw-bridge` so every external tool call traverses `BridgeTool.Execute → grant_checker.IsAllowed` (`bridge_tool.go:189`) + `IsToolAllowed` (`tool_filter.go:12`), giving runtime revocation recheck. Requires building bridge proxying of non-builtin MCP tools (`bridge_server.go:20-51` currently exposes only builtins) and making `buildMCPServerLookup` stop emitting direct entries.
+- **Option A (force-route, preferred for example-hub security parity).** Stop injecting external servers into `--mcp-config`; proxy them through `goclaw-bridge` so every external tool call traverses `BridgeTool.Execute → grant_checker.IsAllowed` (`bridge_tool.go:189`) + `IsToolAllowed` (`tool_filter.go:12`), giving runtime revocation recheck. Requires building bridge proxying of non-builtin MCP tools (`bridge_server.go:20-51` currently exposes only builtins) and making `buildMCPServerLookup` stop emitting direct entries.
 - **Option B (filter-at-write, lighter).** Add `ToolAllow`/`ToolDeny` to `MCPServerEntry` (`claude_cli_mcp.go:20`), carry `info.ToolAllow`/`info.ToolDeny` in `buildMCPServerLookup` (`gateway_providers.go:229`), pass real `req.UserID` to `ListAccessible` (`gateway_providers.go:218`) and resolve per-user creds before write, then append CLI-native `--allowedTools mcp__<server>__<tool>` / `--disallowedTools` derived from allow/deny (`buildArgs` already manages `--disallowedTools`, `claude_cli_session.go:69-76`). Note Option B has **no runtime revocation recheck** — for sensitive servers Option A is the correct minimal-blast-radius fix. Option B also requires changing the lookup signature `MCPServerLookup(ctx, agentID string)` (`claude_cli_mcp.go:32`) to add userID.
 
 ## 5. Follow-ups (non-blocking)
@@ -105,14 +105,14 @@ Net vs the docs/25 §12 ACP gap inventory: `claude_cli` **wins** on A/B/D/E/H an
 
 ### 6.1 DB provider switch
 
-Switch e-smith-hub agent rows: provider type `acp` → `claude_cli` (`internal/store/provider_store.go:32 → :26`). Registry resolves `claude_cli` (DB type) to the `claude-cli` registered provider (`cmd/gateway_providers.go:449`). Both types are in the enabled maps (`provider_store.go:76,82,217,218`).
+Switch example-hub agent rows: provider type `acp` → `claude_cli` (`internal/store/provider_store.go:32 → :26`). Registry resolves `claude_cli` (DB type) to the `claude-cli` registered provider (`cmd/gateway_providers.go:449`). Both types are in the enabled maps (`provider_store.go:76,82,217,218`).
 
 ### 6.2 Pre-switch verification
 
 1. **MCP wiring** — confirm `AgentMCPLookup` is set (`gateway_providers.go:471`) and base bridge config present; verify no agent falls to the no-MCP path (§2.3).
 2. **Identity** — bridge HMAC verifies (`server.go:280`, `VerifyBridgeContext`); agent-key injected (`server.go:301`); session tools resolve identity. **Confirm SenderID gate behavior** (currently fail-closed group-scoped — fix §4.2 before relying on per-sender writes).
 3. **K replay** — smoke-test agent respawn: kill subprocess, ensure prior-turn context survives (requires §4.1 fix or accept `.jsonl`-only durability).
-4. **External MCP** — if any e-smith-hub agent has sensitive external MCP servers with ToolAllow/ToolDeny or per-user creds, **do not switch until §4.3 is applied** (currently unenforced on CLI path).
+4. **External MCP** — if any example-hub agent has sensitive external MCP servers with ToolAllow/ToolDeny or per-user creds, **do not switch until §4.3 is applied** (currently unenforced on CLI path).
 5. **Usage** — verify usage-event panel shows `claude_cli` skip events with token counts (expected, not a regression).
 
 ### 6.3 Rollback
@@ -145,7 +145,7 @@ Provider switch is a DB-row change with no schema migration — revert by settin
 
 ## 8. Open decisions
 
-1. **I — RESOLVED (2026-06-18): Option A** (force-route external MCP through the goclaw-bridge for runtime grant recheck). e-smith-hub uses odoo-prod (sensitive, per-user). Requires building the bridge dynamic-proxy substrate (i-3a) — full design in §10.
+1. **I — RESOLVED (2026-06-18): Option A** (force-route external MCP through the goclaw-bridge for runtime grant recheck). example-hub uses odoo-prod (sensitive, per-user). Requires building the bridge dynamic-proxy substrate (i-3a) — full design in §10.
 2. K — replay transport: serialize prior turns as a stream-json transcript via buildStreamJSONInput (claude_cli_session.go:228) vs a flattened text preamble before the latest user message. Stream-json preserves role structure; text preamble is simpler but lossy.
 3. F/cost — whether to surface CLI-reported cost_usd (claude_cli_types.go:13,30) as an informational, non-enforced metric distinct from the cap system, given claude_cli is subscription-billed (caps intentionally skipped, service.go:243). Decide before building the analytics panel display.
 4. G — reconcile PreToolUse matchers with --disallowedTools: either document that PreToolUse only matters in the disable-MCP/summoner path (built-ins disabled on the normal bridge chat path, claude_cli_session.go:75), or move security enforcement onto the MCP-bridge tools the CLI actually calls. Also decide whether to add PostToolUse/Stop/SessionStart lifecycle hooks.
@@ -543,7 +543,7 @@ Two problems:
 1. **Latency**: the sub-agent indirection turns a few-second WebSearch into ~55-100s.
 2. **Control-escape** (concrete instance of docs/25 §12-D / docs/26 D gap): the sub-agent bypasses `--disallowedTools`, the goclaw MCP bridge, AND the PreToolUse security hooks. It can run WebSearch today — and, by the same escape, potentially Bash/Read/Write that the main agent has blocked. **This is a security gap, not just a perf nit.**
 
-NOT the bottleneck (ruled out): MCP pool warmup (e-smith-hub odoo-prod connected in <1s); "odoo-prod connected twice" was two DIFFERENT agents (e-smith-hub allow_size=6 + another agent allow_size=4), not a double-connect.
+NOT the bottleneck (ruled out): MCP pool warmup (example-hub odoo-prod connected in <1s); "odoo-prod connected twice" was two DIFFERENT agents (example-hub allow_size=6 + another agent allow_size=4), not a double-connect.
 
 ### 12.2 Fix (ready to implement)
 

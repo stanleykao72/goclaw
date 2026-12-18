@@ -40,7 +40,7 @@ import (
 type WorksLiffVerifier struct {
 	// ClientID is the expected `aud` — the WORKS WOFF/OAuth client id.
 	ClientID string
-	// TenantID is the WORKS domainId (e.g. 401190607); templates the certs +
+	// TenantID is the WORKS domainId (e.g. 123456789); templates the certs +
 	// openid-configuration URLs.
 	TenantID string
 

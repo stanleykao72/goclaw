@@ -6,7 +6,7 @@ I have everything needed. Let me verify the `package` declaration and confirm `R
 
 # agy-cli Provider — EXACT Go Contracts
 
-All files are in package `providers` (`/Users/stanleykao72/Documents/goclaw-fork/internal/providers/`). Import path: `github.com/<...>/internal/providers` (the registry depends on `github.com/google/uuid`).
+All files are in package `providers` (`/home/dev/goclaw/internal/providers/`). Import path: `github.com/<...>/internal/providers` (the registry depends on `github.com/google/uuid`).
 
 ## 1. `Provider` interface (all methods)
 
@@ -393,7 +393,7 @@ I now have everything needed. Here is the full report.
 
 # claude_cli Chat/ChatStream — verbatim source + exec-lifecycle explanation
 
-Files: `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_chat.go` and `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_session.go`. Supporting types/parsers in `claude_cli_types.go` and `claude_cli_parse.go`.
+Files: `/home/dev/goclaw/internal/providers/claude_cli_chat.go` and `/home/dev/goclaw/internal/providers/claude_cli_session.go`. Supporting types/parsers in `claude_cli_types.go` and `claude_cli_parse.go`.
 
 ## 1. `Chat` (verbatim — claude_cli_chat.go:17-74)
 
@@ -922,19 +922,19 @@ Table-driven golden tests with **captured raw PTY byte transcripts** (store as t
 ---
 
 ## Files referenced
-- `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_parse.go` — the parser (verbatim logic above)
-- `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_types.go` — CLI JSON struct shapes
-- `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_chat.go` — live stream-json scanner + session/flag wiring (lines 154–206 event switch; 36–55 session handling)
-- `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_session.go` — out-of-band session id (`deriveSessionUUID`, `sessionFileExists`) — the model agy session handling should copy
-- `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_session_test.go` — test style to mirror (table-driven, exact-shape assertions)
-- `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_deny_patterns.go` — existing maintained-pattern-constant precedent for the agy UI marker denylist
-- `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/types.go:83,104,154,177` — `ChatResponse` / `StreamChunk` / `ToolCall` / `Usage` definitions the agy parser must populate
+- `/home/dev/goclaw/internal/providers/claude_cli_parse.go` — the parser (verbatim logic above)
+- `/home/dev/goclaw/internal/providers/claude_cli_types.go` — CLI JSON struct shapes
+- `/home/dev/goclaw/internal/providers/claude_cli_chat.go` — live stream-json scanner + session/flag wiring (lines 154–206 event switch; 36–55 session handling)
+- `/home/dev/goclaw/internal/providers/claude_cli_session.go` — out-of-band session id (`deriveSessionUUID`, `sessionFileExists`) — the model agy session handling should copy
+- `/home/dev/goclaw/internal/providers/claude_cli_session_test.go` — test style to mirror (table-driven, exact-shape assertions)
+- `/home/dev/goclaw/internal/providers/claude_cli_deny_patterns.go` — existing maintained-pattern-constant precedent for the agy UI marker denylist
+- `/home/dev/goclaw/internal/providers/types.go:83,104,154,177` — `ChatResponse` / `StreamChunk` / `ToolCall` / `Usage` definitions the agy parser must populate
 
 ---
 
 # claude:mcp-hooks
 
-No existing agy references in the goclaw-fork repo (this is a greenfield translation). I have all the verbatim source I need. Here is the complete extraction and analysis.
+No existing agy references in the goclaw repo (this is a greenfield translation). I have all the verbatim source I need. Here is the complete extraction and analysis.
 
 ---
 
@@ -1112,7 +1112,7 @@ A mitigating design note: because the claude_cli flow already disables CLI built
 | Workspace path restriction | PreToolUse hook | **NO equivalent** — gone |
 | Process isolation | (hooks) | `--sandbox` only (coarse, strictly weaker) |
 
-Relevant source paths: `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_mcp.go`, `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_hooks.go`, `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_deny_patterns.go`, `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli_session.go` (buildArgs lines 32-73, resolveMCPConfigPath 76-85), `/Users/stanleykao72/Documents/goclaw-fork/internal/providers/claude_cli.go` (struct 44-56, options 88-118), `/Users/stanleykao72/Documents/goclaw-fork/cmd/gateway_providers.go` (wiring lines 213-216, 321-325). No existing agy/gemini provider code exists in the repo — this is a greenfield translation.
+Relevant source paths: `/home/dev/goclaw/internal/providers/claude_cli_mcp.go`, `/home/dev/goclaw/internal/providers/claude_cli_hooks.go`, `/home/dev/goclaw/internal/providers/claude_cli_deny_patterns.go`, `/home/dev/goclaw/internal/providers/claude_cli_session.go` (buildArgs lines 32-73, resolveMCPConfigPath 76-85), `/home/dev/goclaw/internal/providers/claude_cli.go` (struct 44-56, options 88-118), `/home/dev/goclaw/cmd/gateway_providers.go` (wiring lines 213-216, 321-325). No existing agy/gemini provider code exists in the repo — this is a greenfield translation.
 
 ---
 
@@ -1126,7 +1126,7 @@ Here is the integration checklist.
 
 # agy-cli Integration Checklist — wiring extracted from claude-cli
 
-Repo: `/Users/stanleykao72/Documents/goclaw-fork` · module `github.com/nextlevelbuilder/goclaw`
+Repo: `/home/dev/goclaw` · module `github.com/nextlevelbuilder/goclaw`
 
 ## 1. Config struct definition
 

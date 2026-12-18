@@ -20,9 +20,9 @@ import (
 // fail. Providers that attach images via a native flag still receive this
 // prompt (without relying on tool-use for the pixels).
 const ocrPromptTemplate = `Read the image file at %s using your tools (or the attached image). It is a Taiwan invoice or receipt (電子發票/收據/電子發票證明聯), possibly photographed at an angle. Extract the invoice fields and output ONLY a JSON object (no prose, no markdown fences) with exactly these keys:
-- invoice_no: string or null (e.g. "AB12345678" or "CS02413936"; strip spaces/hyphens if printed as CS-02413936)
+- invoice_no: string or null (e.g. "AB12345678" or "CS01234567"; strip spaces/hyphens if printed as CS-01234567)
 - invoice_date: ISO date string YYYY-MM-DD or null (convert ROC/民國 dates such as 115年07月18日 to Gregorian = year+1911)
-- seller_vat: 8-digit string or null — REQUIRED when printed. Look explicitly for labels 賣方 / 賣方統一編號 / 銷售人統編 / 營業人統一編號 / 統一編號 near the vendor. On Taiwan e-invoice proof slips this is often a line like "賣方:42443718". Prefer that 8-digit seller BAN; do NOT use 買方/buyer VAT, 隨機碼, or phone numbers. Digits only, length 8; null only if no such 8-digit seller BAN is visible.
+- seller_vat: 8-digit string or null — REQUIRED when printed. Look explicitly for labels 賣方 / 賣方統一編號 / 銷售人統編 / 營業人統一編號 / 統一編號 near the vendor. On Taiwan e-invoice proof slips this is often a line like "賣方:12345678". Prefer that 8-digit seller BAN; do NOT use 買方/buyer VAT, 隨機碼, or phone numbers. Digits only, length 8; null only if no such 8-digit seller BAN is visible.
 - seller_name: string or null (店名/營業人名稱 at top of receipt when visible)
 - sales_amount: number or null (銷售額, pre-tax)
 - tax_amount: number or null (稅額)

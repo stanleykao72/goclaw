@@ -18,8 +18,8 @@ func TestParseBaseURL_ExtractsSchemeAndHost(t *testing.T) {
 	}{
 		{
 			name: "stage35 MCP with /mcp/v1/message suffix",
-			in:   "https://odoo-esmith-v18-stage35-29554478.dev.odoo.com/mcp/v1/message",
-			want: "https://odoo-esmith-v18-stage35-29554478.dev.odoo.com",
+			in:   "https://odoo-example-v18-stage1-12345678.dev.odoo.com/mcp/v1/message",
+			want: "https://odoo-example-v18-stage1-12345678.dev.odoo.com",
 		},
 		{
 			name: "trailing /mcp/v1",
@@ -68,7 +68,7 @@ func TestParseBaseURL_ExtractsSchemeAndHost(t *testing.T) {
 func TestBuildOdooDeepLink_ProducesNonMCPURL(t *testing.T) {
 	h := &Hook{
 		cfg: Config{
-			MCPURL: "https://odoo-esmith-v18-stage35-29554478.dev.odoo.com/mcp/v1/message",
+			MCPURL: "https://odoo-example-v18-stage1-12345678.dev.odoo.com/mcp/v1/message",
 		},
 	}
 	got := h.buildOdooDeepLink("job.meeting.minutes", 494)
@@ -79,7 +79,7 @@ func TestBuildOdooDeepLink_ProducesNonMCPURL(t *testing.T) {
 	if strings.Contains(got, "/message") {
 		t.Errorf("deep link must not contain /message, got %q", got)
 	}
-	want := "https://odoo-esmith-v18-stage35-29554478.dev.odoo.com/odoo/action-job_working_plan.action_job_meeting_minutes/494"
+	want := "https://odoo-example-v18-stage1-12345678.dev.odoo.com/odoo/action-job_working_plan.action_job_meeting_minutes/494"
 	if got != want {
 		t.Errorf("deep link = %q\n  want = %q", got, want)
 	}
@@ -116,9 +116,9 @@ func TestBuildOdooDeepLink_EmptyWhenNeitherSet(t *testing.T) {
 // drop the star marker.
 func TestBuildProjectPicker_FavoritesGetStarPrefix(t *testing.T) {
 	projects := []project{
-		{ID: 41, Name: "A001-133-大同莊園", IsFavorite: true},
-		{ID: 89, Name: "A001-154-南港機廠社會住宅JV(信箱櫃工程)", IsFavorite: false},
-		{ID: 162, Name: "大陸-忠孝耑序-樓梯欄杆扶手", IsFavorite: true},
+		{ID: 41, Name: "A001-001-範例專案甲", IsFavorite: true},
+		{ID: 89, Name: "A001-002-範例專案乙(工程)", IsFavorite: false},
+		{ID: 162, Name: "B002-範例專案丙", IsFavorite: true},
 	}
 	raw, err := buildProjectPicker("test-ref", "test-subject", projects)
 	if err != nil {
@@ -127,22 +127,22 @@ func TestBuildProjectPicker_FavoritesGetStarPrefix(t *testing.T) {
 	body := string(raw)
 
 	// Favorites must be prefixed with the star emoji.
-	if !strings.Contains(body, "\\u2b50 A001-133-大同莊園") && !strings.Contains(body, "⭐ A001-133-大同莊園") {
+	if !strings.Contains(body, "\\u2b50 A001-001-範例專案甲") && !strings.Contains(body, "⭐ A001-001-範例專案甲") {
 		t.Errorf("expected ⭐ prefix on favorite 'A001-133'; got:\n%s", body)
 	}
-	if !strings.Contains(body, "\\u2b50 大陸-忠孝耑序") && !strings.Contains(body, "⭐ 大陸-忠孝耑序") {
-		t.Errorf("expected ⭐ prefix on favorite '大陸-忠孝耑序'; got:\n%s", body)
+	if !strings.Contains(body, "\\u2b50 B002-範例專案丙") && !strings.Contains(body, "⭐ B002-範例專案丙") {
+		t.Errorf("expected ⭐ prefix on favorite 'B002-範例專案丙'; got:\n%s", body)
 	}
 
 	// Non-favorite must NOT have star prefix directly before its name.
-	if strings.Contains(body, "⭐ A001-154-南港機廠社會住宅JV(信箱") ||
-		strings.Contains(body, "\\u2b50 A001-154-南港機廠社會住宅JV(信箱") {
+	if strings.Contains(body, "⭐ A001-002-範例專案乙(工程") ||
+		strings.Contains(body, "\\u2b50 A001-002-範例專案乙(工程") {
 		t.Errorf("non-favorite must not have star prefix; got:\n%s", body)
 	}
 }
 
 func TestBuildAttendeesPicker_URIButton(t *testing.T) {
-	raw, err := buildAttendeesPicker("ref1", "週會紀錄", 3, "https://liff.line.me/2009610420-ClGgYLB1")
+	raw, err := buildAttendeesPicker("ref1", "週會紀錄", 3, "https://liff.line.me/1234567890-AbCdEfGh")
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestBuildAttendeesPicker_URIButton(t *testing.T) {
 	if !strings.Contains(body, `"type":"uri"`) {
 		t.Errorf("expected uri action, got:\n%s", body)
 	}
-	if !strings.Contains(body, "https://liff.line.me/2009610420-ClGgYLB1") {
+	if !strings.Contains(body, "https://liff.line.me/1234567890-AbCdEfGh") {
 		t.Errorf("expected liff URL in bubble, got:\n%s", body)
 	}
 	if !strings.Contains(body, "ref%3Dref1") && !strings.Contains(body, "ref=ref1") {

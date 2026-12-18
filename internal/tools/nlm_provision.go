@@ -91,7 +91,7 @@ func (r *execNLMNotebookRunner) CreateNotebook(ctx context.Context, title string
 }
 
 // notebookIDRe matches a canonical UUID (the notebook id nlm prints after "ID:").
-// The scope-derived title only carries an 8-hex fragment (e.g. user-2e56b7af-…),
+// The scope-derived title only carries an 8-hex fragment (e.g. user-aaaaaaaa-…),
 // which cannot match this full 8-4-4-4-12 pattern, so the first match is the id.
 var notebookIDRe = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 

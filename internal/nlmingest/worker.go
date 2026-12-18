@@ -155,7 +155,7 @@ type sourceSyncer interface {
 }
 
 // tenantResolver resolves the single tenant the buffered rows live under (the
-// e-smith deployment writes pending under the default agent's tenant, falling
+// example deployment writes pending under the default agent's tenant, falling
 // back to MasterTenantID). Mirrors curationSweeper.sweep.
 type tenantResolver interface {
 	DefaultTenant(ctx context.Context) uuid.UUID
@@ -179,7 +179,7 @@ type modeResolver interface {
 // first create (Chinese name for a user, chat title for a group). Returns "" on
 // any miss — the Doc is still created correctly (scope_id is the real key).
 type displayNameResolver interface {
-	// UserDisplayName resolves a LINE WORKS user's display name (e.g. 高玉明).
+	// UserDisplayName resolves a LINE WORKS user's display name (e.g. 王小明).
 	UserDisplayName(ctx context.Context, tenant uuid.UUID, userID string) string
 	// GroupDisplayName resolves a group's chat title.
 	GroupDisplayName(ctx context.Context, tenant uuid.UUID, chatID string) string

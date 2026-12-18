@@ -171,10 +171,10 @@ func TestCleanAnswerLines_DropsGlyphThoughtTitle(t *testing.T) {
 	lines := []string{
 		"▸ Thought for 3s, 200 tokens",
 		"  Locating Access Information",
-		"公司訪客的 WiFi 密碼是 guest2026。",
+		"公司訪客的 WiFi 密碼是 example-wifi-pass。",
 	}
 	got := cleanAnswerLines(lines)
-	want := "公司訪客的 WiFi 密碼是 guest2026。"
+	want := "公司訪客的 WiFi 密碼是 example-wifi-pass。"
 	if got != want {
 		t.Errorf("cleanAnswerLines = %q, want %q", got, want)
 	}
@@ -424,7 +424,7 @@ func resolveAgyBinary() string {
 		return p
 	}
 	// Common install location used in this environment.
-	const fallback = "/Users/stanleykao72/.local/bin/agy"
+	fallback := filepath.Join(os.Getenv("HOME"), ".local", "bin", "agy")
 	if _, err := os.Stat(fallback); err == nil {
 		return fallback
 	}

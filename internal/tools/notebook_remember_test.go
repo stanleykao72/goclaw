@@ -220,7 +220,7 @@ func TestNotebookRemember_AgentScopeUsesCtxAgentKey(t *testing.T) {
 	runner := &curateRunner{}
 	tool := newRememberTool(store.ScopeKindAgent, docs, runner)
 
-	// identityCtx sets agentKey "e-smith-hub".
+	// identityCtx sets agentKey "example-hub".
 	ctx := store.WithMemoryMode(identityCtx(), store.MemoryModeBoth)
 	res := tool.Execute(ctx, map[string]any{
 		"content": "agent-only fact",
@@ -238,9 +238,9 @@ func TestNotebookRemember_AgentScopeUsesCtxAgentKey(t *testing.T) {
 	if len(appends) != 1 {
 		t.Fatalf("expected one append, got %d", len(appends))
 	}
-	// The Doc name encodes the agent scope + the ctx agentKey ("e-smith-hub").
+	// The Doc name encodes the agent scope + the ctx agentKey ("example-hub").
 	// A redirect to "shared" / "other-agent" must NOT appear.
-	if !strings.Contains(appends[0].docID, "e-smith-hub") {
+	if !strings.Contains(appends[0].docID, "example-hub") {
 		t.Fatalf("agent scope must use ctx agentKey in the doc, got %q", appends[0].docID)
 	}
 	if strings.Contains(appends[0].docID, "other-agent") {
@@ -280,7 +280,7 @@ func TestNotebookRemember_ProvenanceHeader(t *testing.T) {
 	tool := newRememberTool(store.ScopeKindShared, docs, runner)
 
 	ctx := store.WithMemoryMode(identityCtx(), store.MemoryModeNotebook)
-	ctx = store.WithSenderName(ctx, "高玉明")
+	ctx = store.WithSenderName(ctx, "王小明")
 	res := tool.Execute(ctx, map[string]any{"content": "the fact body", "title": "My Title"})
 	if res.IsError {
 		t.Fatalf("unexpected error: %q", res.ForLLM)
@@ -293,7 +293,7 @@ func TestNotebookRemember_ProvenanceHeader(t *testing.T) {
 	if !strings.HasPrefix(got, "\n\n## My Title — ") {
 		t.Fatalf("header prefix missing, got: %q", got)
 	}
-	if !strings.Contains(got, "(by 高玉明)") {
+	if !strings.Contains(got, "(by 王小明)") {
 		t.Fatalf("curating user missing from header, got: %q", got)
 	}
 	if !strings.HasSuffix(got, "the fact body\n") {
@@ -319,7 +319,7 @@ func TestNotebookRemember_ProvenanceUserFallback(t *testing.T) {
 
 	ctx := store.WithTenantID(context.Background(), testTenant())
 	ctx = store.WithUserID(ctx, "lineworks:abc123")
-	ctx = store.WithAgentKey(ctx, "e-smith-hub")
+	ctx = store.WithAgentKey(ctx, "example-hub")
 	ctx = store.WithMemoryMode(ctx, store.MemoryModeNotebook)
 
 	tool.Execute(ctx, map[string]any{"content": "x"})

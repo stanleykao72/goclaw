@@ -69,7 +69,7 @@ func (h *LiffHandler) RegisterRoutes(mux *http.ServeMux) {
 
 // originAllowPatterns is compiled from the allow list at first use. A pattern
 // may contain a single leading `*` as a subdomain wildcard (e.g.
-// `https://odoo-esmith*.odoo.com` matches the rotating stage build subdomain).
+// `https://odoo-example*.odoo.com` matches the rotating stage build subdomain).
 var originPatternRE = regexp.MustCompile(`^\*`)
 
 func (h *LiffHandler) originAllowed(origin string) bool {
@@ -81,7 +81,7 @@ func (h *LiffHandler) originAllowed(origin string) bool {
 			return true
 		}
 		if strings.Contains(pattern, "*") {
-			// Convert `https://odoo-esmith*.odoo.com` into a regex
+			// Convert `https://odoo-example*.odoo.com` into a regex
 			// anchored to the full origin string.
 			escaped := regexp.QuoteMeta(pattern)
 			escaped = strings.ReplaceAll(escaped, `\*`, `[a-zA-Z0-9-]*`)

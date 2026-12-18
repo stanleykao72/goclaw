@@ -108,17 +108,17 @@ func TestParseResultEnvelope(t *testing.T) {
 }
 
 func TestParseVisionOutputPlain(t *testing.T) {
-	validJSON := `{"invoice_no":"CS02413936","invoice_date":"2026-07-18","seller_vat":"42443718","seller_name":null,"sales_amount":null,"tax_amount":null,"total":1050,"confidence":0.95}`
+	validJSON := `{"invoice_no":"AB12345678","invoice_date":"2026-07-18","seller_vat":"12345678","seller_name":null,"sales_amount":null,"tax_amount":null,"total":1050,"confidence":0.95}`
 	cases := []struct {
 		name   string
 		stdout string
 		wantOK bool
 		inv    string
 	}{
-		{"raw json", validJSON, true, "CS02413936"},
-		{"fenced", "```json\n" + validJSON + "\n```", true, "CS02413936"},
-		{"with summary tail", validJSON + "\n\n---\n**Summary of work:** Identified fields.\n", true, "CS02413936"},
-		{"prose prefix", "Here is the extraction:\n" + validJSON + "\n", true, "CS02413936"},
+		{"raw json", validJSON, true, "AB12345678"},
+		{"fenced", "```json\n" + validJSON + "\n```", true, "AB12345678"},
+		{"with summary tail", validJSON + "\n\n---\n**Summary of work:** Identified fields.\n", true, "AB12345678"},
+		{"prose prefix", "Here is the extraction:\n" + validJSON + "\n", true, "AB12345678"},
 		{"garbage", "I cannot help with that.", false, ""},
 	}
 	for _, tc := range cases {

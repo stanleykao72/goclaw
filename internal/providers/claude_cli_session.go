@@ -21,7 +21,7 @@ import (
 // claudeProjectPathEncoder matches how the Claude CLI encodes a working-directory
 // path into its ~/.claude/projects/<encoded> session-store directory name: every
 // character that is NOT [a-zA-Z0-9] (path separators, ".", "_", ":", AND non-ASCII
-// such as CJK channel names like "lineworks-主管群") is replaced with "-", one dash
+// such as CJK channel names like "lineworks-測試群組") is replaced with "-", one dash
 // per character. A previous strings.NewReplacer that only handled "/ _ . :" matched
 // for ASCII paths but diverged for non-ASCII session keys, so sessionFileExists
 // returned false and buildArgs chose --session-id for an already-existing session,
@@ -30,7 +30,7 @@ var claudeProjectPathEncoder = regexp.MustCompile(`[^a-zA-Z0-9]`)
 
 // cliNativeToolGoclawEquivalent maps Claude CLI native built-in tool names to
 // their GoClaw canonical registry equivalents. (Upstream allows a native tool
-// when its equivalent is policy-allowed; e-smith blocks them all — see
+// when its equivalent is policy-allowed; example blocks them all — see
 // disallowedCLITools.)
 var cliNativeToolGoclawEquivalent = map[string]string{
 	"Bash":      "exec",
@@ -57,7 +57,7 @@ var cliNativeToolsAlwaysBlocked = []string{
 var unknownDisallowedToolRe = regexp.MustCompile(`Permission deny rule "([^"]+)" matches no known tool`)
 
 // disallowedCLITools computes the --disallowedTools value for the Claude CLI
-// subprocess. e-smith DEVIATION FROM UPSTREAM (controller ruling, design D7,
+// subprocess. example DEVIATION FROM UPSTREAM (controller ruling, design D7,
 // spec "CLI built-in tools stay blocked"): upstream un-blocks a native tool when
 // the agent policy allows its GoClaw equivalent; here EVERY native tool is
 // blocked regardless of agent tool policy — tools are reachable only through the

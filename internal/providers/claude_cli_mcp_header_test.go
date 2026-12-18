@@ -20,14 +20,14 @@ func isLatin1Safe(s string) bool {
 // encoded to a latin-1-safe form and decodes back exactly.
 func TestBridgeHeaderValueRoundTrip(t *testing.T) {
 	cases := []string{
-		"019d47d2-e59c-773f-9ae2-2023c7a6d0a2",            // UUID
-		"lineworks:2e56b7af-f9c5-463b-1cfd-04440ec2d00d",  // ascii with colon
-		"lineworks-主管群",                                  // CJK (the bug)
-		"agent:e-smith-hub:lineworks-主管群:direct:abc",     // CJK + colons
-		"/home/ubuntu/.goclaw/workspace/hub/lineworks-主管群/x", // CJK path
-		"with\r\nctrl",                                    // control chars
-		"",                                                // empty
-		"Tiếng Việt",                                      // Vietnamese diacritics
+		"019d47d2-e59c-773f-9ae2-2023c7a6d0a2",             // UUID
+		"lineworks:aaaaaaaa-1111-4222-8333-444444444444",   // ascii with colon
+		"lineworks-測試群組",                                   // CJK (the bug)
+		"agent:example-hub:lineworks-測試群組:direct:abc",      // CJK + colons
+		"/home/app/.goclaw/workspace/hub/lineworks-測試群組/x", // CJK path
+		"with\r\nctrl", // control chars
+		"",             // empty
+		"Tiếng Việt",   // Vietnamese diacritics
 	}
 	for _, raw := range cases {
 		enc := EncodeBridgeHeaderValue(raw)
@@ -49,7 +49,7 @@ func TestBridgeHeaderValueRoundTrip(t *testing.T) {
 }
 
 // TestWriteMCPConfig_CJKHeadersLatin1SafeAndVerifiable is the regression test
-// for the production incident: a CJK group name ("主管群") in channel / workspace
+// for the production incident: a CJK group name ("測試群組") in channel / workspace
 // / session key must NOT produce non-latin-1 header bytes (which make the
 // Node-based claude CLI fail to connect to goclaw-bridge), AND the HMAC must
 // still verify after the encode→decode round-trip.
@@ -58,16 +58,16 @@ func TestWriteMCPConfig_CJKHeadersLatin1SafeAndVerifiable(t *testing.T) {
 	d := &MCPConfigData{GatewayAddr: "127.0.0.1:9", GatewayToken: "tok-secret"}
 	bc := BridgeContext{
 		AgentID:     "019d47d2-e59c-773f-9ae2-2023c7a6d0a2",
-		UserID:      "lineworks:2e56b7af",
-		Channel:     "lineworks-主管群",
-		ChatID:      "2e56b7af-f9c5",
+		UserID:      "lineworks:aaaaaaaa",
+		Channel:     "lineworks-測試群組",
+		ChatID:      "aaaaaaaa-1111",
 		PeerKind:    "direct",
-		Workspace:   "/home/ubuntu/.goclaw/workspace/hub/lineworks-主管群/x",
+		Workspace:   "/home/app/.goclaw/workspace/hub/lineworks-測試群組/x",
 		TenantID:    "0193a5b0-7000-7000-8000-000000000001",
-		SenderID:    "lineworks:2e56b7af",
+		SenderID:    "lineworks:aaaaaaaa",
 		ChannelType: "lineworks",
 	}
-	path := d.WriteMCPConfig(context.Background(), "agent:e-smith-hub:lineworks-主管群:direct:2e56b7af", bc)
+	path := d.WriteMCPConfig(context.Background(), "agent:example-hub:lineworks-測試群組:direct:aaaaaaaa", bc)
 	if path == "" {
 		t.Fatal("WriteMCPConfig returned empty path")
 	}

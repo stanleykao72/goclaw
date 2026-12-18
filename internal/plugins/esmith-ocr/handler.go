@@ -93,7 +93,7 @@ func (h *Handler) originAllowed(origin string) bool {
 			return true
 		}
 		if strings.Contains(pattern, "*") {
-			// Convert `https://odoo-esmith*.odoo.com` into a regex anchored
+			// Convert `https://odoo-example*.odoo.com` into a regex anchored
 			// to the full origin string.
 			escaped := regexp.QuoteMeta(pattern)
 			escaped = strings.ReplaceAll(escaped, `\*`, `[a-zA-Z0-9-]*`)
