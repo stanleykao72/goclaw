@@ -342,3 +342,23 @@ func TestBridgeAgyWriteRecords(t *testing.T) {
 		mu.Unlock()
 	}
 }
+
+// upload_attachment takes any model as well: a file is not attached to users,
+// rights, schedules, server actions or chat account identities.
+func TestAgyAttachmentRefusesSensitiveModels(t *testing.T) {
+	for _, model := range []any{"res.users", "ir.cron", "sync.link", "openclaw.channel.identity", "mcp.server.access", "Res.Users", "", nil, 3.0} {
+		args := map[string]any{"model": model, "id": 1.0, "filename": "a.txt", "content": "YQ=="}
+		if agyRecordRefusal(agyCtx(), "upload_attachment", args, nil) == "" {
+			t.Errorf("an attachment to %v was accepted", model)
+		}
+	}
+	for _, model := range []string{"project.task", "construction.daily.log", "res.partner"} {
+		args := map[string]any{"model": model, "id": 1.0, "filename": "a.txt", "content": "YQ=="}
+		if why := agyRecordRefusal(agyCtx(), "upload_attachment", args, nil); why != "" {
+			t.Errorf("%s: %s", model, why)
+		}
+	}
+	if why := agyRecordRefusal(context.Background(), "upload_attachment", map[string]any{"model": "res.users"}, nil); why != "" {
+		t.Errorf("not agy: %s", why)
+	}
+}

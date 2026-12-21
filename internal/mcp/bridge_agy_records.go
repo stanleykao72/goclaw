@@ -58,13 +58,14 @@ type agyFieldLookup func(ctx context.Context, model string) (map[string]agyField
 const agyNoRemoving = "values: lines and tags can only be added (command 0), changed (1) or linked (4); this assistant cannot remove them " +
 	"(commands 2, 3, 5 and 6, a plain list of ids, or false or null on such a field). Do not try another way; tell the user what is left to do by hand"
 
-// agyRecordRefusal returns why a call of create_records or write_records from agy
-// is refused, "" when it is not. Odoo deletes lines on x2many commands 2, 3, 5
+// agyRecordRefusal returns why a call of create_records, write_records or
+// upload_attachment from agy is refused, "" when it is not. All three take any
+// model: a sensitive one is refused. Odoo deletes lines on x2many commands 2, 3, 5
 // and 6 (3, 5 and 6 when a one2many's lines go with their record), on a plain
 // list of ids (taken as 6) and, when a record is changed, on false or null (taken
 // as 5): the type of a field is looked up for those.
 func agyRecordRefusal(ctx context.Context, tool string, args map[string]any, lookup agyFieldLookup) string {
-	if _, agy := ctx.Value(agyLimitsKey{}).(AgyLimits); !agy || !slices.Contains(agyRecordTools, tool) {
+	if _, agy := ctx.Value(agyLimitsKey{}).(AgyLimits); !agy || !slices.Contains(agyRecordTools, tool) && tool != "upload_attachment" {
 		return ""
 	}
 	model, _ := args["model"].(string)
@@ -73,6 +74,9 @@ func agyRecordRefusal(ctx context.Context, tool string, args map[string]any, loo
 	}
 	if agySensitiveModel(model) {
 		return "model " + model + ": users, rights, schedules, server actions and chat account identities cannot be changed by this assistant; tell the user"
+	}
+	if tool == "upload_attachment" {
+		return "" // a file for a record of model; no values
 	}
 	values := args["values"]
 	if s, isText := values.(string); isText {
