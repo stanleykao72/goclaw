@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
@@ -130,9 +131,7 @@ func (m *BridgeSessionListeners) Start(id ResolvedIdentity) (url string, closer 
 			m.mu.Lock()
 			delete(m.listeners, handle)
 			m.mu.Unlock()
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			shutErr = srv.Shutdown(shutdownCtx)
+			shutErr = shutdownBridgeListener(srv)
 		})
 		return shutErr
 	}
@@ -193,10 +192,22 @@ func (m *BridgeSessionListeners) CloseAll() {
 	m.mu.Unlock()
 
 	for _, srv := range srvs {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = srv.Shutdown(shutdownCtx)
-		cancel()
+		_ = shutdownBridgeListener(srv)
 	}
+}
+
+// shutdownBridgeListener stops a session's listener. Shutdown waits for open
+// connections: an event stream agy keeps open does not end by itself, and one
+// that has not sent a request counts as idle only after 5 s. What is still open
+// after the time limit is closed.
+func shutdownBridgeListener(srv *http.Server) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	slog.Warn("bridge session listener: connections still open after the time limit, closing them", "addr", srv.Addr)
+	return srv.Close()
 }
 
 // agyLimits reads what agy may use from the configuration.
