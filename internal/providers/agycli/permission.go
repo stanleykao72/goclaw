@@ -476,10 +476,12 @@ var toolsOn = []string{"tool_search", "planner_response", "user_input", "system_
 // when unsure: a second name or toolCall, a name that is not a plain word, input
 // that does not end where it began. The input is split at the quotes, which
 // leaves strings and what is between them in turn; a quote after an odd number
-// of backslashes is part of the string. Line breaks, which agy does not send,
+// of backslashes is part of the string, which is then kept as just a quote: it
+// can be no word looked for, and long text full of quotes is not copied over and
+// over. Line breaks, which agy does not send,
 // would be fields of their own in some awks, so they become spaces first. It
 // takes linear time: a hook that runs out of time lets the tool run.
-const toolName = `tr '\n\r' '  ' | LC_ALL=C awk '{ s = s $0 " " } END { n = split(s, a, "\""); d = 0; o = 0; c = 0; t = 0; u = 0; k = ""; nm = ""; for (i = 1; i <= n; i++) { x = a[i]; if (o) { v = v x; if (i < n && match(x, /\\+$/) && RLENGTH % 2) { v = v "\""; continue } o = 0; continue } if (i > 1) { if (x ~ /^[ \t]*:/) { k = ""; if (x ~ /^[ \t]*:[ \t]*$/) { k = v; kd = e } if (v == "toolCall" && e == 1) { if (u || x !~ /^[ \t]*:[ \t]*[{]/) exit; t = u = 1 } } else { if (k == "name" && kd == 2 && t) { c++; nm = v } k = "" } } if (x ~ /[][{}]/) { y = x; d += gsub(/[{[]/, "", y); y = x; d -= gsub(/[]}]/, "", y); if (d < 2) t = 0 } if (i < n) { o = 1; v = ""; e = d } } if (!o && d == 0 && c == 1 && nm ~ /^[A-Za-z0-9_.-]+$/) print nm }'`
+const toolName = `tr '\n\r' '  ' | LC_ALL=C awk '{ s = s $0 " " } END { n = split(s, a, "\""); d = 0; o = 0; c = 0; t = 0; u = 0; k = ""; nm = ""; for (i = 1; i <= n; i++) { x = a[i]; if (o) { if (!q) v = v x; if (i < n && match(x, /\\+$/) && RLENGTH % 2) { q = 1; v = "\""; continue } o = 0; continue } if (i > 1) { if (x ~ /^[ \t]*:/) { k = ""; if (x ~ /^[ \t]*:[ \t]*$/) { k = v; kd = e } if (v == "toolCall" && e == 1) { if (u || x !~ /^[ \t]*:[ \t]*[{]/) exit; t = u = 1 } } else { if (k == "name" && kd == 2 && t) { c++; nm = v } k = "" } } if (x ~ /[][{}]/) { y = x; d += gsub(/[{[]/, "", y); y = x; d -= gsub(/[]}]/, "", y); if (d < 2) t = 0 } if (i < n) { o = 1; v = ""; q = 0; e = d } } if (!o && d == 0 && c == 1 && nm ~ /^[A-Za-z0-9_.-]+$/) print nm }'`
 
 // calledServers prints the MCP servers the arguments name, ownConversation the id of
 // agy's conversation. A caller wants exactly one. Such words inside a string are

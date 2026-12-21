@@ -113,11 +113,15 @@ var agyReadingTools = []string{"list_models", "get_model_fields", "search_record
 	"get_field_session_context", "list_projects", "get_weekly_report", "list_vendor_tasks"}
 
 // agyWritingTools add or change records of an Odoo MCP server (decision 1120):
-// agy uses them without asking, with the rights of the person's account. None
-// of them deletes; dashboard, gantt, cad_date and spreadsheet also read.
+// agy uses them without asking. They run with the rights of the account GoClaw
+// connects with, or of the person when on_behalf_of names them
+// (agyDelegationRefusal). None of them is a tool for deleting; the model methods
+// they call were not all followed. dashboard, gantt, cad_date and spreadsheet
+// also read. create_helpdesk_ticket is not here: it names its sender by
+// channel_uid, which nothing checks against the person.
 var agyWritingTools = []string{"create_records", "write_records", "upload_attachment",
 	"create_daily_log", "autofill_daily_log", "submit_daily_log", "link_daily_log_to_weekly",
-	"create_my_todo", "create_timesheet", "mark_task_done", "create_helpdesk_ticket",
+	"create_my_todo", "create_timesheet", "mark_task_done",
 	"report_task_progress", "upload_task_photo", "start_field_session", "move_field_next", "end_field_session",
 	"save_field_measurement", "save_field_quantity", "correct_field_last", "apply_field_same", "mark_field_status",
 	"upload_field_photo", "add_report_item", "toggle_report_resolved", "cad_date", "gantt", "dashboard", "spreadsheet"}

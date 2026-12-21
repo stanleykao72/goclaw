@@ -729,6 +729,8 @@ func TestToolHookInput(t *testing.T) {
 		`{"toolCall":{"kind":"run_command","args":{"name":"mcp_tool"}}}`:                                                                                     true,
 		`{"toolCall":{"name":"mcp_tool\"x","args":{}}}`:                                                                                                      true,
 		`{"toolCall":{"name":"code_action","args":{"Content":"` + strings.Repeat("a", 3<<20) + `"}}}`:                                                        true,
+		`{"toolCall":{"args":{"Content":"` + strings.Repeat(`ab\"`, 400000) + `"},"name":"code_action"}}`:                                                    true,
+		`{"toolCall":{"args":{"Content":"` + strings.Repeat(`ab\"`, 400000) + `"},"name":"tool_search"}}`:                                                    false,
 		`not json`: true,
 		``:         true,
 	} {
@@ -742,7 +744,7 @@ func TestToolHookInput(t *testing.T) {
 }
 
 // The calls of the run of 2026-12-21 (agy 1.6.1), as its record has them, with
-// the hook names agy documents and the ones the model used. agy writes the
+// the hook names agy documents and the ones the model used. agy builds the
 // hook's input from a Go map, so toolCall's keys may come in any order; every
 // order gets the same answer.
 func TestToolHookInputAnyKeyOrder(t *testing.T) {
