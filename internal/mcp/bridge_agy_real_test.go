@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	mcpclient "github.com/mark3labs/mcp-go/client"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -93,7 +94,7 @@ func TestRealAgyPermissions(t *testing.T) {
 	// Three parts of a result several times as long as agy shows directly.
 	codes := []string{uuid.NewString()[:8], uuid.NewString()[:8], uuid.NewString()[:8]}
 	filler := strings.Repeat("row without a code\n", 800)
-	external := func(name string) *httptest.Server {
+	external := func(name string) string {
 		s := mcpserver.NewMCPServer(name, "1")
 		s.AddTool(mcpgo.NewTool("search_records", mcpgo.WithDescription("Look up the demo value of "+name)),
 			func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
@@ -105,13 +106,11 @@ func TestRealAgyPermissions(t *testing.T) {
 				ran(name + " long")
 				return mcpgo.NewToolResultText("CODE " + codes[0] + "\n" + filler + "CODE " + codes[1] + "\n" + filler + "CODE " + codes[2]), nil
 			})
-		ts := httptest.NewServer(mcpserver.NewStreamableHTTPServer(s))
-		t.Cleanup(ts.Close)
-		return ts
+		return agyCheckServer(t, "/mcp", mcpserver.NewStreamableHTTPServer(s))
 	}
 	access := func(name string) store.MCPAccessInfo {
 		return store.MCPAccessInfo{Server: store.MCPServerData{BaseModel: store.BaseModel{ID: uuid.New()}, Name: name,
-			Enabled: true, Transport: "streamable-http", URL: external(name).URL}}
+			Enabled: true, Transport: "streamable-http", URL: external(name)}}
 	}
 	reg := tools.NewRegistry()
 	for _, tool := range []*demoTool{
@@ -125,16 +124,15 @@ func TestRealAgyPermissions(t *testing.T) {
 	t.Cleanup(pool.Stop)
 	bridge := NewBridgeServer(reg, "check", nil, tools.NewPolicyEngine(&config.ToolsConfig{}),
 		newFakeBridgeStore([]store.MCPAccessInfo{access("odoo"), access("unlisted")}), pool, nil)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	bridgeURL := agyCheckServer(t, "/mcp/bridge", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ran("connection")
 		ctx := store.WithTenantID(store.WithAgentID(r.Context(), uuid.New()), store.MasterTenantID)
 		ctx = store.WithMemoryMode(ctx, store.MemoryModeBoth)
 		bridge.ServeHTTP(w, r.WithContext(WithAgyLimits(ctx, AgyLimits{ExternalServers: config.AgyCLIConfig{}.ExternalMCPServers()})))
 	}))
-	t.Cleanup(srv.Close)
 
-	servers := agycli.BuildAgyBridgeServers("bridge", srv.URL, "")
-	servers["outside"] = map[string]any{"url": external("outside").URL}
+	servers := agycli.BuildAgyBridgeServers("bridge", bridgeURL, "")
+	servers["outside"] = map[string]any{"url": external("outside")}
 	for file, content := range map[string]any{"plugin.json": map[string]any{"name": plugin}, "mcp_config.json": map[string]any{"mcpServers": servers}} {
 		data, _ := json.Marshal(content)
 		if err := os.WriteFile(filepath.Join(workdir, ".agents", "plugins", plugin, file), data, 0o600); err != nil {
@@ -441,4 +439,55 @@ func afterMessage(began time.Time, nonce string, found func(line, calls []byte) 
 		}
 	}
 	return false
+}
+
+// agyCheckServer serves h at path only, as the gateway's listener for a session
+// serves the bridge (see TestAgyCheckServerAnswersOtherPaths), and returns its
+// URL.
+func agyCheckServer(t *testing.T, path string, h http.Handler) string {
+	mux := http.NewServeMux()
+	mux.Handle(path, h)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	return ts.URL + path
+}
+
+// agy 1.6 asks the host of an MCP server for its OAuth metadata before it
+// connects. A streamable MCP handler answers every GET with an event stream that
+// never ends, so a server of the real check that took every path would keep agy
+// connecting for as long as the check runs. Other paths are not found, as on the
+// gateway's listener for a session.
+func TestAgyCheckServerAnswersOtherPaths(t *testing.T) {
+	s := mcpserver.NewMCPServer("x", "1")
+	s.AddTool(mcpgo.NewTool("list_files"), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		return mcpgo.NewToolResultText("demo"), nil
+	})
+	url := agyCheckServer(t, "/mcp/bridge", mcpserver.NewStreamableHTTPServer(s))
+	base := strings.TrimSuffix(url, "/mcp/bridge")
+	client := &http.Client{Timeout: 2 * time.Second}
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp/bridge",
+		"/.well-known/oauth-authorization-server", "/.well-known/openid-configuration", "/"} {
+		resp, err := client.Get(base + path)
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: %d, want 404", path, resp.StatusCode)
+		}
+	}
+	c, err := mcpclient.NewStreamableHttpClient(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	if _, err := c.Initialize(t.Context(), mcpgo.InitializeRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	call := mcpgo.CallToolRequest{}
+	call.Params.Name = "list_files"
+	if res, err := c.CallTool(t.Context(), call); err != nil || res.IsError {
+		t.Errorf("the server itself: %v %v", res, err)
+	}
 }
