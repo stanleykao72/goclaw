@@ -37,6 +37,22 @@ type AgyLimits struct {
 	// SensitiveModels are models, besides agySensitiveModels, that agy may not
 	// add to or change; same form.
 	SensitiveModels []string
+	// ExtraReadTools, ExtraWriteTools and ExtraPartnerTools are tools of the
+	// listed servers' own modules: reading tools, writing tools, and writing
+	// tools the server runs for a supplier (on_behalf_of_partner).
+	ExtraReadTools, ExtraWriteTools, ExtraPartnerTools []string
+}
+
+// reads reports whether name is a reading tool of agy's.
+func (l AgyLimits) reads(name string) bool {
+	return slices.Contains(agyReadingTools, name) || slices.Contains(l.ExtraReadTools, name)
+}
+
+// writes reports whether name is a writing tool of agy's: the gateway names the
+// person for it.
+func (l AgyLimits) writes(name string) bool {
+	return slices.Contains(agyWritingTools, name) || slices.Contains(l.ExtraWriteTools, name) ||
+		slices.Contains(l.ExtraPartnerTools, name)
 }
 
 type agyLimitsKey struct{}
@@ -95,7 +111,7 @@ func agyExternalTools(ctx context.Context, all []tools.Tool) []tools.Tool {
 			continue
 		}
 		if slices.Contains(l.ExternalServers, bt.ServerName()) {
-			if agyMayUseExternal(l.ExternalTools[bt.ServerName()], bt.OriginalName()) {
+			if agyMayUseExternal(l, l.ExternalTools[bt.ServerName()], bt.OriginalName()) {
 				out = append(out, t)
 			} else if _, logged := agyHidden.LoadOrStore([2]string{bt.ServerName(), bt.OriginalName()}, true); !logged {
 				slog.Info("mcp.bridge: external tool is not allowed for agy, see providers.agy_cli.bridge_mcp_tools",
@@ -109,32 +125,21 @@ func agyExternalTools(ctx context.Context, all []tools.Tool) []tools.Tool {
 	return out
 }
 
-// agyReadingTools are the tools of an Odoo MCP server that only read: the
-// general ones and those of the daily log, to-dos and field records.
+// agyReadingTools are the general tools of an Odoo MCP server that only read.
+// Those of the server's own modules are named by the configuration
+// (AgyLimits.ExtraReadTools).
 var agyReadingTools = []string{"list_models", "get_model_fields", "search_records", "read_records", "count_records",
-	"aggregate_records", "full_text_search", "list_attachments", "read_attachment",
-	"read_daily_log", "list_my_daily_logs", "list_my_todos", "get_field_progress", "list_field_positions",
-	"get_field_session_context", "list_projects", "get_weekly_report", "list_vendor_tasks"}
+	"aggregate_records", "full_text_search", "list_attachments", "read_attachment"}
 
-// agyWritingTools add or change records of an Odoo MCP server: agy uses them
-// without asking. The gateway names the person they act for
-// (agyWriteIdentity), and create_records and write_records may not delete
-// (agyRecordRefusal). The methods the others call were followed: none deletes.
-// dashboard, gantt, cad_date and spreadsheet also read. Not here:
-//   - create_helpdesk_ticket names its sender by channel_uid, which nothing
-//     checks against the person.
-//   - the field recorder's writing tools (start_field_session, move_field_next,
-//     end_field_session, save_field_measurement, save_field_quantity,
-//     correct_field_last, apply_field_same, mark_field_status,
-//     upload_field_photo) and its report tools (add_report_item,
-//     toggle_report_resolved) work as superuser on whatever session, employee,
-//     working plan, report or item the arguments name, so naming the person
-//     does not keep them to the person's own records.
-var agyWritingTools = []string{"create_records", "write_records", "upload_attachment",
-	"create_daily_log", "autofill_daily_log", "submit_daily_log", "link_daily_log_to_weekly",
-	"create_my_todo", "create_timesheet", "mark_task_done",
-	"report_task_progress", "upload_task_photo",
-	"cad_date", "gantt", "dashboard", "spreadsheet"}
+// agyWritingTools are the general tools that add or change records of an Odoo
+// MCP server: agy uses them without asking. The gateway names the person they
+// act for (agyWriteIdentity) and refuses what would delete (agyRecordRefusal).
+// Those of the server's own modules are named by the configuration
+// (AgyLimits.ExtraWriteTools, ExtraPartnerTools), and the gateway names the
+// person for them as well; list there only tools that act within the person's
+// own rights, not as superuser on whatever the arguments name, and that do not
+// delete.
+var agyWritingTools = []string{"create_records", "write_records", "upload_attachment"}
 
 // agyNeverTools delete records, run any method, call any address, or read or
 // change which Odoo user a chat account is. agy never gets them, whatever the
@@ -144,21 +149,21 @@ var agyNeverTools = []string{"unlink_records", "execute_method", "call_json_api"
 
 // agyMayUseExternal reports whether agy may use a tool of a listed server: one
 // that is listed here or by the administrator. Nothing is concluded from a name.
-func agyMayUseExternal(rules config.AgyMCPToolRules, name string) bool {
+func agyMayUseExternal(l AgyLimits, rules config.AgyMCPToolRules, name string) bool {
 	if slices.Contains(agyNeverTools, name) || slices.Contains(rules.Deny, name) {
 		return false
 	}
-	return slices.Contains(rules.Allow, name) || slices.Contains(agyReadingTools, name) || slices.Contains(agyWritingTools, name)
+	return slices.Contains(rules.Allow, name) || l.reads(name) || l.writes(name)
 }
 
-// AgyAllowedOutsideLists returns, as "server/tool", the tools rules allow that
-// are neither reading nor writing tools: the gateway does not name the person
-// for them, so they act as the connection's account.
-func AgyAllowedOutsideLists(rules map[string]config.AgyMCPToolRules) []string {
+// AgyAllowedOutsideLists returns, as "server/tool", the tools l allows by
+// server that are neither reading nor writing tools: the gateway does not name
+// the person for them, so they act as the connection's account.
+func AgyAllowedOutsideLists(l AgyLimits) []string {
 	var out []string
-	for _, server := range slices.Sorted(maps.Keys(rules)) {
-		for _, name := range rules[server].Allow {
-			if !slices.Contains(agyReadingTools, name) && !slices.Contains(agyWritingTools, name) && !slices.Contains(agyNeverTools, name) {
+	for _, server := range slices.Sorted(maps.Keys(l.ExternalTools)) {
+		for _, name := range l.ExternalTools[server].Allow {
+			if !l.reads(name) && !l.writes(name) && !slices.Contains(agyNeverTools, name) {
 				out = append(out, server+"/"+name)
 			}
 		}

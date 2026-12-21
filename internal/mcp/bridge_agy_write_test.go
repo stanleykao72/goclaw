@@ -158,7 +158,7 @@ func TestAgyRecordsRefuseSensitiveModels(t *testing.T) {
 		}
 	}
 	for _, model := range []string{"sale.order", "res.partner", "project.task", "res.usersx", "res.groupsx", "irx.cron",
-		"construction.daily.log", "account.analytic.line"} {
+		"project.milestone", "account.analytic.line"} {
 		if why := agyRecordRefusal(agyCtx(), "create_records", map[string]any{"model": model, "values": map[string]any{"name": "x"}}, fakeFieldLookup(nil)); why != "" {
 			t.Errorf("%s: %s", model, why)
 		}
@@ -193,8 +193,12 @@ func TestAgyRecordsRefuseConfiguredModels(t *testing.T) {
 		}
 	}
 	if agyRecordRefusal(ctx, "write_records", map[string]any{"model": "res.partner", "ids": []any{1.0},
-		"values": map[string]any{"link_ids": []any{[]any{4.0, 1.0}}}}, lookup) == "" {
-		t.Error("a line of a configured model was accepted")
+		"values": map[string]any{"link_ids": []any{[]any{0.0, 0.0, map[string]any{"name": "x"}}}}}, lookup) == "" {
+		t.Error("a line of a configured model was made")
+	}
+	if why := agyRecordRefusal(ctx, "write_records", map[string]any{"model": "res.partner", "ids": []any{1.0},
+		"values": map[string]any{"link_ids": []any{[]any{4.0, 1.0}}}}, lookup); why != "" {
+		t.Errorf("linking a line of a configured model: %s", why)
 	}
 	if why := agyRecordRefusal(ctx, "create_records", map[string]any{"model": "x_botx.config", "values": map[string]any{"name": "x"}}, lookup); why != "" {
 		t.Errorf("x_botx.config: %s", why)
@@ -204,14 +208,14 @@ func TestAgyRecordsRefuseConfiguredModels(t *testing.T) {
 // A tool the configuration allows that is neither a reading nor a writing tool
 // acts as the connection's account; the gateway says so when it starts.
 func TestAgyAllowedOutsideLists(t *testing.T) {
-	got := AgyAllowedOutsideLists(map[string]config.AgyMCPToolRules{
-		"odoo":  {Allow: []string{"search_records", "create_records", "add_report_item", "start_field_session", "unlink_records"}},
+	got := AgyAllowedOutsideLists(AgyLimits{ExternalTools: map[string]config.AgyMCPToolRules{
+		"odoo":  {Allow: []string{"search_records", "create_records", "my_report", "my_session", "unlink_records"}},
 		"other": {Allow: []string{"my_tool"}, Deny: []string{"x"}},
-	})
-	if want := []string{"odoo/add_report_item", "odoo/start_field_session", "other/my_tool"}; !slices.Equal(got, want) {
+	}})
+	if want := []string{"odoo/my_report", "odoo/my_session", "other/my_tool"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if got := AgyAllowedOutsideLists(nil); len(got) != 0 {
+	if got := AgyAllowedOutsideLists(AgyLimits{}); len(got) != 0 {
 		t.Errorf("nothing allowed: %v", got)
 	}
 }
@@ -222,7 +226,7 @@ func TestAgyRecordsOnlyForAgyAndRecordTools(t *testing.T) {
 	if why := agyRecordRefusal(context.Background(), "write_records", bad, nil); why != "" {
 		t.Errorf("not agy: %s", why)
 	}
-	for _, tool := range []string{"search_records", "create_daily_log", "gantt"} {
+	for _, tool := range []string{"search_records", "my_log", "my_chart"} {
 		if why := agyRecordRefusal(agyCtx(), tool, bad, nil); why != "" {
 			t.Errorf("%s: %s", tool, why)
 		}
@@ -234,11 +238,12 @@ func TestAgyRecordsOnlyForAgyAndRecordTools(t *testing.T) {
 // nobody verified nothing is written. A connection with the person's own
 // credentials already is that person.
 func TestAgyWritesAsTheVerifiedSender(t *testing.T) {
+	limits := AgyLimits{ExtraWriteTools: []string{"my_log", "my_chart"}, ExtraPartnerTools: []string{"my_progress", "my_photo"}}
 	verified := func(channelType, sender string) context.Context {
-		ctx := tools.WithBridgeSenderVerified(agyCtx())
+		ctx := tools.WithBridgeSenderVerified(WithAgyLimits(context.Background(), limits))
 		return store.WithSenderID(tools.WithToolChannelType(ctx, channelType), sender)
 	}
-	unverified := store.WithSenderID(tools.WithToolChannelType(agyCtx(), "lineworks"), "u-1")
+	unverified := store.WithSenderID(tools.WithToolChannelType(WithAgyLimits(context.Background(), limits), "lineworks"), "u-1")
 	for name, tc := range map[string]struct {
 		ctx      context.Context
 		tool     string
@@ -246,17 +251,17 @@ func TestAgyWritesAsTheVerifiedSender(t *testing.T) {
 		args     map[string]any
 		want     map[string]any // nil: refused
 	}{
-		"filled in": {verified("lineworks", "u-1"), "create_daily_log", false, map[string]any{"project_id": 1.0},
+		"filled in": {verified("lineworks", "u-1"), "my_log", false, map[string]any{"project_id": 1.0},
 			map[string]any{"project_id": 1.0, "on_behalf_of": "lineworks:u-1"}},
 		"overwritten": {verified("lineworks", "u-1"), "write_records", false, map[string]any{"on_behalf_of": "lineworks:u-2"},
 			map[string]any{"on_behalf_of": "lineworks:u-1"}},
-		"partner taken out": {verified("lineworks", "u-1"), "gantt", false, map[string]any{"on_behalf_of_partner": "lineworks:u-1"},
+		"partner taken out": {verified("lineworks", "u-1"), "my_chart", false, map[string]any{"on_behalf_of_partner": "lineworks:u-1"},
 			map[string]any{"on_behalf_of": "lineworks:u-1"}},
-		"vendor tool as partner": {verified("lineworks", "u-1"), "report_task_progress", false, map[string]any{"on_behalf_of": "lineworks:u-1", "task_id": 3.0},
+		"vendor tool as partner": {verified("lineworks", "u-1"), "my_progress", false, map[string]any{"on_behalf_of": "lineworks:u-1", "task_id": 3.0},
 			map[string]any{"on_behalf_of_partner": "lineworks:u-1", "task_id": 3.0}},
-		"unverified":        {unverified, "create_daily_log", false, map[string]any{}, nil},
-		"no sender":         {verified("lineworks", ""), "create_daily_log", false, map[string]any{}, nil},
-		"no channel":        {verified("", "u-1"), "upload_task_photo", false, map[string]any{}, nil},
+		"unverified":        {unverified, "my_log", false, map[string]any{}, nil},
+		"no sender":         {verified("lineworks", ""), "my_log", false, map[string]any{}, nil},
+		"no channel":        {verified("", "u-1"), "my_photo", false, map[string]any{}, nil},
 		"own credentials":   {unverified, "write_records", true, map[string]any{"model": "x"}, map[string]any{"model": "x"}},
 		"a read, unchanged": {unverified, "search_records", false, map[string]any{"on_behalf_of": "lineworks:u-2"}, map[string]any{"on_behalf_of": "lineworks:u-2"}},
 		"not agy":           {context.Background(), "write_records", false, map[string]any{"model": "x"}, map[string]any{"model": "x"}},
@@ -397,7 +402,7 @@ func TestAgyAttachmentRefusesSensitiveModels(t *testing.T) {
 			t.Errorf("an attachment to %v was accepted", model)
 		}
 	}
-	for _, model := range []string{"project.task", "construction.daily.log", "res.partner"} {
+	for _, model := range []string{"project.task", "project.milestone", "res.partner"} {
 		args := map[string]any{"model": model, "id": 1.0, "filename": "a.txt", "content": "YQ=="}
 		if why := agyRecordRefusal(agyCtx(), "upload_attachment", args, nil); why != "" {
 			t.Errorf("%s: %s", model, why)

@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/nextlevelbuilder/goclaw/internal/config"
 	mcpbridge "github.com/nextlevelbuilder/goclaw/internal/mcp"
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
@@ -232,14 +231,18 @@ func (s *Server) agyLimits() mcpbridge.AgyLimits {
 		ExternalTools:   s.cfg.Providers.AgyCLI.BridgeMCPTools,
 		CronCommands:    s.cfg.Cron.CommandEnabled,
 		SensitiveModels: s.cfg.Providers.AgyCLI.SensitiveModels,
+
+		ExtraReadTools:    s.cfg.Providers.AgyCLI.ExtraReadTools,
+		ExtraWriteTools:   s.cfg.Providers.AgyCLI.ExtraWriteTools,
+		ExtraPartnerTools: s.cfg.Providers.AgyCLI.ExtraPartnerTools,
 	}
 }
 
 // warnAgyAllowedOutsideLists says which tools the configuration lets agy use
 // that act as the connection's account: the gateway names the person only for
 // the writing tools it knows.
-func warnAgyAllowedOutsideLists(rules map[string]config.AgyMCPToolRules) {
-	for _, tool := range mcpbridge.AgyAllowedOutsideLists(rules) {
+func warnAgyAllowedOutsideLists(l mcpbridge.AgyLimits) {
+	for _, tool := range mcpbridge.AgyAllowedOutsideLists(l) {
 		slog.Warn("agy bridge: an allowed tool is used without naming the person; it acts as the connection's account", "tool", tool)
 	}
 }

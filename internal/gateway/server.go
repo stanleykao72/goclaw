@@ -286,7 +286,7 @@ func (s *Server) BuildMux() *http.ServeMux {
 			// the shared injectBridgeIdentity helper. Not started here — only
 			// made reachable on the Server.
 			s.bridgeListeners = NewBridgeSessionListeners(bridgeHandler, s.cfg.Gateway.Token, s.agentStore, s.agyLimits)
-			warnAgyAllowedOutsideLists(s.cfg.Providers.AgyCLI.BridgeMCPTools)
+			warnAgyAllowedOutsideLists(s.agyLimits())
 		} else {
 			slog.Warn("security.mcp_bridge_disabled: no gateway token configured, MCP bridge is disabled")
 			mux.HandleFunc("/mcp/bridge", func(w http.ResponseWriter, _ *http.Request) {

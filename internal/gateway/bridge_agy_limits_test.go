@@ -69,14 +69,18 @@ func TestBridgeSessionListenerAppliesAgyLimits(t *testing.T) {
 	}
 }
 
-// providers.agy_cli.sensitive_models reaches the limits of every session.
+// providers.agy_cli.sensitive_models and the tool lists reach the limits of
+// every session.
 func TestAgyLimitsTakeSensitiveModelsFromConfig(t *testing.T) {
 	cfg := config.Default()
-	if err := json.Unmarshal([]byte(`{"providers": {"agy_cli": {"sensitive_models": ["x_bot.", "x_link.main"]}}}`), cfg); err != nil {
+	if err := json.Unmarshal([]byte(`{"providers": {"agy_cli": {"sensitive_models": ["x_bot.", "x_link.main"],
+		"extra_read_tools": ["my_report"], "extra_write_tools": ["my_log"], "extra_partner_tools": ["my_progress"]}}}`), cfg); err != nil {
 		t.Fatal(err)
 	}
-	if got := (&Server{cfg: cfg}).agyLimits().SensitiveModels; !slices.Equal(got, []string{"x_bot.", "x_link.main"}) {
-		t.Errorf("got %v", got)
+	l := (&Server{cfg: cfg}).agyLimits()
+	if !slices.Equal(l.SensitiveModels, []string{"x_bot.", "x_link.main"}) || !slices.Equal(l.ExtraReadTools, []string{"my_report"}) ||
+		!slices.Equal(l.ExtraWriteTools, []string{"my_log"}) || !slices.Equal(l.ExtraPartnerTools, []string{"my_progress"}) {
+		t.Errorf("got %+v", l)
 	}
 }
 
@@ -87,9 +91,10 @@ func TestWarnAgyAllowedOutsideLists(t *testing.T) {
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(old)
-	warnAgyAllowedOutsideLists(map[string]config.AgyMCPToolRules{"odoo": {Allow: []string{"search_records", "add_report_item"}}})
+	warnAgyAllowedOutsideLists(mcpbridge.AgyLimits{ExtraWriteTools: []string{"my_log"},
+		ExternalTools: map[string]config.AgyMCPToolRules{"odoo": {Allow: []string{"search_records", "my_log", "my_report"}}}})
 	got := logs.String()
-	if !strings.Contains(got, "level=WARN") || !strings.Contains(got, "tool=odoo/add_report_item") || strings.Contains(got, "search_records") {
+	if !strings.Contains(got, "level=WARN") || !strings.Contains(got, "tool=odoo/my_report") || strings.Contains(got, "search_records") || strings.Contains(got, "my_log") {
 		t.Errorf("log:\n%s", got)
 	}
 }

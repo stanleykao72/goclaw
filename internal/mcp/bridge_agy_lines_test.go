@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-
-	"github.com/nextlevelbuilder/goclaw/internal/config"
 )
 
 // The field types of a made-up database where lines lead to sensitive models:
@@ -62,8 +60,8 @@ func TestAgyRecordsListOfAnythingOnLines(t *testing.T) {
 }
 
 // Lines are records too: a sensitive model is refused when its records would be
-// made (command 0), changed (1) or linked (4) through the lines of another
-// record, at any depth.
+// made (command 0) or changed (1) through the lines of another record, at any
+// depth; linking (4) is refused for rights (see bridge_agy_links_test.go).
 func TestAgyRecordsLinesOfSensitiveModels(t *testing.T) {
 	for name, tc := range map[string]struct {
 		model, tool string
@@ -72,8 +70,9 @@ func TestAgyRecordsLinesOfSensitiveModels(t *testing.T) {
 	}{
 		"make a user":             {"res.partner", "create_records", map[string]any{"user_ids": []any{[]any{0.0, 0.0, map[string]any{"login": "x"}}}}, true},
 		"change a user's rights":  {"res.partner", "write_records", map[string]any{"user_ids": []any{[]any{1.0, 2.0, map[string]any{"name": "x"}}}}, true},
-		"link a user":             {"res.partner", "write_records", map[string]any{"user_ids": []any{[]any{4.0, 2.0}}}, true},
-		"approver in a new line":  {"sale.order", "create_records", map[string]any{"order_line": []any{[]any{0.0, 0.0, map[string]any{"approver_ids": []any{[]any{4.0, 2.0}}}}}}, true},
+		"link a user":             {"res.partner", "write_records", map[string]any{"user_ids": []any{[]any{4.0, 2.0}}}, false},
+		"approver in a new line":  {"sale.order", "create_records", map[string]any{"order_line": []any{[]any{0.0, 0.0, map[string]any{"approver_ids": []any{[]any{4.0, 2.0}}}}}}, false},
+		"new user in a new line":  {"sale.order", "create_records", map[string]any{"order_line": []any{[]any{0.0, 0.0, map[string]any{"approver_ids": []any{[]any{0.0, 0.0, map[string]any{"login": "x"}}}}}}}, true},
 		"rights three levels in":  {"sale.order", "write_records", map[string]any{"order_line": []any{[]any{1.0, 7.0, map[string]any{"task_ids": []any{[]any{0.0, 0.0, map[string]any{"tag_ids": []any{[]any{0.0, 0.0, map[string]any{"group_ids": []any{[]any{4.0, 1.0}}}}}}}}}}}}, true},
 		"tags of a contact":       {"res.partner", "write_records", map[string]any{"category_id": []any{[]any{4.0, 3.0}}}, false},
 		"tasks in a new line":     {"sale.order", "create_records", map[string]any{"order_line": []any{[]any{0.0, 0.0, map[string]any{"task_ids": []any{[]any{0.0, 0.0, map[string]any{"name": "t"}}}}}}}, false},
@@ -105,27 +104,6 @@ func TestAgyRecordsRefuseWhatIsSentOut(t *testing.T) {
 	for _, model := range []string{"mailing.contact", "mail.mailx", "event.event", "sign.template"} {
 		if why := agyRecordRefusal(agyCtx(), "create_records", map[string]any{"model": model, "values": map[string]any{"subject": "x"}}, linesFieldLookup); why != "" {
 			t.Errorf("%s: %s", model, why)
-		}
-	}
-}
-
-// The report tools of the field recorder work as superuser on any report or
-// item the arguments name: like its other writing tools, they are not used
-// unless the configuration allows them.
-func TestAgyReportToolsNotByDefault(t *testing.T) {
-	var none config.AgyMCPToolRules
-	for _, name := range []string{"add_report_item", "toggle_report_resolved"} {
-		if agyMayUseExternal(none, name) {
-			t.Errorf("%s is used by default", name)
-		}
-		if !agyMayUseExternal(config.AgyMCPToolRules{Allow: []string{name}}, name) {
-			t.Errorf("%s is refused when allowed", name)
-		}
-	}
-	for _, name := range []string{"create_daily_log", "autofill_daily_log", "submit_daily_log", "link_daily_log_to_weekly",
-		"create_my_todo", "create_timesheet", "mark_task_done"} {
-		if !agyMayUseExternal(none, name) {
-			t.Errorf("%s is no longer used by default", name)
 		}
 	}
 }

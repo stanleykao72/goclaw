@@ -37,13 +37,16 @@ var agyRecordTools = []string{"create_records", "write_records"}
 //     wizard: mail.mail, mail.compose.message, mail.scheduled.message,
 //     mail.message.schedule, sms., snailmail., whatsapp., mailing.mailing,
 //     digest.digest
+//   - messages (mail.message): one on a channel can be passed on to the chat
+//     the channel is linked to; notes are added by message_post, which agy
+//     does not get anyway
 //   - records whose making or changing mails people outside: calendar.event
 //     (invitations to its attendees), event.registration (the event's mails to
 //     the registrant), sign.request (requests to sign)
 var agySensitiveModels = []string{"res.users", "res.groups", "ir.", "base.automation", "auth.", "change.password.",
 	"mail.mail", "mail.compose.message", "mail.scheduled.message", "mail.message.schedule",
 	"sms.", "snailmail.", "whatsapp.", "mailing.mailing", "digest.digest",
-	"calendar.event", "calendar.attendee", "event.registration", "sign.request"}
+	"calendar.event", "calendar.attendee", "event.registration", "sign.request", "mail.message"}
 
 var odooModelName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$`)
 
@@ -197,10 +200,7 @@ func (c *agyValuesCheck) record(model string, vals map[string]any, change bool) 
 			if info.Relation == "" {
 				return "values." + field + ": the server does not say what its lines are"
 			}
-			if agySensitiveModel(info.Relation, c.sensitive) {
-				return agySensitiveRefusal(info.Relation)
-			}
-			if why := c.commands(field, info.Relation, x); why != "" {
+			if why := c.commands(field, info.Relation, agySensitiveModel(info.Relation, c.sensitive), x); why != "" {
 				return why
 			}
 		}
@@ -209,8 +209,11 @@ func (c *agyValuesCheck) record(model string, vals map[string]any, change bool) 
 }
 
 // commands checks the x2many commands given for field, whose lines are of model.
-// A list that is not of commands is taken by Odoo as command 6.
-func (c *agyValuesCheck) commands(field, model string, x []any) string {
+// A list that is not of commands is taken by Odoo as command 6. Records of a
+// sensitive model are not made or changed through lines (commands 0 and 1);
+// linking one that exists (4) is refused only for rights, so a person can be
+// assigned and a file linked.
+func (c *agyValuesCheck) commands(field, model string, sensitive bool, x []any) string {
 	if _, commands := x[0].([]any); !commands {
 		return agyNoRemoving
 	}
@@ -224,7 +227,13 @@ func (c *agyValuesCheck) commands(field, model string, x []any) string {
 			return agyNoRemoving
 		}
 		if code == 4 {
-			continue // links a line of model, which is not sensitive
+			if model == "res.groups" || strings.HasPrefix(model, "res.groups.") {
+				return agySensitiveRefusal(model)
+			}
+			continue
+		}
+		if sensitive {
+			return agySensitiveRefusal(model)
 		}
 		var nested map[string]any
 		if len(cmd) == 3 {
@@ -241,17 +250,14 @@ func (c *agyValuesCheck) commands(field, model string, x []any) string {
 	return ""
 }
 
-// agyPartnerTools act for a supplier: the server takes the person as
-// on_behalf_of_partner for them.
-var agyPartnerTools = []string{"report_task_progress", "upload_task_photo"}
-
 // agyWriteIdentity returns the arguments of a writing tool from agy with the
 // person of the conversation named by the gateway, or why the call is refused.
 // personal: the connection uses the person's own credentials, so the server
 // already acts as them and nothing is added. Otherwise the connection's account
 // acts for whoever is named, and the person must have been verified.
 func agyWriteIdentity(ctx context.Context, tool string, personal bool, args map[string]any) (map[string]any, string) {
-	if _, agy := ctx.Value(agyLimitsKey{}).(AgyLimits); !agy || !slices.Contains(agyWritingTools, tool) || personal {
+	l, agy := ctx.Value(agyLimitsKey{}).(AgyLimits)
+	if !agy || !l.writes(tool) || personal {
 		return args, ""
 	}
 	channel, sender := tools.ToolChannelTypeFromCtx(ctx), store.SenderIDFromContext(ctx)
@@ -264,7 +270,7 @@ func agyWriteIdentity(ctx context.Context, tool string, personal bool, args map[
 	}
 	delete(out, "on_behalf_of")
 	delete(out, "on_behalf_of_partner")
-	if slices.Contains(agyPartnerTools, tool) {
+	if slices.Contains(l.ExtraPartnerTools, tool) {
 		out["on_behalf_of_partner"] = channel + ":" + sender
 	} else {
 		out["on_behalf_of"] = channel + ":" + sender
