@@ -191,27 +191,46 @@ func TestBridgeServesAgyOnlyListedServers(t *testing.T) {
 	}
 }
 
-// Only what is listed is used, whatever a name may suggest.
+// Only what is listed is used, whatever a name may suggest. agy reads, adds and
+// changes records without asking (decision 1120); it never deletes, runs any
+// method, calls any address or touches the identity of a chat account, even
+// when the configuration says otherwise.
 func TestAgyExternalToolRules(t *testing.T) {
 	var none config.AgyMCPToolRules
 	for _, name := range []string{"list_models", "get_model_fields", "search_records", "read_records", "count_records",
-		"aggregate_records", "full_text_search", "list_attachments", "read_attachment"} {
+		"aggregate_records", "full_text_search", "list_attachments", "read_attachment",
+		"read_daily_log", "list_my_daily_logs", "list_my_todos", "get_field_progress", "list_field_positions",
+		"get_field_session_context", "list_projects", "get_weekly_report", "list_vendor_tasks",
+		"create_records", "write_records", "upload_attachment", "create_daily_log", "autofill_daily_log",
+		"submit_daily_log", "link_daily_log_to_weekly", "create_my_todo", "create_timesheet", "mark_task_done",
+		"create_helpdesk_ticket", "report_task_progress", "upload_task_photo", "start_field_session",
+		"move_field_next", "end_field_session", "save_field_measurement", "save_field_quantity",
+		"correct_field_last", "apply_field_same", "mark_field_status", "upload_field_photo", "add_report_item",
+		"toggle_report_resolved", "cad_date", "gantt", "dashboard", "spreadsheet"} {
 		if !agyMayUseExternal(none, name) {
-			t.Errorf("%s reads", name)
+			t.Errorf("%s is refused", name)
 		}
 	}
-	for _, name := range []string{"", "create_records", "write_records", "unlink_records", "upload_attachment", "execute_method",
-		"call_json_api", "call_http_api", "orm", "content", "http", "dashboard", "get_access_token", "fetch_process_payment", "query_sql",
-		"read_record", "Search_Records", "search_records ", "list_something_else"} {
+	never := []string{"unlink_records", "execute_method", "call_json_api", "call_http_api", "resolve_channel_identity",
+		"update_channel_identity", "orm", "http"}
+	for _, name := range append([]string{"", "log_conversation", "get_pending_outbound_messages", "sync_specs_to_tasks",
+		"sync_tasks_to_specs", "search_specs", "analyze_delta_specs", "content", "specs", "sync", "get_access_token",
+		"fetch_process_payment", "query_sql", "read_record", "Search_Records", "search_records ", "Write_Records",
+		"list_something_else"}, never...) {
 		if agyMayUseExternal(none, name) {
 			t.Errorf("%s was allowed", name)
 		}
 	}
-	rules := config.AgyMCPToolRules{Allow: []string{"dashboard", "create_records", "both"}, Deny: []string{"read_attachment", "both"}}
-	for name, want := range map[string]bool{"dashboard": true, "create_records": true, "both": false, "read_attachment": false,
-		"read_records": true, "write_records": false} {
+	rules := config.AgyMCPToolRules{Allow: append([]string{"log_conversation", "both"}, never...), Deny: []string{"read_attachment", "write_records", "both"}}
+	for name, want := range map[string]bool{"log_conversation": true, "both": false, "read_attachment": false,
+		"read_records": true, "write_records": false, "create_records": true} {
 		if agyMayUseExternal(rules, name) != want {
 			t.Errorf("%s: want %v", name, want)
+		}
+	}
+	for _, name := range never {
+		if agyMayUseExternal(rules, name) {
+			t.Errorf("%s was allowed by the configuration", name)
 		}
 	}
 }

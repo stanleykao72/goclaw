@@ -469,12 +469,17 @@ const (
 var toolsOn = []string{"tool_search", "planner_response", "user_input", "system_message", "ephemeral_message",
 	"error_message", "checkpoint", "finish"}
 
-// toolName prints the name of the tool a hook is called for, read from the
-// start of the toolCall object: what the model puts into the arguments comes
-// after it and cannot pass for the name. It prints nothing when unsure.
-const toolName = `awk '{ s = s $0 " " } END { i = index(s, "\"toolCall\""); if (!i) exit; s = substr(s, i + 10, 1000); ` +
-	`if (match(s, /^[ \t]*:[ \t]*[{][ \t]*("[A-Za-z_]+"[ \t]*:[ \t]*("[^"\\]*"|[0-9]+)[ \t]*,[ \t]*)*"name"[ \t]*:[ \t]*"[A-Za-z0-9_.-]+"/)) ` +
-	`{ s = substr(s, RSTART, RLENGTH); sub(/"$/, "", s); sub(/.*"/, "", s); print s } }'`
+// toolName prints the name of the tool a hook is called for: the "name" directly
+// in the "toolCall" object of the top level. agy builds its input from a Go map,
+// so the keys come in any order, and "args", which the model writes, may come
+// first; words inside a string or deeper down are no match. It prints nothing
+// when unsure: a second name or toolCall, a name that is not a plain word, input
+// that does not end where it began. The input is split at the quotes, which
+// leaves strings and what is between them in turn; a quote after an odd number
+// of backslashes is part of the string. Line breaks, which agy does not send,
+// would be fields of their own in some awks, so they become spaces first. It
+// takes linear time: a hook that runs out of time lets the tool run.
+const toolName = `tr '\n\r' '  ' | LC_ALL=C awk '{ s = s $0 " " } END { n = split(s, a, "\""); d = 0; o = 0; c = 0; t = 0; u = 0; k = ""; nm = ""; for (i = 1; i <= n; i++) { x = a[i]; if (o) { v = v x; if (i < n && match(x, /\\+$/) && RLENGTH % 2) { v = v "\""; continue } o = 0; continue } if (i > 1) { if (x ~ /^[ \t]*:/) { k = ""; if (x ~ /^[ \t]*:[ \t]*$/) { k = v; kd = e } if (v == "toolCall" && e == 1) { if (u || x !~ /^[ \t]*:[ \t]*[{]/) exit; t = u = 1 } } else { if (k == "name" && kd == 2 && t) { c++; nm = v } k = "" } } if (x ~ /[][{}]/) { y = x; d += gsub(/[{[]/, "", y); y = x; d -= gsub(/[]}]/, "", y); if (d < 2) t = 0 } if (i < n) { o = 1; v = ""; e = d } } if (!o && d == 0 && c == 1 && nm ~ /^[A-Za-z0-9_.-]+$/) print nm }'`
 
 // calledServers prints the MCP servers the arguments name, ownConversation the id of
 // agy's conversation. A caller wants exactly one. Such words inside a string are
@@ -524,8 +529,9 @@ func readHook(server string, dirs []string) string {
 		strings.Join(allowed, "|") + `) ;; *) ` + deny + `;; esac`
 }
 
-// writeBuiltinToolHook writes the hook for a session.
-func writeBuiltinToolHook(workdir, server string) error {
+// writeBuiltinToolHook writes the hook for a session. With inputLog, each input
+// the hook gets is added to that file first.
+func writeBuiltinToolHook(workdir, server, inputLog string) error {
 	allowed := []string{workdir}
 	if server != "" {
 		allowed = append(allowed, filepath.Join(AgyAppDir(), "mcp", server))
@@ -534,8 +540,12 @@ func writeBuiltinToolHook(workdir, server string) error {
 	for _, dir := range allowed {
 		dirs = append(dirs, withReal(dir)...)
 	}
+	command := toolHook(server, dirs)
+	if inputLog != "" {
+		command = `in=$(cat); printf '%s\n' "$in" >> ` + shellSingleQuote(inputLog) + `; printf '%s' "$in" | { ` + command + `; }`
+	}
 	data, err := json.MarshalIndent(map[string]any{"goclaw": map[string]any{"PreToolUse": []any{
-		map[string]any{"matcher": ".*", "hooks": []any{map[string]any{"command": toolHook(server, dirs), "timeout": 10}}},
+		map[string]any{"matcher": ".*", "hooks": []any{map[string]any{"command": command, "timeout": 10}}},
 	}}}, "", "  ")
 	if err != nil {
 		return err

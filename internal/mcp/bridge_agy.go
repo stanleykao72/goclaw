@@ -105,15 +105,36 @@ func agyExternalTools(ctx context.Context, all []tools.Tool) []tools.Tool {
 	return out
 }
 
-// agyReadingTools are the tools of an Odoo MCP server that only read. They are
-// the general ones; what an installation adds goes into its configuration.
+// agyReadingTools are the tools of an Odoo MCP server that only read: the
+// general ones and those of the daily log, to-dos and field records.
 var agyReadingTools = []string{"list_models", "get_model_fields", "search_records", "read_records", "count_records",
-	"aggregate_records", "full_text_search", "list_attachments", "read_attachment"}
+	"aggregate_records", "full_text_search", "list_attachments", "read_attachment",
+	"read_daily_log", "list_my_daily_logs", "list_my_todos", "get_field_progress", "list_field_positions",
+	"get_field_session_context", "list_projects", "get_weekly_report", "list_vendor_tasks"}
+
+// agyWritingTools add or change records of an Odoo MCP server (decision 1120):
+// agy uses them without asking, with the rights of the person's account. None
+// of them deletes; dashboard, gantt, cad_date and spreadsheet also read.
+var agyWritingTools = []string{"create_records", "write_records", "upload_attachment",
+	"create_daily_log", "autofill_daily_log", "submit_daily_log", "link_daily_log_to_weekly",
+	"create_my_todo", "create_timesheet", "mark_task_done", "create_helpdesk_ticket",
+	"report_task_progress", "upload_task_photo", "start_field_session", "move_field_next", "end_field_session",
+	"save_field_measurement", "save_field_quantity", "correct_field_last", "apply_field_same", "mark_field_status",
+	"upload_field_photo", "add_report_item", "toggle_report_resolved", "cad_date", "gantt", "dashboard", "spreadsheet"}
+
+// agyNeverTools delete records, run any method, call any address, or read or
+// change which Odoo user a chat account is. agy never gets them, whatever the
+// configuration lists; orm and http hold such operations among others.
+var agyNeverTools = []string{"unlink_records", "execute_method", "call_json_api", "call_http_api",
+	"resolve_channel_identity", "update_channel_identity", "orm", "http"}
 
 // agyMayUseExternal reports whether agy may use a tool of a listed server: one
 // that is listed here or by the administrator. Nothing is concluded from a name.
 func agyMayUseExternal(rules config.AgyMCPToolRules, name string) bool {
-	return !slices.Contains(rules.Deny, name) && (slices.Contains(rules.Allow, name) || slices.Contains(agyReadingTools, name))
+	if slices.Contains(agyNeverTools, name) || slices.Contains(rules.Deny, name) {
+		return false
+	}
+	return slices.Contains(rules.Allow, name) || slices.Contains(agyReadingTools, name) || slices.Contains(agyWritingTools, name)
 }
 
 // agyCronFields are the fields of a cron job agy may set. Others are refused:

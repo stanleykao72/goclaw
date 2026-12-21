@@ -106,6 +106,7 @@ type SessionOptions struct {
 	ScreenOnly      bool          // set when Workdir is shared, so agy's transcript cannot be attributed to this session
 	BridgeServer    string        // name of this session's goclaw bridge, "" without one: agy is to use its tools, not its own command and file tools
 	BridgeDenied    []string      // bridge tools agy may not use, besides BridgeToolsDenied
+	HookInputLog    string        // file the hook adds each of its inputs to; only for the opt-in check against a real agy
 }
 
 // TurnResult is the outcome of one prompt/slash turn.
@@ -162,7 +163,7 @@ func NewSession(ctx context.Context, binary string, opts SessionOptions) (*Sessi
 	settings := ""
 	if opts.Workdir != "" {
 		syncGeminiInstructions(opts.Workdir, sessionInstructions(opts))
-		if err := writeBuiltinToolHook(opts.Workdir, opts.BridgeServer); err != nil {
+		if err := writeBuiltinToolHook(opts.Workdir, opts.BridgeServer, opts.HookInputLog); err != nil {
 			return nil, fmt.Errorf("agycli: cannot write the tool hook: %w", err)
 		}
 		var err error

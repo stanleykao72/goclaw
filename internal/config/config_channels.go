@@ -486,8 +486,10 @@ type AgyCLIConfig struct {
 	BridgeMCPServers []string `json:"bridge_mcp_servers" yaml:"bridge_mcp_servers"`
 	// BridgeMCPTools lists tools of those servers, by server name, that agy may
 	// or may not use, for example {"odoo": {"allow": ["my_report"]}}. A tool in
-	// neither list is refused, except the general reading tools of an Odoo server
-	// (agyReadingTools in internal/mcp).
+	// neither list is refused, except the reading and writing tools of an Odoo
+	// server (agyReadingTools, agyWritingTools in internal/mcp). Deleting, running
+	// any method or address and the identity tools are refused even when listed
+	// (agyNeverTools).
 	BridgeMCPTools map[string]AgyMCPToolRules `json:"bridge_mcp_tools,omitempty" yaml:"bridge_mcp_tools,omitempty"`
 }
 
