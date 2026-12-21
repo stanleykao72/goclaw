@@ -74,12 +74,13 @@ func TestBridgeSessionListenerAppliesAgyLimits(t *testing.T) {
 func TestAgyLimitsTakeSensitiveModelsFromConfig(t *testing.T) {
 	cfg := config.Default()
 	if err := json.Unmarshal([]byte(`{"providers": {"agy_cli": {"sensitive_models": ["x_bot.", "x_link.main"],
-		"extra_read_tools": ["my_report"], "extra_write_tools": ["my_log"], "extra_partner_tools": ["my_progress"]}}}`), cfg); err != nil {
+		"extra_read_tools": ["my_report"], "extra_write_tools": ["my_log"], "extra_partner_tools": ["my_progress"], "writable_models": ["project.task"]}}}`), cfg); err != nil {
 		t.Fatal(err)
 	}
 	l := (&Server{cfg: cfg}).agyLimits()
 	if !slices.Equal(l.SensitiveModels, []string{"x_bot.", "x_link.main"}) || !slices.Equal(l.ExtraReadTools, []string{"my_report"}) ||
-		!slices.Equal(l.ExtraWriteTools, []string{"my_log"}) || !slices.Equal(l.ExtraPartnerTools, []string{"my_progress"}) {
+		!slices.Equal(l.ExtraWriteTools, []string{"my_log"}) || !slices.Equal(l.ExtraPartnerTools, []string{"my_progress"}) ||
+		!slices.Equal(l.WritableModels, []string{"project.task"}) {
 		t.Errorf("got %+v", l)
 	}
 }
@@ -94,7 +95,8 @@ func TestWarnAgyAllowedOutsideLists(t *testing.T) {
 	warnAgyAllowedOutsideLists(mcpbridge.AgyLimits{ExtraWriteTools: []string{"my_log"},
 		ExternalTools: map[string]config.AgyMCPToolRules{"odoo": {Allow: []string{"search_records", "my_log", "my_report"}}}})
 	got := logs.String()
-	if !strings.Contains(got, "level=WARN") || !strings.Contains(got, "tool=odoo/my_report") || strings.Contains(got, "search_records") || strings.Contains(got, "my_log") {
+	if !strings.Contains(got, "level=WARN") || !strings.Contains(got, "tool=odoo/my_report") || strings.Contains(got, "search_records") || strings.Contains(got, "my_log") ||
+		!strings.Contains(got, "writable_models is not set") {
 		t.Errorf("log:\n%s", got)
 	}
 }

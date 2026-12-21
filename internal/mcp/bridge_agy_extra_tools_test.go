@@ -16,8 +16,8 @@ import (
 // identity tools are refused whatever is listed.
 func TestAgyExtraToolsFromConfig(t *testing.T) {
 	var none config.AgyMCPToolRules
-	plain := AgyLimits{}
-	extra := AgyLimits{ExtraReadTools: []string{"my_report", "unlink_records"},
+	plain := AgyLimits{WritableModels: []string{"project.task"}}
+	extra := AgyLimits{WritableModels: []string{"project.task"}, ExtraReadTools: []string{"my_report", "unlink_records"},
 		ExtraWriteTools: []string{"my_log", "execute_method"}, ExtraPartnerTools: []string{"my_progress"}}
 	for name, want := range map[string][2]bool{ // without, with the configuration
 		"search_records": {true, true}, "create_records": {true, true}, "upload_attachment": {true, true},

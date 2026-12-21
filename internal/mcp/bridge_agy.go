@@ -41,6 +41,10 @@ type AgyLimits struct {
 	// listed servers' own modules: reading tools, writing tools, and writing
 	// tools the server runs for a supplier (on_behalf_of_partner).
 	ExtraReadTools, ExtraWriteTools, ExtraPartnerTools []string
+	// WritableModels are the models create_records, write_records and
+	// upload_attachment may write, in the form of agySensitiveModels. Unset, agy
+	// does not get these tools.
+	WritableModels []string
 }
 
 // reads reports whether name is a reading tool of agy's.
@@ -152,6 +156,9 @@ var agyNeverTools = []string{"unlink_records", "execute_method", "call_json_api"
 func agyMayUseExternal(l AgyLimits, rules config.AgyMCPToolRules, name string) bool {
 	if slices.Contains(agyNeverTools, name) || slices.Contains(rules.Deny, name) {
 		return false
+	}
+	if slices.Contains(agyWritingTools, name) && len(l.WritableModels) == 0 {
+		return false // they write only the models listed: none
 	}
 	return slices.Contains(rules.Allow, name) || l.reads(name) || l.writes(name)
 }

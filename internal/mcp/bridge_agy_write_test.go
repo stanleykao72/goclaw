@@ -39,7 +39,15 @@ func fakeFieldLookup(calls *[]string) agyFieldLookup {
 	}
 }
 
-func agyCtx() context.Context { return WithAgyLimits(context.Background(), AgyLimits{}) }
+// agyTestWritable lets the tests write every model they use, so that what they
+// check is not the list of writable models (see bridge_agy_writable_test.go).
+var agyTestWritable = []string{"sale.", "res.", "project.", "crm.", "account.", "stock.", "mail.", "mailing.", "sms.",
+	"snailmail.", "whatsapp.", "digest.", "calendar.", "event.", "sign.", "ir.", "irx.", "base.", "auth.",
+	"change.", "x.", "x_bot.", "x_botx.", "x_link."}
+
+func agyCtx() context.Context {
+	return WithAgyLimits(context.Background(), AgyLimits{WritableModels: agyTestWritable})
+}
 
 // write_records and create_records may add, change and link lines, never
 // remove them: x2many commands other than 0, 1 and 4 are refused, and so is a
@@ -174,7 +182,7 @@ func TestAgyRecordsRefuseSensitiveModels(t *testing.T) {
 // form: an entry ending in "." is a prefix. They are refused as records and as
 // lines.
 func TestAgyRecordsRefuseConfiguredModels(t *testing.T) {
-	ctx := WithAgyLimits(context.Background(), AgyLimits{SensitiveModels: []string{"x_bot.", "x_link.main"}})
+	ctx := WithAgyLimits(context.Background(), AgyLimits{SensitiveModels: []string{"x_bot.", "x_link.main"}, WritableModels: agyTestWritable})
 	lookup := func(_ context.Context, model string) (map[string]agyFieldInfo, error) {
 		if model == "res.partner" {
 			return map[string]agyFieldInfo{"link_ids": {Type: "one2many", Relation: "x_link.main.line"}}, nil
@@ -196,9 +204,10 @@ func TestAgyRecordsRefuseConfiguredModels(t *testing.T) {
 		"values": map[string]any{"link_ids": []any{[]any{0.0, 0.0, map[string]any{"name": "x"}}}}}, lookup) == "" {
 		t.Error("a line of a configured model was made")
 	}
-	if why := agyRecordRefusal(ctx, "write_records", map[string]any{"model": "res.partner", "ids": []any{1.0},
-		"values": map[string]any{"link_ids": []any{[]any{4.0, 1.0}}}}, lookup); why != "" {
-		t.Errorf("linking a line of a configured model: %s", why)
+	// Command 4 on a one2many writes the line.
+	if agyRecordRefusal(ctx, "write_records", map[string]any{"model": "res.partner", "ids": []any{1.0},
+		"values": map[string]any{"link_ids": []any{[]any{4.0, 1.0}}}}, lookup) == "" {
+		t.Error("a line of a configured model was moved onto a record")
 	}
 	if why := agyRecordRefusal(ctx, "create_records", map[string]any{"model": "x_botx.config", "values": map[string]any{"name": "x"}}, lookup); why != "" {
 		t.Errorf("x_botx.config: %s", why)
@@ -343,7 +352,7 @@ func TestBridgeAgyWriteRecords(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := store.WithTenantID(store.WithAgentID(r.Context(), uuid.New()), store.MasterTenantID)
 		ctx = store.WithSenderID(tools.WithToolChannelType(tools.WithBridgeSenderVerified(ctx), "lineworks"), "u-1")
-		bridge.ServeHTTP(w, r.WithContext(WithAgyLimits(ctx, AgyLimits{ExternalServers: []string{"odoo"}})))
+		bridge.ServeHTTP(w, r.WithContext(WithAgyLimits(ctx, AgyLimits{ExternalServers: []string{"odoo"}, WritableModels: agyTestWritable})))
 	}))
 	t.Cleanup(srv.Close)
 	c, err := mcpclient.NewStreamableHttpClient(srv.URL)

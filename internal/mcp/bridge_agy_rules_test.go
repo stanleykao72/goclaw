@@ -197,7 +197,7 @@ func TestBridgeServesAgyOnlyListedServers(t *testing.T) {
 // when the configuration says otherwise.
 func TestAgyExternalToolRules(t *testing.T) {
 	var none config.AgyMCPToolRules
-	var l AgyLimits
+	l := AgyLimits{WritableModels: []string{"project.task"}}
 	for _, name := range []string{"list_models", "get_model_fields", "search_records", "read_records", "count_records",
 		"aggregate_records", "full_text_search", "list_attachments", "read_attachment",
 		"create_records", "write_records", "upload_attachment"} {

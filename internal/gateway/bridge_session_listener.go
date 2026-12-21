@@ -235,6 +235,7 @@ func (s *Server) agyLimits() mcpbridge.AgyLimits {
 		ExtraReadTools:    s.cfg.Providers.AgyCLI.ExtraReadTools,
 		ExtraWriteTools:   s.cfg.Providers.AgyCLI.ExtraWriteTools,
 		ExtraPartnerTools: s.cfg.Providers.AgyCLI.ExtraPartnerTools,
+		WritableModels:    s.cfg.Providers.AgyCLI.WritableModels,
 	}
 }
 
@@ -242,6 +243,9 @@ func (s *Server) agyLimits() mcpbridge.AgyLimits {
 // that act as the connection's account: the gateway names the person only for
 // the writing tools it knows.
 func warnAgyAllowedOutsideLists(l mcpbridge.AgyLimits) {
+	if len(l.WritableModels) == 0 {
+		slog.Info("agy bridge: providers.agy_cli.writable_models is not set, so agy does not get create_records, write_records or upload_attachment")
+	}
 	for _, tool := range mcpbridge.AgyAllowedOutsideLists(l) {
 		slog.Warn("agy bridge: an allowed tool is used without naming the person; it acts as the connection's account", "tool", tool)
 	}

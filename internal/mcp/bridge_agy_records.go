@@ -40,24 +40,46 @@ var agyRecordTools = []string{"create_records", "write_records"}
 //   - messages (mail.message): one on a channel can be passed on to the chat
 //     the channel is linked to; notes are added by message_post, which agy
 //     does not get anyway
+//   - followers (mail.followers), who are mailed what is posted on a record
+//     later, and mail templates (mail.template), the text of mails sent
+//     automatically
 //   - records whose making or changing mails people outside: calendar.event
 //     (invitations to its attendees), event.registration (the event's mails to
 //     the registrant), sign.request (requests to sign)
 var agySensitiveModels = []string{"res.users", "res.groups", "ir.", "base.automation", "auth.", "change.password.",
 	"mail.mail", "mail.compose.message", "mail.scheduled.message", "mail.message.schedule",
 	"sms.", "snailmail.", "whatsapp.", "mailing.mailing", "digest.digest",
-	"calendar.event", "calendar.attendee", "event.registration", "sign.request", "mail.message"}
+	"calendar.event", "calendar.attendee", "event.registration", "sign.request", "mail.message",
+	"mail.followers", "mail.template"}
 
 var odooModelName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$`)
 
 // agySensitiveModel reports whether model is in agySensitiveModels or extra.
 func agySensitiveModel(model string, extra []string) bool {
-	for _, m := range slices.Concat(agySensitiveModels, extra) {
+	return agyModelListed(model, slices.Concat(agySensitiveModels, extra))
+}
+
+// agyModelListed reports whether model is in list: an entry ending in "." is a
+// prefix; any other is the model itself and the models named after it.
+func agyModelListed(model string, list []string) bool {
+	for _, m := range list {
 		if strings.HasSuffix(m, ".") && strings.HasPrefix(model, m) || model == m || strings.HasPrefix(model, m+".") {
 			return true
 		}
 	}
 	return false
+}
+
+// agyModelRefusal returns why records of model are not written by agy, "" when
+// they may be: the model must be listed as writable and not be sensitive.
+func agyModelRefusal(model string, writable, sensitive []string) string {
+	if agySensitiveModel(model, sensitive) {
+		return agySensitiveRefusal(model)
+	}
+	if !agyModelListed(model, writable) {
+		return "model " + model + ": not among the models this assistant may write (providers.agy_cli.writable_models); tell the user"
+	}
+	return ""
 }
 
 func agySensitiveRefusal(model string) string {
@@ -91,8 +113,8 @@ func agyRecordRefusal(ctx context.Context, tool string, args map[string]any, loo
 	if !odooModelName.MatchString(model) {
 		return "model: give the technical name of one model, such as sale.order"
 	}
-	if agySensitiveModel(model, limits.SensitiveModels) {
-		return agySensitiveRefusal(model)
+	if why := agyModelRefusal(model, limits.WritableModels, limits.SensitiveModels); why != "" {
+		return why
 	}
 	if tool == "upload_attachment" {
 		return "" // a file for a record of model; no values
@@ -121,7 +143,8 @@ func agyRecordRefusal(ctx context.Context, tool string, args map[string]any, loo
 	default:
 		return "values: give an object of fields and values"
 	}
-	c := agyValuesCheck{ctx: ctx, lookup: lookup, sensitive: limits.SensitiveModels, fields: map[string]map[string]agyFieldInfo{}}
+	c := agyValuesCheck{ctx: ctx, lookup: lookup, writable: limits.WritableModels, sensitive: limits.SensitiveModels,
+		fields: map[string]map[string]agyFieldInfo{}}
 	for _, vals := range all {
 		if why := c.record(model, vals, tool == "write_records"); why != "" {
 			return why
@@ -135,6 +158,7 @@ func agyRecordRefusal(ctx context.Context, tool string, args map[string]any, loo
 type agyValuesCheck struct {
 	ctx       context.Context
 	lookup    agyFieldLookup
+	writable  []string
 	sensitive []string
 	fields    map[string]map[string]agyFieldInfo
 }
@@ -200,7 +224,7 @@ func (c *agyValuesCheck) record(model string, vals map[string]any, change bool) 
 			if info.Relation == "" {
 				return "values." + field + ": the server does not say what its lines are"
 			}
-			if why := c.commands(field, info.Relation, agySensitiveModel(info.Relation, c.sensitive), x); why != "" {
+			if why := c.commands(field, info, x); why != "" {
 				return why
 			}
 		}
@@ -208,12 +232,14 @@ func (c *agyValuesCheck) record(model string, vals map[string]any, change bool) 
 	return ""
 }
 
-// commands checks the x2many commands given for field, whose lines are of model.
-// A list that is not of commands is taken by Odoo as command 6. Records of a
-// sensitive model are not made or changed through lines (commands 0 and 1);
-// linking one that exists (4) is refused only for rights, so a person can be
-// assigned and a file linked.
-func (c *agyValuesCheck) commands(field, model string, sensitive bool, x []any) string {
+// commands checks the x2many commands given for field, whose lines are of
+// info.Relation. A list that is not of commands is taken by Odoo as command 6.
+// Lines are made or changed (commands 0 and 1) only of a model agy may write.
+// Command 4 on a one2many writes the line (it moves it onto the record), so
+// the same holds; on a many2many it only links, and is refused only for rights,
+// so a person can be assigned and a file linked.
+func (c *agyValuesCheck) commands(field string, info agyFieldInfo, x []any) string {
+	model := info.Relation
 	if _, commands := x[0].([]any); !commands {
 		return agyNoRemoving
 	}
@@ -226,14 +252,17 @@ func (c *agyValuesCheck) commands(field, model string, sensitive bool, x []any) 
 		if !isNumber || (code != 0 && code != 1 && code != 4) {
 			return agyNoRemoving
 		}
-		if code == 4 {
+		if code == 4 && info.Type == "many2many" {
 			if model == "res.groups" || strings.HasPrefix(model, "res.groups.") {
 				return agySensitiveRefusal(model)
 			}
 			continue
 		}
-		if sensitive {
-			return agySensitiveRefusal(model)
+		if why := agyModelRefusal(model, c.writable, c.sensitive); why != "" {
+			return why
+		}
+		if code == 4 {
+			continue
 		}
 		var nested map[string]any
 		if len(cmd) == 3 {

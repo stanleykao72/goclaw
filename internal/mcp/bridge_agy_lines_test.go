@@ -70,7 +70,7 @@ func TestAgyRecordsLinesOfSensitiveModels(t *testing.T) {
 	}{
 		"make a user":             {"res.partner", "create_records", map[string]any{"user_ids": []any{[]any{0.0, 0.0, map[string]any{"login": "x"}}}}, true},
 		"change a user's rights":  {"res.partner", "write_records", map[string]any{"user_ids": []any{[]any{1.0, 2.0, map[string]any{"name": "x"}}}}, true},
-		"link a user":             {"res.partner", "write_records", map[string]any{"user_ids": []any{[]any{4.0, 2.0}}}, false},
+		"move a user onto it":     {"res.partner", "write_records", map[string]any{"user_ids": []any{[]any{4.0, 2.0}}}, true},
 		"approver in a new line":  {"sale.order", "create_records", map[string]any{"order_line": []any{[]any{0.0, 0.0, map[string]any{"approver_ids": []any{[]any{4.0, 2.0}}}}}}, false},
 		"new user in a new line":  {"sale.order", "create_records", map[string]any{"order_line": []any{[]any{0.0, 0.0, map[string]any{"approver_ids": []any{[]any{0.0, 0.0, map[string]any{"login": "x"}}}}}}}, true},
 		"rights three levels in":  {"sale.order", "write_records", map[string]any{"order_line": []any{[]any{1.0, 7.0, map[string]any{"task_ids": []any{[]any{0.0, 0.0, map[string]any{"tag_ids": []any{[]any{0.0, 0.0, map[string]any{"group_ids": []any{[]any{4.0, 1.0}}}}}}}}}}}}, true},
