@@ -71,12 +71,14 @@ func agyModelListed(model string, list []string) bool {
 }
 
 // agyModelRefusal returns why records of model are not written by agy, "" when
-// they may be: the model must be listed as writable and not be sensitive.
+// they may be: the model must be listed as writable and not be sensitive. A
+// writable entry is that model only, or a prefix when it ends in ".": a list
+// meant to be narrow does not take in the models named after one.
 func agyModelRefusal(model string, writable, sensitive []string) string {
 	if agySensitiveModel(model, sensitive) {
 		return agySensitiveRefusal(model)
 	}
-	if !agyModelListed(model, writable) {
+	if !slices.ContainsFunc(writable, func(m string) bool { return m == model || strings.HasSuffix(m, ".") && strings.HasPrefix(model, m) }) {
 		return "model " + model + ": not among the models this assistant may write (providers.agy_cli.writable_models); tell the user"
 	}
 	return ""

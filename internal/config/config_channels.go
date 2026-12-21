@@ -509,7 +509,8 @@ type AgyCLIConfig struct {
 	ExtraPartnerTools []string `json:"extra_partner_tools,omitempty" yaml:"extra_partner_tools,omitempty"`
 	// WritableModels are the Odoo models agy may add to and change with
 	// create_records, write_records and upload_attachment, directly or through
-	// lines; same form as SensitiveModels, which win. Unset, agy does not get
+	// lines: the model itself, or a prefix when the entry ends in ".", for
+	// example ["project.task"]. SensitiveModels win. Unset, agy does not get
 	// these three tools.
 	WritableModels []string `json:"writable_models,omitempty" yaml:"writable_models,omitempty"`
 }

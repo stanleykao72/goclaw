@@ -42,8 +42,8 @@ type AgyLimits struct {
 	// tools the server runs for a supplier (on_behalf_of_partner).
 	ExtraReadTools, ExtraWriteTools, ExtraPartnerTools []string
 	// WritableModels are the models create_records, write_records and
-	// upload_attachment may write, in the form of agySensitiveModels. Unset, agy
-	// does not get these tools.
+	// upload_attachment may write: the model itself, or a prefix when the entry
+	// ends in ".". Unset, agy does not get these tools.
 	WritableModels []string
 }
 

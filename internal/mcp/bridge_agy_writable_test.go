@@ -64,7 +64,7 @@ func TestAgyRecordsOnlyWritableModels(t *testing.T) {
 		refused     bool
 	}{
 		"a listed model":             {"write_records", "project.task", map[string]any{"name": "x"}, false},
-		"a model named after it":     {"write_records", "project.task.type", map[string]any{"name": "x"}, false},
+		"a model named after it":     {"write_records", "project.task.type", map[string]any{"name": "x"}, true},
 		"a listed prefix":            {"create_records", "account.analytic.line", map[string]any{"name": "x"}, false},
 		"not listed":                 {"write_records", "res.partner", map[string]any{"name": "x"}, true},
 		"not listed, looks like one": {"write_records", "project.tasks", map[string]any{"name": "x"}, true},
@@ -117,5 +117,18 @@ func TestAgyWritableModelsDoNotOpenSensitiveOnes(t *testing.T) {
 	if agyRecordRefusal(ctx, "write_records", map[string]any{"model": "res.partner", "ids": []any{1.0},
 		"values": map[string]any{"user_ids": []any{[]any{4.0, 7.0}}}}, writableFieldLookup) == "" {
 		t.Error("a user was moved onto a contact although users are sensitive")
+	}
+}
+
+// A writable model is that model only; an entry ending in "." is a prefix. The
+// task's stages and recurrences are not tasks.
+func TestAgyWritableModelsMatchExactly(t *testing.T) {
+	ctx := writableCtx("project.task", "account.analytic.")
+	for model, refused := range map[string]bool{"project.task": false, "project.task.type": true, "project.task.recurrence": true,
+		"project.tasks": true, "account.analytic.line": false, "account.analytic": true} {
+		why := agyRecordRefusal(ctx, "write_records", map[string]any{"model": model, "ids": []any{1.0}, "values": map[string]any{"name": "x"}}, writableFieldLookup)
+		if (why != "") != refused {
+			t.Errorf("%s: refused=%v, want %v (%s)", model, why != "", refused, why)
+		}
 	}
 }
