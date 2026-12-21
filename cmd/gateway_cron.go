@@ -194,7 +194,7 @@ func makeCronJobHandler(sched *scheduler.Scheduler, msgBus *bus.MessageBus, cfg 
 		}
 		if err := outcome.Failure(); err != nil {
 			if errors.Is(err, providers.ErrAgyNoAnswer) {
-				deliverCronOutput(msgBus, job, providers.AgyNoAnswerNotice, nil, peerKind)
+				deliverCronOutput(msgBus, job, providers.AgyNotice(err), nil, peerKind)
 			}
 			return nil, err
 		}

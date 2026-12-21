@@ -480,6 +480,31 @@ type AgyCLIConfig struct {
 	BaseWorkDir     string `json:"base_work_dir" yaml:"base_work_dir"`       // base dir for agent workspaces
 	Sandbox         bool   `json:"sandbox" yaml:"sandbox"`                   // run agy in sandbox mode
 	SkipPermissions bool   `json:"skip_permissions" yaml:"skip_permissions"` // skip agy permission prompts
+	// BridgeMCPServers names the external MCP servers, as registered in GoClaw,
+	// whose tools agy may use through the bridge, without being asked. Unset
+	// means "odoo" only; an empty list means none.
+	BridgeMCPServers []string `json:"bridge_mcp_servers" yaml:"bridge_mcp_servers"`
+	// BridgeMCPTools lists tools of those servers, by server name, that agy may
+	// or may not use, for example {"odoo": {"allow": ["my_report"]}}. A tool in
+	// neither list is refused, except the reading and writing tools of an Odoo
+	// server (agyReadingTools, agyWritingTools in internal/mcp). Deleting, running
+	// any method or address and the identity tools are refused even when listed
+	// (agyNeverTools).
+	BridgeMCPTools map[string]AgyMCPToolRules `json:"bridge_mcp_tools,omitempty" yaml:"bridge_mcp_tools,omitempty"`
+}
+
+// AgyMCPToolRules lists tools by the name their own server gives them. Deny wins.
+type AgyMCPToolRules struct {
+	Allow []string `json:"allow,omitempty" yaml:"allow,omitempty"`
+	Deny  []string `json:"deny,omitempty" yaml:"deny,omitempty"`
+}
+
+// ExternalMCPServers returns the external MCP servers agy may use.
+func (c AgyCLIConfig) ExternalMCPServers() []string {
+	if c.BridgeMCPServers == nil {
+		return []string{"odoo"}
+	}
+	return c.BridgeMCPServers
 }
 
 // ACPConfig configures the ACP (Agent Client Protocol) provider.

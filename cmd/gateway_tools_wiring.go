@@ -62,9 +62,14 @@ func wireExtraTools(
 	toolsReg.Register(tools.NewSessionsSendTool())
 
 	// Message tool (send to channels)
-	toolsReg.Register(tools.NewMessageTool(workspace, agentCfg.RestrictToWorkspace))
+	messageTool := tools.NewMessageTool(workspace, agentCfg.RestrictToWorkspace)
+	messageTool.DenyPaths(gatewayOwnFiles...)
+	toolsReg.Register(messageTool)
 	// Send file tool (deliver existing workspace file as attachment)
-	toolsReg.Register(tools.NewSendFileTool(workspace, agentCfg.RestrictToWorkspace))
+	sendFileTool := tools.NewSendFileTool(workspace, agentCfg.RestrictToWorkspace)
+	sendFileTool.DenyPaths(gatewayOwnFiles...)
+	toolsReg.Register(sendFileTool)
+	registerSpreadsheetTool(toolsReg, pgStores)
 	// Group members tool (list members in group chats)
 	toolsReg.Register(tools.NewListGroupMembersTool())
 	// Zalo group list tool (resolve a group's real chat ID from its display name)
@@ -175,6 +180,15 @@ func wireExtraTools(
 	}
 
 	return heartbeatTool, hasMemory
+}
+
+// registerSpreadsheetTool registers create_spreadsheet switched off.
+// applyBuiltinToolDisables turns it on when the stored switch says so; until
+// then, or when the switch cannot be read, no agent has it.
+func registerSpreadsheetTool(toolsReg *tools.Registry, stores *store.Stores) {
+	t := tools.NewCreateSpreadsheetTool(stores.BuiltinTools, stores.BuiltinToolTenantCfgs, stores.ConfigPermissions)
+	toolsReg.Register(t)
+	toolsReg.Disable(t.Name())
 }
 
 // fsAllowPathTools are the filesystem tools that honour user-configured allowed

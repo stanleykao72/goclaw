@@ -632,3 +632,21 @@ func TestInterceptor_SharedContextWritesAgentLevelForOpenAgent(t *testing.T) {
 		t.Fatalf("expected no SetUserContextFile calls, got %d", n)
 	}
 }
+
+// The files every user of an agent shares are not written when nobody said what
+// kind of agent it is.
+func TestInterceptor_UnknownAgentTypeWritesNothing(t *testing.T) {
+	as := &stubAgentStore{}
+	intc := NewContextFileInterceptor(as, "", cache.NewInMemoryCache[[]store.AgentContextFileData](), cache.NewInMemoryCache[[]store.AgentContextFileData]())
+	for _, agentType := range []string{"", "something-new"} {
+		ctx := store.WithAgentType(store.WithUserID(store.WithAgentID(context.Background(), uuid.New()), "u-1"), agentType)
+		for _, name := range []string{"SOUL.md", "AGENTS.md", "IDENTITY.md", "HEARTBEAT.md", "CAPABILITIES.md", "USER.md"} {
+			if handled, err := intc.WriteFile(ctx, name, "x"); !handled || err == nil {
+				t.Errorf("type %q: %s was written (handled=%v)", agentType, name, handled)
+			}
+		}
+	}
+	if as.setAgentCallN.Load() != 0 || as.setUserCallN.Load() != 0 {
+		t.Error("the store was written")
+	}
+}

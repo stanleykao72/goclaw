@@ -51,9 +51,11 @@ const (
 // turn the search goes on, up to deadline; the grace period counts from when it
 // stops. On the last try text from a turn that closed on a tool call is
 // accepted. No text is taken from a turn that is not over: agy still busy at the
-// deadline, or the caller gave up.
+// deadline, or the caller gave up. refused reports that a tool call of the turn
+// was refused: text that came with it only announced the call, so it is not
+// accepted, and once the conversation is found the wait is short.
 func awaitTranscriptAnswer(ctx context.Context, workdir, prompt string, since time.Time, pinned string,
-	deadline time.Time, working func() bool) (string, string) {
+	deadline time.Time, working, refused func() bool) (string, string) {
 	grace := transcriptWait
 	if pinned == "" {
 		grace = conversationWait
@@ -71,7 +73,10 @@ func awaitTranscriptAnswer(ctx context.Context, workdir, prompt string, since ti
 			idleSince = time.Now()
 		}
 		last := time.Since(idleSince)+transcriptRetry > grace
-		answer, id, from, stage := lookup(workdir, prompt, since, pinned, last)
+		answer, id, from, stage := lookup(workdir, prompt, since, pinned, last && !refused())
+		if stage == noReply && refused() && time.Since(idleSince) > refusalWait {
+			last = true
+		}
 		waited := time.Since(started).Round(time.Millisecond)
 		if stage == "" {
 			slog.Info("agycli: answer read from the transcript", "conversation_from", from, "attempts", attempt, "waited", waited)

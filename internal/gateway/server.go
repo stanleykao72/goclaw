@@ -285,7 +285,7 @@ func (s *Server) BuildMux() *http.ServeMux {
 			// bind a per-session 127.0.0.1 port whose identity is injected via
 			// the shared injectBridgeIdentity helper. Not started here — only
 			// made reachable on the Server.
-			s.bridgeListeners = NewBridgeSessionListeners(bridgeHandler, s.cfg.Gateway.Token, s.agentStore)
+			s.bridgeListeners = NewBridgeSessionListeners(bridgeHandler, s.cfg.Gateway.Token, s.agentStore, s.agyLimits)
 		} else {
 			slog.Warn("security.mcp_bridge_disabled: no gateway token configured, MCP bridge is disabled")
 			mux.HandleFunc("/mcp/bridge", func(w http.ResponseWriter, _ *http.Request) {

@@ -173,6 +173,9 @@ type BridgeContext struct {
 	// by the bridge signature; they must be set together.
 	DelegationID     string
 	DelegationInputs string
+	// Subagent marks a subagent acting for the identity above. Used by the agy
+	// bridge only, which keeps the tools denied to subagents from it.
+	Subagent bool
 }
 
 // WriteMCPConfig writes a per-session MCP config file with agent context headers.

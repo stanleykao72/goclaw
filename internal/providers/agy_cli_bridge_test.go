@@ -3,7 +3,11 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -176,9 +180,9 @@ func TestAgyCLI_Bridge_StartAndConfigOnCreate(t *testing.T) {
 		t.Fatalf("writeBridgeConfig calls = %d, want 1", cw.calls)
 	}
 	servers := cw.last()
-	entry, ok := servers["goclaw-bridge"].(map[string]any)
+	entry, ok := servers[ff.optsSeen[0].BridgeServer].(map[string]any)
 	if !ok {
-		t.Fatalf("no goclaw-bridge entry written; got %v", servers)
+		t.Fatalf("no bridge entry written; got %v", servers)
 	}
 	if entry["url"] != "http://127.0.0.1:40001/mcp/bridge" {
 		t.Errorf("bridge url = %v, want the URL Start returned", entry["url"])
@@ -321,7 +325,7 @@ func TestAgyCLI_Bridge_MergeWritesHTTPShape(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AGY_CONFIG_DIR", dir)
 
-	servers := agycli.BuildAgyBridgeServers("http://127.0.0.1:40002/mcp/bridge", "gw-secret")
+	servers := agycli.BuildAgyBridgeServers("goclaw-bridge", "http://127.0.0.1:40002/mcp/bridge", "gw-secret")
 	path, err := agycli.MergeAgyMCPConfig(servers)
 	if err != nil {
 		t.Fatalf("MergeAgyMCPConfig: %v", err)
@@ -330,4 +334,272 @@ func TestAgyCLI_Bridge_MergeWritesHTTPShape(t *testing.T) {
 		t.Fatal("MergeAgyMCPConfig returned empty path")
 	}
 	assertBridgeConfigOnDisk(t, path, "http://127.0.0.1:40002/mcp/bridge", "Bearer gw-secret")
+}
+
+// A call that names no agent (summary, title, classification, subagent) gets no
+// bridge at all, with a session or without, and no rule that allows one. The
+// file agy reads for every session is left alone.
+func TestAgyCLI_Bridge_NotWithoutAnAgent(t *testing.T) {
+	for _, agentID := range []any{nil, "", "00000000-0000-0000-0000-000000000000", "not-an-id"} {
+		for _, key := range []string{"", "sk"} {
+			p, opened, _ := scriptedAgy(t, agycli.TurnResult{Answer: "ok"})
+			br, cw := &fakeBridgeListeners{}, &captureWriter{}
+			p.writeBridgeConfig = cw.write
+			p.SetBridge(br, "tok")
+			req := bridgeChatReq(key, "q")
+			req.Options[OptAgentID] = agentID
+			if _, err := p.Chat(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			if br.starts() != 0 || (*opened)[0].BridgeServer != "" || cw.calls != 0 {
+				t.Errorf("agent=%v key=%q: starts=%d bridge=%q written=%v", agentID, key, br.starts(), (*opened)[0].BridgeServer, cw.last())
+			}
+		}
+	}
+}
+
+// Writing the shared file and starting the agy that reads it are one step:
+// another session's write in between would hand it that person's bridge.
+func TestAgyCLI_Bridge_LaunchesOneAtATime(t *testing.T) {
+	p, _, _ := scriptedAgy(t, agycli.TurnResult{Answer: "ok"})
+	var mu sync.Mutex
+	launching, overlapped := false, false
+	p.writeBridgeConfig = func(map[string]any) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		overlapped = overlapped || launching
+		launching = true
+		return "", nil
+	}
+	launch := p.newSession
+	p.newSession = func(ctx context.Context, o agycli.SessionOptions) (agySession, error) {
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		launching = false
+		return launch(ctx, o)
+	}
+	p.SetBridge(&fakeBridgeListeners{}, "tok")
+	var wg sync.WaitGroup
+	for _, key := range []string{"a", "b", "c"} {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, _ = p.Chat(context.Background(), bridgeChatReq(key, "q")) }()
+	}
+	wg.Wait()
+	if overlapped {
+		t.Error("a session wrote the shared file while another was starting")
+	}
+}
+
+func TestAgyCLI_Bridge_MergeRemovesEntry(t *testing.T) {
+	t.Setenv("AGY_CONFIG_DIR", t.TempDir())
+	if path, err := agycli.MergeAgyMCPConfig(nil); err != nil || path != "" {
+		t.Errorf("nothing to remove: %q %v", path, err)
+	}
+	_, _ = agycli.MergeAgyMCPConfig(map[string]any{"mine": map[string]any{"command": "x"}})
+	_, _ = agycli.MergeAgyMCPConfig(agycli.BuildAgyBridgeServers("goclaw-bridge", "http://127.0.0.1:1/mcp/bridge", "t"))
+	path, err := agycli.MergeAgyMCPConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	var top struct {
+		MCPServers map[string]any `json:"mcpServers"`
+	}
+	if json.Unmarshal(raw, &top) != nil || len(top.MCPServers) != 1 || top.MCPServers["mine"] == nil {
+		t.Errorf("left: %s", raw)
+	}
+}
+
+// A subagent has no session but names its caller: it gets the bridge as that
+// caller, marked as a subagent.
+func TestAgyCLI_Bridge_SubagentActsForItsCaller(t *testing.T) {
+	bl := &fakeBridgeListeners{url: "http://127.0.0.1:1/mcp/bridge"}
+	ff := &fakeFactory{}
+	p := newTestProvider(t, ff)
+	p.SetBridge(bl, "tok")
+	p.writeBridgeConfig = func(map[string]any) (string, error) { return "", nil }
+	agent := "11111111-1111-1111-1111-111111111111"
+	req := chatReq("", "", "work")
+	req.Options = map[string]any{OptSideEffects: true, OptCallerIdentity: map[string]any{OptAgentID: agent, OptUserID: "u1", OptChatID: "c1"}}
+	if _, err := p.Chat(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if bl.gotBC != (BridgeContext{AgentID: agent, UserID: "u1", ChatID: "c1", Subagent: true}) || ff.optsSeen[0].BridgeServer == "" {
+		t.Errorf("identity=%+v options=%+v", bl.gotBC, ff.optsSeen[0])
+	}
+}
+
+// Two sessions may start together and agy may read the shared file late, so a
+// session can find another person's bridge there. It must not be one it may use.
+func TestAgyCLI_Bridge_OtherSessionsBridgeIsNotAllowed(t *testing.T) {
+	t.Setenv("AGY_CONFIG_DIR", t.TempDir())
+	p, _, _ := scriptedAgy(t, agycli.TurnResult{Answer: "ok"})
+	p.writeBridgeConfig = agycli.MergeAgyMCPConfig
+	bl := &urlPerKey{}
+	p.SetBridge(bl, "tok")
+	var mu sync.Mutex
+	var late sync.WaitGroup
+	others, own := 0, map[string]string{}
+	launch := p.newSession
+	p.newSession = func(ctx context.Context, o agycli.SessionOptions) (agySession, error) {
+		read := func() map[string]string {
+			raw, _ := os.ReadFile(agycli.AgyMCPConfigPath())
+			var top struct {
+				Servers map[string]struct{ URL string } `json:"mcpServers"`
+			}
+			_ = json.Unmarshal(raw, &top)
+			found := map[string]string{}
+			for name, s := range top.Servers {
+				found[name] = s.URL
+			}
+			return found
+		}
+		mine := read()[o.BridgeServer]
+		mu.Lock()
+		own[o.Workdir] = mine
+		mu.Unlock()
+		if mine == "" {
+			t.Errorf("no bridge for %s", o.BridgeServer)
+		}
+		late.Add(1)
+		go func() {
+			defer late.Done()
+			time.Sleep(50 * time.Millisecond)
+			found := read()
+			mu.Lock()
+			defer mu.Unlock()
+			if len(found) != 1 {
+				t.Errorf("entries of earlier sessions pile up: %v", found)
+			}
+			if url, ok := found[o.BridgeServer]; ok && url != mine {
+				t.Errorf("%s leads to another session's bridge", o.BridgeServer)
+			} else if !ok {
+				others++
+			}
+		}()
+		return launch(ctx, o)
+	}
+	var wg sync.WaitGroup
+	for _, key := range []string{"a", "b", "c", "", ""} {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, _ = p.Chat(context.Background(), bridgeChatReq(key, "q")) }()
+	}
+	wg.Wait()
+	late.Wait()
+	if others == 0 {
+		t.Error("no session read the file late: nothing was tested")
+	}
+}
+
+type urlPerKey struct{ n atomic.Int32 }
+
+func (u *urlPerKey) StartForBridgeContext(BridgeContext, string) (string, func() error, error) {
+	return fmt.Sprintf("http://127.0.0.1:%d/mcp/bridge", 40000+u.n.Add(1)), func() error { return nil }, nil
+}
+
+// blockedLaunches has every launch wait until open is called, and tells who
+// started, by work directory.
+func blockedLaunches(t *testing.T, p *AgyCLIProvider) (started func() []string, open func()) {
+	var mu sync.Mutex
+	var dirs []string
+	gate := make(chan struct{})
+	p.newSession = func(_ context.Context, o agycli.SessionOptions) (agySession, error) {
+		mu.Lock()
+		dirs = append(dirs, o.Workdir)
+		mu.Unlock()
+		<-gate
+		return scriptedAgySession{agycli.TurnResult{Answer: "ok"}, new(int)}, nil
+	}
+	p.writeBridgeConfig = func(map[string]any) (string, error) { return "", nil }
+	p.SetBridge(&urlPerKey{}, "tok")
+	open = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(open)
+	return func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(dirs) }, open
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for until := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("never happened: " + what)
+		}
+	}
+}
+
+// The wait for other launches ends, with the message known as unsent.
+func TestAgyCLI_LaunchWaitIsLimited(t *testing.T) {
+	old := launchWait
+	launchWait = 100 * time.Millisecond
+	t.Cleanup(func() { launchWait = old })
+	p, _, _ := scriptedAgy(t, agycli.TurnResult{Answer: "ok"})
+	started, open := blockedLaunches(t, p)
+	first := make(chan error, 1)
+	go func() { _, err := p.Chat(context.Background(), bridgeChatReq("a", "q")); first <- err }()
+	waitFor(t, "the first launch", func() bool { return len(started()) == 1 })
+	began := time.Now()
+	_, err := p.Chat(context.Background(), bridgeChatReq("b", "q"))
+	if !IsAgyNoReply(err) || !errors.Is(err, context.DeadlineExceeded) || time.Since(began) > 3*time.Second {
+		t.Errorf("err=%v after %v", err, time.Since(began))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := p.Chat(ctx, bridgeChatReq("c", "q")); IsAgyNoReply(err) || !errors.Is(err, context.Canceled) {
+		t.Errorf("given up by the caller: err=%v", err)
+	}
+	open()
+	if err := <-first; err != nil {
+		t.Error(err)
+	}
+	if _, err := p.Chat(context.Background(), bridgeChatReq("b", "q")); err != nil {
+		t.Errorf("the line is not free again: %v", err)
+	}
+}
+
+// Summaries and titles neither wait for a person's launch nor make one wait;
+// subagents are passed by it, all but one.
+func TestAgyCLI_BackgroundCallsDoNotHoldUpAConversation(t *testing.T) {
+	p, _, _ := scriptedAgy(t, agycli.TurnResult{Answer: "ok"})
+	started, open := blockedLaunches(t, p)
+	var wg sync.WaitGroup
+	chat := func(req ChatRequest) {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, _ = p.Chat(context.Background(), req) }()
+	}
+	background := func() ChatRequest { return chatReq("", "", "title?") }
+	chat(background())
+	chat(background())
+	waitFor(t, "two background calls at once", func() bool { return len(started()) == 2 })
+	if d := started(); d[0] == d[1] {
+		t.Error("two calls at once share a work directory")
+	}
+	chat(bridgeChatReq("person", "q"))
+	waitFor(t, "a conversation beside them", func() bool { return len(started()) == 3 })
+	open()
+	wg.Wait()
+	// Given back: no directory is added by calls one after the other.
+	seen := len(slices.Compact(slices.Sorted(slices.Values(started()))))
+	for range 3 {
+		_, _ = p.Chat(context.Background(), background())
+	}
+	if now := len(slices.Compact(slices.Sorted(slices.Values(started())))); now != seen {
+		t.Errorf("work directories grow from %d to %d", seen, now)
+	}
+
+	// One launch running, three subagents waiting, then a person: the person is
+	// second or third, not fifth.
+	p.launching <- struct{}{}
+	before := len(started())
+	for range 3 {
+		chat(bridgeChatReq("", "work"))
+	}
+	waitFor(t, "a subagent in line", func() bool { return len(p.subagentLaunch) == 1 })
+	time.Sleep(50 * time.Millisecond)
+	chat(bridgeChatReq("second person", "q"))
+	time.Sleep(50 * time.Millisecond)
+	<-p.launching
+	wg.Wait()
+	if at := slices.IndexFunc(started()[before:], func(d string) bool { return strings.Contains(d, "second") }); at < 0 || at > 1 {
+		t.Errorf("the person was launched as number %d", at+1)
+	}
 }

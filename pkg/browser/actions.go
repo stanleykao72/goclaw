@@ -180,6 +180,9 @@ func (m *Manager) Evaluate(ctx context.Context, targetID, js string) (string, er
 		return "", err
 	}
 
+	if err := m.checkPage(page); err != nil {
+		return "", err
+	}
 	result, err := page.Eval(js)
 	if err != nil {
 		return "", fmt.Errorf("evaluate: %w", err)

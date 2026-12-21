@@ -479,7 +479,7 @@ func (d *gatewayDeps) runLifecycle(
 	// and only non-nil when a gateway token + tools registry are configured). The
 	// agy provider was registered earlier without the bridge; SetBridge supplies
 	// it at runtime. No-op when there is no agy provider or no bridge manager.
-	wireAgyBridge(d.providerRegistry, d.server.BridgeSessionListeners(), d.cfg.Gateway.Token)
+	wireAgyBridge(d.providerRegistry, d.server.BridgeSessionListeners(), d.cfg.Gateway.Token, d.cfg.Cron.CommandEnabled)
 
 	// Mount the single shared LINE WORKS webhook dispatcher ONCE. Multiple
 	// LINE WORKS bots share one path (/webhook/lineworks) demuxed by HMAC, and

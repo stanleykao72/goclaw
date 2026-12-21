@@ -118,7 +118,7 @@ func TestTranscriptAnswerClosedByAToolCall(t *testing.T) {
 		map[string]any{"type": "GENERIC", "status": "DONE", "created_at": turnStart.Format(time.RFC3339), "content": "API_TOKEN=xyz"})
 	shortWaits(t)
 	idle := func() bool { return false }
-	if got, id := awaitTranscriptAnswer(context.Background(), wd, "問", turnStart, "c1", time.Now(), idle); id != "c1" || got != "完整的答案" {
+	if got, id := awaitTranscriptAnswer(context.Background(), wd, "問", turnStart, "c1", time.Now(), idle, idle); id != "c1" || got != "完整的答案" {
 		t.Errorf("got %q id=%q", got, id)
 	}
 }
@@ -147,7 +147,7 @@ func TestAwaitTranscriptAnswerAbandonsABusyTurn(t *testing.T) {
 		busy bool
 	}{"busy at the deadline": {context.Background(), true}, "cancelled": {cancelled, false}} {
 		got, id := awaitTranscriptAnswer(tc.ctx, wd, "問", turnStart, "c1", time.Now().Add(time.Second),
-			func() bool { return tc.busy })
+			func() bool { return tc.busy }, func() bool { return false })
 		if got != "" || id != "" {
 			t.Errorf("%s: got %q from %q", name, got, id)
 		}
@@ -164,7 +164,7 @@ func TestAwaitTranscriptAnswerWhileAgyWorks(t *testing.T) {
 	})
 	defer late.Stop()
 	working := func() bool { return time.Now().Before(until) }
-	if got, _ := awaitTranscriptAnswer(context.Background(), wd, "問", turnStart, "c1", time.Now().Add(time.Minute), working); got != "晚到的答案" {
+	if got, _ := awaitTranscriptAnswer(context.Background(), wd, "問", turnStart, "c1", time.Now().Add(time.Minute), working, func() bool { return false }); got != "晚到的答案" {
 		t.Errorf("got %q", got)
 	}
 }

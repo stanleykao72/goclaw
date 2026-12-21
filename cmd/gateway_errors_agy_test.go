@@ -28,6 +28,16 @@ func TestFormatAgentErrorNoAnswer(t *testing.T) {
 	}
 }
 
+func TestFormatAgentErrorBlocked(t *testing.T) {
+	err := fmt.Errorf("llm call: %w", providers.ErrAgyBlocked)
+	if got := formatAgentError(err); got != providers.AgyBlockedNotice {
+		t.Errorf("got %q", got)
+	}
+	if hideErrorFrom("telegram", err) || hideErrorFrom("lineworks", err) {
+		t.Error("the notice must be delivered")
+	}
+}
+
 // With a fallback chain the failure of the last provider is inside a summary.
 func TestFormatAgentErrorAgyNeverStarted(t *testing.T) {
 	notStarted := fmt.Errorf("agy-cli: new session: %w: %w", agycli.ErrNotSent, context.DeadlineExceeded)

@@ -574,7 +574,7 @@ func registerAgyCLIFromConfig(registry *providers.Registry, cfg *config.Config) 
 // Each agy session then mints a per-session loopback bridge listener bound to its
 // identity and writes the matching entry into agy's global MCP config at launch
 // (variant 2). gatewayToken is the shared bearer written into that config entry.
-func wireAgyBridge(registry *providers.Registry, listeners *gateway.BridgeSessionListeners, gatewayToken string) {
+func wireAgyBridge(registry *providers.Registry, listeners *gateway.BridgeSessionListeners, gatewayToken string, cronCommands bool) {
 	// A typed nil pointer would become a non-nil interface, so guard the pointer
 	// before handing it to SetBridge.
 	if registry == nil || listeners == nil {
@@ -588,6 +588,11 @@ func wireAgyBridge(registry *providers.Registry, listeners *gateway.BridgeSessio
 	if !ok {
 		slog.Warn("agy-cli: registered provider is not *AgyCLIProvider; skipping bridge wiring")
 		return
+	}
+	if cronCommands {
+		// Such a job runs a shell command on the host, like exec. Known only
+		// now: the setting may come from the database.
+		agy.DenyBridgeTools("cron")
 	}
 	agy.SetBridge(listeners, gatewayToken)
 	slog.Info("agy-cli: per-session MCP bridge wired")
