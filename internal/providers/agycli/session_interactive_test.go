@@ -71,6 +71,12 @@ func TestIsTrustGate(t *testing.T) {
 	if !isTrustGate(string(StripANSI([]byte(trust)))) {
 		t.Errorf("isTrustGate(trust screen) = false, want true")
 	}
+	if !isTrustGate("  Trust this folder?\n\n  > Yes\n    No\n") {
+		t.Error("the short question is not recognised")
+	}
+	if isTrustGate("$ cd /work/trust/this && agy\n  Do it?\n  > Yes") {
+		t.Error("a directory named trust is taken for the question")
+	}
 	// A normal ready answer that happens to contain the word 'trust' must NOT be
 	// classified as the gate (it has the ready marker).
 	ready := "You can trust this result.\n> \n  Gemini 3.x Flash (Medium)   ? for shortcuts"

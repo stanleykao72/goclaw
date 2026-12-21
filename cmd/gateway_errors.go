@@ -14,7 +14,7 @@ import (
 // Technical errors are, on public-facing channels; the no-answer notice is an
 // ordinary reply and reaches every channel.
 func hideErrorFrom(channelType string, err error) bool {
-	return isExternalChannel(channelType) && !errors.Is(err, providers.ErrAgyNoAnswer)
+	return isExternalChannel(channelType) && !providers.IsAgyNoReply(err)
 }
 
 // Matching TS pi-embedded-helpers/errors.ts error classification.
@@ -35,7 +35,7 @@ func formatAgentError(err error) string {
 		return "⚠️ Your message is too long to process. Please shorten it and send it again."
 	}
 	// hideErrorFrom leaves this notice through on every channel.
-	if errors.Is(err, providers.ErrAgyNoAnswer) {
+	if providers.IsAgyNoReply(err) {
 		return providers.AgyNoAnswerNotice
 	}
 	raw := err.Error()
