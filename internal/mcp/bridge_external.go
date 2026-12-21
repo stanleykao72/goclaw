@@ -107,10 +107,18 @@ func makeExternalToolHandler(bt *BridgeTool, actorID string, msgBus *bus.Message
 		if actorID != "" {
 			ctx = store.WithUserID(ctx, actorID)
 		}
-		if why := agyDelegationRefusal(ctx, req.GetArguments()); why != "" {
+		args := req.GetArguments()
+		if why := agyDelegationRefusal(ctx, args); why != "" {
 			return mcpgo.NewToolResultError(why), nil
 		}
-		result := bt.Execute(ctx, req.GetArguments())
+		args, why := agyWriteIdentity(ctx, bt.OriginalName(), bt.personal, args)
+		if why == "" {
+			why = agyRecordRefusal(ctx, bt.OriginalName(), args, bt.fieldLookup(args))
+		}
+		if why != "" {
+			return mcpgo.NewToolResultError(why), nil
+		}
+		result := bt.Execute(ctx, args)
 		if result == nil {
 			return mcpgo.NewToolResultError("bridge tool returned no result"), nil
 		}

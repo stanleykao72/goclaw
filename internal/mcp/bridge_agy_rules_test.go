@@ -203,9 +203,7 @@ func TestAgyExternalToolRules(t *testing.T) {
 		"get_field_session_context", "list_projects", "get_weekly_report", "list_vendor_tasks",
 		"create_records", "write_records", "upload_attachment", "create_daily_log", "autofill_daily_log",
 		"submit_daily_log", "link_daily_log_to_weekly", "create_my_todo", "create_timesheet", "mark_task_done",
-		"report_task_progress", "upload_task_photo", "start_field_session",
-		"move_field_next", "end_field_session", "save_field_measurement", "save_field_quantity",
-		"correct_field_last", "apply_field_same", "mark_field_status", "upload_field_photo", "add_report_item",
+		"report_task_progress", "upload_task_photo", "add_report_item",
 		"toggle_report_resolved", "cad_date", "gantt", "dashboard", "spreadsheet"} {
 		if !agyMayUseExternal(none, name) {
 			t.Errorf("%s is refused", name)
@@ -216,7 +214,10 @@ func TestAgyExternalToolRules(t *testing.T) {
 	for _, name := range append([]string{"", "create_helpdesk_ticket", "log_conversation", "get_pending_outbound_messages", "sync_specs_to_tasks",
 		"sync_tasks_to_specs", "search_specs", "analyze_delta_specs", "content", "specs", "sync", "get_access_token",
 		"fetch_process_payment", "query_sql", "read_record", "Search_Records", "search_records ", "Write_Records",
-		"list_something_else"}, never...) {
+		"list_something_else",
+		// The field recorder writes as superuser for whoever the arguments name.
+		"start_field_session", "move_field_next", "end_field_session", "save_field_measurement", "save_field_quantity",
+		"correct_field_last", "apply_field_same", "mark_field_status", "upload_field_photo"}, never...) {
 		if agyMayUseExternal(none, name) {
 			t.Errorf("%s was allowed", name)
 		}
