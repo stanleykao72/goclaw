@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -33,6 +34,9 @@ type AgyLimits struct {
 	// CronCommands says that cron jobs may be shell commands on this gateway:
 	// cron is refused then.
 	CronCommands bool
+	// SensitiveModels are models, besides agySensitiveModels, that agy may not
+	// add to or change; same form.
+	SensitiveModels []string
 }
 
 type agyLimitsKey struct{}
@@ -112,8 +116,8 @@ var agyReadingTools = []string{"list_models", "get_model_fields", "search_record
 	"read_daily_log", "list_my_daily_logs", "list_my_todos", "get_field_progress", "list_field_positions",
 	"get_field_session_context", "list_projects", "get_weekly_report", "list_vendor_tasks"}
 
-// agyWritingTools add or change records of an Odoo MCP server (decision 1120):
-// agy uses them without asking. The gateway names the person they act for
+// agyWritingTools add or change records of an Odoo MCP server: agy uses them
+// without asking. The gateway names the person they act for
 // (agyWriteIdentity), and create_records and write_records may not delete
 // (agyRecordRefusal). The methods the others call were followed: none deletes.
 // dashboard, gantt, cad_date and spreadsheet also read. Not here:
@@ -122,14 +126,15 @@ var agyReadingTools = []string{"list_models", "get_model_fields", "search_record
 //   - the field recorder's writing tools (start_field_session, move_field_next,
 //     end_field_session, save_field_measurement, save_field_quantity,
 //     correct_field_last, apply_field_same, mark_field_status,
-//     upload_field_photo) work as superuser on whatever session, employee or
-//     working plan the arguments name, so naming the person does not keep
-//     them to the person's own records.
+//     upload_field_photo) and its report tools (add_report_item,
+//     toggle_report_resolved) work as superuser on whatever session, employee,
+//     working plan, report or item the arguments name, so naming the person
+//     does not keep them to the person's own records.
 var agyWritingTools = []string{"create_records", "write_records", "upload_attachment",
 	"create_daily_log", "autofill_daily_log", "submit_daily_log", "link_daily_log_to_weekly",
 	"create_my_todo", "create_timesheet", "mark_task_done",
 	"report_task_progress", "upload_task_photo",
-	"add_report_item", "toggle_report_resolved", "cad_date", "gantt", "dashboard", "spreadsheet"}
+	"cad_date", "gantt", "dashboard", "spreadsheet"}
 
 // agyNeverTools delete records, run any method, call any address, or read or
 // change which Odoo user a chat account is. agy never gets them, whatever the
@@ -144,6 +149,21 @@ func agyMayUseExternal(rules config.AgyMCPToolRules, name string) bool {
 		return false
 	}
 	return slices.Contains(rules.Allow, name) || slices.Contains(agyReadingTools, name) || slices.Contains(agyWritingTools, name)
+}
+
+// AgyAllowedOutsideLists returns, as "server/tool", the tools rules allow that
+// are neither reading nor writing tools: the gateway does not name the person
+// for them, so they act as the connection's account.
+func AgyAllowedOutsideLists(rules map[string]config.AgyMCPToolRules) []string {
+	var out []string
+	for _, server := range slices.Sorted(maps.Keys(rules)) {
+		for _, name := range rules[server].Allow {
+			if !slices.Contains(agyReadingTools, name) && !slices.Contains(agyWritingTools, name) && !slices.Contains(agyNeverTools, name) {
+				out = append(out, server+"/"+name)
+			}
+		}
+	}
+	return out
 }
 
 // agyCronFields are the fields of a cron job agy may set. Others are refused:

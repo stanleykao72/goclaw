@@ -1,7 +1,11 @@
 package gateway
 
 import (
+	"encoding/json"
+	"log/slog"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -62,5 +66,30 @@ func TestBridgeSessionListenerAppliesAgyLimits(t *testing.T) {
 	defer shared.Close()
 	if got := agyBridgeToolNames(t, shared.URL, ""); !got["cron"] || !got["sessions_send"] {
 		t.Errorf("other callers: listed %v", got)
+	}
+}
+
+// providers.agy_cli.sensitive_models reaches the limits of every session.
+func TestAgyLimitsTakeSensitiveModelsFromConfig(t *testing.T) {
+	cfg := config.Default()
+	if err := json.Unmarshal([]byte(`{"providers": {"agy_cli": {"sensitive_models": ["x_bot.", "x_link.main"]}}}`), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := (&Server{cfg: cfg}).agyLimits().SensitiveModels; !slices.Equal(got, []string{"x_bot.", "x_link.main"}) {
+		t.Errorf("got %v", got)
+	}
+}
+
+// When the gateway starts, it says which allowed tools act as the connection's
+// account.
+func TestWarnAgyAllowedOutsideLists(t *testing.T) {
+	var logs lockedBuffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+	warnAgyAllowedOutsideLists(map[string]config.AgyMCPToolRules{"odoo": {Allow: []string{"search_records", "add_report_item"}}})
+	got := logs.String()
+	if !strings.Contains(got, "level=WARN") || !strings.Contains(got, "tool=odoo/add_report_item") || strings.Contains(got, "search_records") {
+		t.Errorf("log:\n%s", got)
 	}
 }

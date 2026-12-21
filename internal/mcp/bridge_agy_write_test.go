@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -116,7 +117,7 @@ func TestAgyRecordsClearOnlyWhatIsNoList(t *testing.T) {
 		"unknown field":             {"write_records", map[string]any{"secret_ids": false}, true, 1},
 		"clear a line's taxes":      {"write_records", map[string]any{"order_line": []any{[]any{1.0, 7.0, map[string]any{"tax_ids": false}}}}, true, 2},
 		"clear a line's discount":   {"write_records", map[string]any{"order_line": []any{[]any{1.0, 7.0, map[string]any{"discount": false}}}}, false, 2},
-		"no false, no lookup":       {"write_records", map[string]any{"note": "x", "tag_ids": []any{[]any{4.0, 1.0}}}, false, 0},
+		"no false, a list":          {"write_records", map[string]any{"note": "x", "tag_ids": []any{[]any{4.0, 1.0}}}, false, 1},
 		"create, no lookup":         {"create_records", map[string]any{"order_line": false, "partner_id": false}, false, 0},
 		"create with a change":      {"create_records", map[string]any{"order_line": []any{[]any{1.0, 7.0, map[string]any{"tax_ids": false}}}}, true, 2},
 		"lookup once for two lines": {"write_records", map[string]any{"partner_id": false, "note": nil}, false, 1},
@@ -143,14 +144,12 @@ func TestAgyRecordsClearOnlyWhatIsNoList(t *testing.T) {
 	}
 }
 
-// Users, rights, schedules, server actions and the identity of chat accounts
-// are not changed through the general tools, whatever the name looks like.
+// Users, rights, schedules and server actions are not changed through the
+// general tools, whatever the name looks like.
 func TestAgyRecordsRefuseSensitiveModels(t *testing.T) {
 	for _, model := range []string{"res.users", "res.users.apikeys", "res.users.settings", "res.groups", "res.groups.privilege",
 		"ir.cron", "ir.actions.server", "ir.rule", "ir.model.access", "ir.config_parameter", "ir.attachment", "ir.ui.view",
-		"base.automation", "mcp.server.access", "mcp.server.group.profile", "mcp.server.oauth.token",
-		"openclaw.channel.identity", "openclaw.user.verification", "sync.link", "sync.project", "sync.job", "sync.trigger.cron",
-		"lineworks.config", "lineworks.directory", "auth.oauth.provider", "change.password.wizard", "change.password.user",
+		"base.automation", "auth.oauth.provider", "change.password.wizard", "change.password.user",
 		"Res.Users", " res.users", "res.users ", "res..users", "", "ir", "res.users\x00"} {
 		for _, tool := range []string{"create_records", "write_records"} {
 			if agyRecordRefusal(agyCtx(), tool, map[string]any{"model": model, "ids": []any{1.0}, "values": map[string]any{"name": "x"}}, fakeFieldLookup(nil)) == "" {
@@ -168,6 +167,52 @@ func TestAgyRecordsRefuseSensitiveModels(t *testing.T) {
 		if agyRecordRefusal(agyCtx(), "create_records", map[string]any{"model": model, "values": map[string]any{"name": "x"}}, fakeFieldLookup(nil)) == "" {
 			t.Errorf("model %v was accepted", model)
 		}
+	}
+}
+
+// Models of other modules are kept from agy by the configuration, in the same
+// form: an entry ending in "." is a prefix. They are refused as records and as
+// lines.
+func TestAgyRecordsRefuseConfiguredModels(t *testing.T) {
+	ctx := WithAgyLimits(context.Background(), AgyLimits{SensitiveModels: []string{"x_bot.", "x_link.main"}})
+	lookup := func(_ context.Context, model string) (map[string]agyFieldInfo, error) {
+		if model == "res.partner" {
+			return map[string]agyFieldInfo{"link_ids": {Type: "one2many", Relation: "x_link.main.line"}}, nil
+		}
+		return nil, errors.New("no access")
+	}
+	for _, model := range []string{"x_bot.config", "x_bot.directory", "x_link.main", "x_link.main.line"} {
+		if agyRecordRefusal(ctx, "create_records", map[string]any{"model": model, "values": map[string]any{"name": "x"}}, lookup) == "" {
+			t.Errorf("%s was accepted", model)
+		}
+		if agyRecordRefusal(ctx, "upload_attachment", map[string]any{"model": model, "id": 1.0}, lookup) == "" {
+			t.Errorf("a file for %s was accepted", model)
+		}
+		if agyRecordRefusal(agyCtx(), "create_records", map[string]any{"model": model, "values": map[string]any{"name": "x"}}, lookup) != "" {
+			t.Errorf("%s was refused without the configuration", model)
+		}
+	}
+	if agyRecordRefusal(ctx, "write_records", map[string]any{"model": "res.partner", "ids": []any{1.0},
+		"values": map[string]any{"link_ids": []any{[]any{4.0, 1.0}}}}, lookup) == "" {
+		t.Error("a line of a configured model was accepted")
+	}
+	if why := agyRecordRefusal(ctx, "create_records", map[string]any{"model": "x_botx.config", "values": map[string]any{"name": "x"}}, lookup); why != "" {
+		t.Errorf("x_botx.config: %s", why)
+	}
+}
+
+// A tool the configuration allows that is neither a reading nor a writing tool
+// acts as the connection's account; the gateway says so when it starts.
+func TestAgyAllowedOutsideLists(t *testing.T) {
+	got := AgyAllowedOutsideLists(map[string]config.AgyMCPToolRules{
+		"odoo":  {Allow: []string{"search_records", "create_records", "add_report_item", "start_field_session", "unlink_records"}},
+		"other": {Allow: []string{"my_tool"}, Deny: []string{"x"}},
+	})
+	if want := []string{"odoo/add_report_item", "odoo/start_field_session", "other/my_tool"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if got := AgyAllowedOutsideLists(nil); len(got) != 0 {
+		t.Errorf("nothing allowed: %v", got)
 	}
 }
 
@@ -344,9 +389,9 @@ func TestBridgeAgyWriteRecords(t *testing.T) {
 }
 
 // upload_attachment takes any model as well: a file is not attached to users,
-// rights, schedules, server actions or chat account identities.
+// rights, schedules, server actions or what is sent out.
 func TestAgyAttachmentRefusesSensitiveModels(t *testing.T) {
-	for _, model := range []any{"res.users", "ir.cron", "sync.link", "openclaw.channel.identity", "mcp.server.access", "Res.Users", "", nil, 3.0} {
+	for _, model := range []any{"res.users", "ir.cron", "base.automation", "mail.mail", "sms.sms", "Res.Users", "", nil, 3.0} {
 		args := map[string]any{"model": model, "id": 1.0, "filename": "a.txt", "content": "YQ=="}
 		if agyRecordRefusal(agyCtx(), "upload_attachment", args, nil) == "" {
 			t.Errorf("an attachment to %v was accepted", model)

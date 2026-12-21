@@ -8,10 +8,12 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/nextlevelbuilder/goclaw/internal/config"
 	mcpbridge "github.com/nextlevelbuilder/goclaw/internal/mcp"
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
@@ -41,8 +43,15 @@ type BridgeSessionListeners struct {
 	// can tear them all down even if a provider leaked one. Each Start adds an
 	// entry; the returned closer removes + shuts down its own entry exactly once.
 	mu        sync.Mutex
-	listeners map[uint64]*http.Server
+	listeners map[uint64]*bridgeListener
 	nextID    uint64
+}
+
+// bridgeListener is a session's listener and the number of its requests not
+// answered yet.
+type bridgeListener struct {
+	srv      *http.Server
+	inFlight atomic.Int64
 }
 
 // NewBridgeSessionListeners builds a manager bound to the shared bridge handler,
@@ -60,7 +69,7 @@ func NewBridgeSessionListeners(bridgeHandler http.Handler, token string, agentSt
 		bridgeHandler: bridgeHandler,
 		token:         token,
 		agentStore:    agentStore,
-		listeners:     make(map[uint64]*http.Server),
+		listeners:     make(map[uint64]*bridgeListener),
 	}
 }
 
@@ -93,9 +102,12 @@ func (m *BridgeSessionListeners) Start(id ResolvedIdentity) (url string, closer 
 
 	limits := m.limits()
 	limits.Subagent = id.Subagent
+	l := &bridgeListener{}
 	mux := http.NewServeMux()
 	mux.Handle(bridgeSessionListenerPath, tokenAuthMiddleware(m.token,
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			l.inFlight.Add(1)
+			defer l.inFlight.Add(-1)
 			ctx := injectBridgeIdentity(r.Context(), id, m.agentStore)
 			ctx = mcpbridge.WithAgyLimits(ctx, limits)
 			m.bridgeHandler.ServeHTTP(w, r.WithContext(ctx))
@@ -103,6 +115,7 @@ func (m *BridgeSessionListeners) Start(id ResolvedIdentity) (url string, closer 
 	))
 
 	srv := &http.Server{Handler: mux}
+	l.srv = srv
 
 	// Track the server so CloseAll (gateway shutdown) can reclaim it even if the
 	// provider never calls the returned closer (crash/leak). The closer removes
@@ -110,7 +123,7 @@ func (m *BridgeSessionListeners) Start(id ResolvedIdentity) (url string, closer 
 	m.mu.Lock()
 	handle := m.nextID
 	m.nextID++
-	m.listeners[handle] = srv
+	m.listeners[handle] = l
 	m.mu.Unlock()
 
 	go func() {
@@ -131,7 +144,7 @@ func (m *BridgeSessionListeners) Start(id ResolvedIdentity) (url string, closer 
 			m.mu.Lock()
 			delete(m.listeners, handle)
 			m.mu.Unlock()
-			shutErr = shutdownBridgeListener(srv)
+			shutErr = shutdownBridgeListener(l)
 		})
 		return shutErr
 	}
@@ -184,30 +197,32 @@ func (m *BridgeSessionListeners) StartForBridgeContext(bc providers.BridgeContex
 // idempotent and the map is drained under the lock.
 func (m *BridgeSessionListeners) CloseAll() {
 	m.mu.Lock()
-	srvs := make([]*http.Server, 0, len(m.listeners))
-	for h, srv := range m.listeners {
-		srvs = append(srvs, srv)
+	ls := make([]*bridgeListener, 0, len(m.listeners))
+	for h, l := range m.listeners {
+		ls = append(ls, l)
 		delete(m.listeners, h)
 	}
 	m.mu.Unlock()
 
-	for _, srv := range srvs {
-		_ = shutdownBridgeListener(srv)
+	for _, l := range ls {
+		_ = shutdownBridgeListener(l)
 	}
 }
 
 // shutdownBridgeListener stops a session's listener. Shutdown waits for open
 // connections: an event stream agy keeps open does not end by itself, and one
 // that has not sent a request counts as idle only after 5 s. What is still open
-// after the time limit is closed.
-func shutdownBridgeListener(srv *http.Server) error {
+// after the time limit is closed; the log says how many requests were still
+// being answered, whose callers get no result.
+func shutdownBridgeListener(l *bridgeListener) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(ctx); err == nil || !errors.Is(err, context.DeadlineExceeded) {
+	if err := l.srv.Shutdown(ctx); err == nil || !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	slog.Warn("bridge session listener: connections still open after the time limit, closing them", "addr", srv.Addr)
-	return srv.Close()
+	slog.Warn("bridge session listener: connections still open after the time limit, closing them",
+		"requests_in_flight", l.inFlight.Load())
+	return l.srv.Close()
 }
 
 // agyLimits reads what agy may use from the configuration.
@@ -216,5 +231,15 @@ func (s *Server) agyLimits() mcpbridge.AgyLimits {
 		ExternalServers: s.cfg.Providers.AgyCLI.ExternalMCPServers(),
 		ExternalTools:   s.cfg.Providers.AgyCLI.BridgeMCPTools,
 		CronCommands:    s.cfg.Cron.CommandEnabled,
+		SensitiveModels: s.cfg.Providers.AgyCLI.SensitiveModels,
+	}
+}
+
+// warnAgyAllowedOutsideLists says which tools the configuration lets agy use
+// that act as the connection's account: the gateway names the person only for
+// the writing tools it knows.
+func warnAgyAllowedOutsideLists(rules map[string]config.AgyMCPToolRules) {
+	for _, tool := range mcpbridge.AgyAllowedOutsideLists(rules) {
+		slog.Warn("agy bridge: an allowed tool is used without naming the person; it acts as the connection's account", "tool", tool)
 	}
 }

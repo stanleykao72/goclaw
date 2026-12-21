@@ -491,6 +491,12 @@ type AgyCLIConfig struct {
 	// any method or address and the identity tools are refused even when listed
 	// (agyNeverTools).
 	BridgeMCPTools map[string]AgyMCPToolRules `json:"bridge_mcp_tools,omitempty" yaml:"bridge_mcp_tools,omitempty"`
+	// SensitiveModels are Odoo models, besides the standard ones the gateway
+	// already keeps from agy (users, rights, schedules, server actions, what is
+	// sent out), that agy may not add to or change through create_records,
+	// write_records or upload_attachment, directly or through lines. An entry
+	// ending in "." is a prefix, for example ["x_secret.", "x_bot.config"].
+	SensitiveModels []string `json:"sensitive_models,omitempty" yaml:"sensitive_models,omitempty"`
 }
 
 // AgyMCPToolRules lists tools by the name their own server gives them. Deny wins.
