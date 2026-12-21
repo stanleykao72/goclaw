@@ -54,6 +54,9 @@ type BridgeTool struct {
 	// the server reset its session lifecycle. Optional — nil falls back to
 	// "connected=false + wait for health loop". Wired via WithForceReconnect.
 	forceReconnect func(reason string)
+	// personal: the connection authenticates with the acting user's own key
+	// (see personalCredential).
+	personal bool
 }
 
 // NewBridgeTool creates a BridgeTool from an MCP Tool definition.

@@ -210,7 +210,7 @@ func BuildUserCredServerToolsOAuth(ctx context.Context, st store.MCPServerStore,
 	// Release immediately — BridgeTools hold the client pointer directly.
 	pool.ReleaseUser(UserPoolKey(tenantID, srv.Name, userID))
 
-	return buildBridgeToolsFromEntry(entry, srv, info, gc, userID, "user_cred")
+	return buildBridgeToolsFromEntry(entry, srv, info, gc, userID, "user_cred", personalCredential(uc, hasOAuthCreds))
 }
 
 // resolveSharedServerTools resolves BridgeTools for ONE shared-credential
@@ -250,7 +250,7 @@ func resolveSharedServerTools(ctx context.Context, pool *Pool, gc GrantChecker, 
 	// Release immediately — BridgeTools hold the client pointer directly.
 	pool.Release(poolKey(tenantID, srv.Name))
 
-	return buildBridgeToolsFromEntry(entry, srv, info, gc, "", "shared_bridge")
+	return buildBridgeToolsFromEntry(entry, srv, info, gc, "", "shared_bridge", false)
 }
 
 // buildBridgeToolsFromEntry converts a pool entry's discovered MCP tools into
@@ -258,7 +258,7 @@ func resolveSharedServerTools(ctx context.Context, pool *Pool, gc GrantChecker, 
 // (loop_mcp_user.go:199-220). Tools failing the agent's allow/deny grant
 // (info.ToolAllow / info.ToolDeny) are filtered out up front so the LLM never
 // sees a tool it cannot call.
-func buildBridgeToolsFromEntry(entry *poolEntry, srv store.MCPServerData, info store.MCPAccessInfo, gc GrantChecker, userID, path string) []tools.Tool {
+func buildBridgeToolsFromEntry(entry *poolEntry, srv store.MCPServerData, info store.MCPAccessInfo, gc GrantChecker, userID, path string, personal bool) []tools.Tool {
 	hints := ParseToolHints(srv.Settings)
 	var out []tools.Tool
 	var filteredOut []string
@@ -270,6 +270,7 @@ func buildBridgeToolsFromEntry(entry *poolEntry, srv store.MCPServerData, info s
 		bt := NewBridgeTool(srv.Name, mcpTool, entry.ClientPtr(), srv.ToolPrefix, srv.TimeoutSec, entry.Connected(), srv.ID, gc).
 			WithHints(hints.Global, hints.HintFor(mcpTool.Name)).
 			WithForceReconnect(entry.RequestForceReconnect())
+		bt.personal = personal
 		out = append(out, bt)
 	}
 	if len(filteredOut) > 0 {

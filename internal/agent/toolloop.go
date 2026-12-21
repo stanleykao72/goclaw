@@ -40,6 +40,7 @@ var mutatingTools = map[string]bool{
 	"write_file": true, "edit": true, "edit_file": true,
 	"spawn": true, "message": true,
 	"create_image": true, "create_video": true, "create_audio": true,
+	"create_spreadsheet": true,
 	"tts": true, "cron": true, "publish_skill": true,
 	"sessions_send": true,
 }

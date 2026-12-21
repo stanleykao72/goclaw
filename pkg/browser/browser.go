@@ -47,6 +47,7 @@ type Manager struct {
 	backend        Backend                     // "chrome" or "lightpanda"; auto-detected in Start() if empty
 	cdpURL         string                      // resolved CDP WS URL for remote sidecar; used to mint new conns on lightpanda
 	headless       bool
+	guardProxy     string        // URL of the proxy a local Chrome goes through, see startGuardProxy
 	remoteURL      string        // CDP endpoint for remote Chrome (sidecar); skips local launcher
 	actionTimeout  time.Duration // per-action context timeout (default 30s)
 	idleTimeout    time.Duration // auto-close pages idle longer than this (default 10m, 0=disabled)
@@ -270,6 +271,13 @@ func (m *Manager) Start(ctx context.Context) error {
 		redactedRemote := RedactRemoteURL(m.remoteURL)
 		m.logger.Info("connecting to remote Chrome", "cdp", RedactRemoteURL(controlURL), "remote", redactedRemote)
 	} else {
+		if m.guardProxy == "" { // kept for the next launch
+			u, err := startGuardProxy()
+			if err != nil {
+				return fmt.Errorf("start browser proxy: %w", err)
+			}
+			m.guardProxy = u
+		}
 		// Local Chrome — launch via rod launcher with stability flags
 		launchCtx, launchCancel := context.WithTimeout(ctx, 30*time.Second)
 		defer launchCancel()
@@ -279,6 +287,9 @@ func (m *Manager) Start(ctx context.Context) error {
 			Leakless(true).
 			Headless(m.headless).
 			Set("disable-gpu").
+			Set("proxy-server", m.guardProxy).
+			Set("proxy-bypass-list", "<-loopback>"). // Chrome would skip the proxy for loopback
+			Set("force-webrtc-ip-handling-policy", "disable_non_proxied_udp").
 			Set("no-first-run").
 			Set("no-default-browser-check").
 			Set("disable-dev-shm-usage").

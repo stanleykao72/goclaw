@@ -36,7 +36,7 @@ func formatAgentError(err error) string {
 	}
 	// hideErrorFrom leaves this notice through on every channel.
 	if providers.IsAgyNoReply(err) {
-		return providers.AgyNoAnswerNotice
+		return providers.AgyNotice(err)
 	}
 	raw := err.Error()
 	lower := strings.ToLower(raw)

@@ -15,11 +15,16 @@ import (
 
 // The leader's report turn may have no answer too; the user is told once.
 func TestAnnounceTellsTheUserWhenThereIsNoAnswer(t *testing.T) {
+	t.Run("no answer", func(t *testing.T) { announceNotice(t, providers.ErrAgyNoAnswer, providers.AgyNoAnswerNotice) })
+	t.Run("blocked", func(t *testing.T) { announceNotice(t, providers.ErrAgyBlocked, providers.AgyBlockedNotice) })
+}
+
+func announceNotice(t *testing.T, failure error, want string) {
 	sched := scheduler.NewScheduler(
 		scheduler.DefaultLanes(),
 		scheduler.QueueConfig{Mode: scheduler.QueueModeQueue, Cap: 1, MaxConcurrent: 1},
 		func(context.Context, agent.RunRequest) (*agent.RunResult, error) {
-			return nil, fmt.Errorf("llm call: %w", providers.ErrAgyNoAnswer)
+			return nil, fmt.Errorf("llm call: %w", failure)
 		},
 	)
 	defer sched.Stop()
@@ -33,7 +38,7 @@ func TestAnnounceTellsTheUserWhenThereIsNoAnswer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	msg, ok := msgBus.SubscribeOutbound(ctx)
-	if !ok || msg.Content != providers.AgyNoAnswerNotice || msg.ChatID != "chat-1" {
+	if !ok || msg.Content != want || msg.ChatID != "chat-1" {
 		t.Errorf("ok=%v message=%+v", ok, msg)
 	}
 }

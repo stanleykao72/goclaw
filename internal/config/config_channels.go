@@ -480,6 +480,53 @@ type AgyCLIConfig struct {
 	BaseWorkDir     string `json:"base_work_dir" yaml:"base_work_dir"`       // base dir for agent workspaces
 	Sandbox         bool   `json:"sandbox" yaml:"sandbox"`                   // run agy in sandbox mode
 	SkipPermissions bool   `json:"skip_permissions" yaml:"skip_permissions"` // skip agy permission prompts
+	// BridgeMCPServers names the external MCP servers, as registered in GoClaw,
+	// whose tools agy may use through the bridge, without being asked. Unset
+	// means "odoo" only; an empty list means none.
+	BridgeMCPServers []string `json:"bridge_mcp_servers" yaml:"bridge_mcp_servers"`
+	// BridgeMCPTools lists tools of those servers, by server name, that agy may
+	// or may not use, for example {"odoo": {"allow": ["my_report"]}}. A tool in
+	// neither list is refused, except the reading and writing tools of an Odoo
+	// server (agyReadingTools, agyWritingTools in internal/mcp, and those named
+	// below). Deleting, running
+	// any method or address and the identity tools are refused even when listed
+	// (agyNeverTools).
+	BridgeMCPTools map[string]AgyMCPToolRules `json:"bridge_mcp_tools,omitempty" yaml:"bridge_mcp_tools,omitempty"`
+	// SensitiveModels are Odoo models, besides the standard ones the gateway
+	// already keeps from agy (users, rights, schedules, server actions, what is
+	// sent out), that agy may not add to or change through create_records,
+	// write_records or upload_attachment, directly or through lines. An entry
+	// ending in "." is a prefix, for example ["x_secret.", "x_bot.config"].
+	SensitiveModels []string `json:"sensitive_models,omitempty" yaml:"sensitive_models,omitempty"`
+	// ExtraReadTools, ExtraWriteTools and ExtraPartnerTools are tools of the
+	// Odoo server's own modules that agy uses without asking, besides the
+	// general ones: tools that only read; tools that add or change records, for
+	// which the gateway names the person (on_behalf_of); and such tools that the
+	// server runs for a supplier (on_behalf_of_partner). List as writing tools
+	// only those that act within the person's own rights and do not delete.
+	ExtraReadTools    []string `json:"extra_read_tools,omitempty" yaml:"extra_read_tools,omitempty"`
+	ExtraWriteTools   []string `json:"extra_write_tools,omitempty" yaml:"extra_write_tools,omitempty"`
+	ExtraPartnerTools []string `json:"extra_partner_tools,omitempty" yaml:"extra_partner_tools,omitempty"`
+	// WritableModels are the Odoo models agy may add to and change with
+	// create_records, write_records and upload_attachment, directly or through
+	// lines: the model itself, or a prefix when the entry ends in ".", for
+	// example ["project.task"]. SensitiveModels win. Unset, agy does not get
+	// these three tools.
+	WritableModels []string `json:"writable_models,omitempty" yaml:"writable_models,omitempty"`
+}
+
+// AgyMCPToolRules lists tools by the name their own server gives them. Deny wins.
+type AgyMCPToolRules struct {
+	Allow []string `json:"allow,omitempty" yaml:"allow,omitempty"`
+	Deny  []string `json:"deny,omitempty" yaml:"deny,omitempty"`
+}
+
+// ExternalMCPServers returns the external MCP servers agy may use.
+func (c AgyCLIConfig) ExternalMCPServers() []string {
+	if c.BridgeMCPServers == nil {
+		return []string{"odoo"}
+	}
+	return c.BridgeMCPServers
 }
 
 // ACPConfig configures the ACP (Agent Client Protocol) provider.

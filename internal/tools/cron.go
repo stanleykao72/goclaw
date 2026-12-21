@@ -39,6 +39,14 @@ func (t *CronTool) SetCommandEnabled(enabled bool) {
 	t.commandEnabled = enabled
 }
 
+type cronConversationOnlyKey struct{}
+
+// WithCronConversationOnly keeps the cron tool to jobs of the conversation in
+// ctx that run on the agent's own provider.
+func WithCronConversationOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cronConversationOnlyKey{}, true)
+}
+
 func (t *CronTool) Name() string { return "cron" }
 
 func (t *CronTool) Description() string {
@@ -387,6 +395,15 @@ func (t *CronTool) checkJobOwnership(ctx context.Context, jobID, agentID, userID
 	}
 	if userID != "" && job.UserID != userID {
 		return nil, ErrorResult(fmt.Sprintf("job %s not found", jobID))
+	}
+
+	if only, _ := ctx.Value(cronConversationOnlyKey{}).(bool); only {
+		if job.DeliverChannel != ToolChannelFromCtx(ctx) || job.DeliverTo != ToolChatIDFromCtx(ctx) {
+			return nil, ErrorResult(fmt.Sprintf("job %s belongs to another conversation and can only be managed there", jobID))
+		}
+		if job.ProviderID != nil || job.Model != nil && *job.Model != "" || job.Payload.IsCommand() {
+			return nil, ErrorResult(fmt.Sprintf("job %s runs a command or has its own model settings and cannot be managed here", jobID))
+		}
 	}
 
 	return job, nil

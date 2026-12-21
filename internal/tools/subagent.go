@@ -254,6 +254,8 @@ var SubagentDenyAlways = []string{
 	"memory_get",
 	"sessions_send",
 	"team_tasks", // subagents must not use team orchestration
+	// Subagents keep the parent chat's identity and skip the agent's tool policy.
+	createSpreadsheetName,
 }
 
 // SubagentDenyLeaf is the additional deny list for subagents at max depth.

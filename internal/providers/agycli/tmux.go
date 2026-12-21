@@ -267,6 +267,31 @@ func tmuxCapturePane(name string, scrollbackLines int, withEscapes bool) (string
 	return string(out), nil
 }
 
+// tmuxCaptureScreen returns only what is on the pane now, without its history.
+func tmuxCaptureScreen(name string) (string, error) {
+	cmd, err := tmuxCmd("capture-pane", "-t", name, "-p", "-J")
+	if err != nil {
+		return "", err
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("tmux capture-pane %q: %w", name, err)
+	}
+	return string(out), nil
+}
+
+// tmuxSendKey presses one named key, such as "Escape". Never pass it prompt text.
+func tmuxSendKey(name, key string) error {
+	cmd, err := tmuxCmd("send-keys", "-t", name, key)
+	if err != nil {
+		return err
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("tmux send-keys (%s) %q: %w: %s", key, name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // tmuxKillSession best-effort terminates the named session. Errors (e.g. the
 // session already gone) are intentionally ignored so this is safe to defer on
 // every exit path.

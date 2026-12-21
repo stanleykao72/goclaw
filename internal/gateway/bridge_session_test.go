@@ -142,7 +142,7 @@ func TestBridgeSessionListeners_Start(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	mgr := NewBridgeSessionListeners(stub, token, agentStore)
+	mgr := NewBridgeSessionListeners(stub, token, agentStore, nil)
 	id := ResolvedIdentity{AgentID: agentID, UserID: "u-99", TenantVerified: true, SenderVerified: true}
 
 	url, closer, err := mgr.Start(id)
@@ -209,7 +209,7 @@ func TestBridgeSessionListeners_Start(t *testing.T) {
 func TestBridgeSessionListeners_CloseAll(t *testing.T) {
 	const token = "gw-token"
 	stub := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mgr := NewBridgeSessionListeners(stub, token, nil)
+	mgr := NewBridgeSessionListeners(stub, token, nil, nil)
 
 	// Two listeners left live (simulating sessions whose closers were never
 	// called — e.g. a crashed provider).

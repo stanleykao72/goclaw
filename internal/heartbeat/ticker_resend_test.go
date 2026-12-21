@@ -28,13 +28,18 @@ func (quietStore) InsertLog(context.Context, *store.HeartbeatRunLog) error      
 func (quietStore) UpdateState(context.Context, uuid.UUID, store.HeartbeatState) error { return nil }
 
 func TestHeartbeatDoesNotRepeatATurnWithNoAnswer(t *testing.T) {
+	t.Run("no answer", func(t *testing.T) { heartbeatNotice(t, providers.ErrAgyNoAnswer, providers.AgyNoAnswerNotice) })
+	t.Run("blocked", func(t *testing.T) { heartbeatNotice(t, providers.ErrAgyBlocked, providers.AgyBlockedNotice) })
+}
+
+func heartbeatNotice(t *testing.T, failure error, want string) {
 	runs := 0
 	events := &mockEventPublisher{}
 	ticker := NewTicker(TickerConfig{Store: quietStore{}, Agents: oneAgent{}, MsgBus: events,
 		RunAgent: func(context.Context, agent.RunRequest) <-chan scheduler.RunOutcome {
 			runs++
 			ch := make(chan scheduler.RunOutcome, 1)
-			ch <- scheduler.RunOutcome{Err: fmt.Errorf("llm call: %w", providers.ErrAgyNoAnswer)}
+			ch <- scheduler.RunOutcome{Err: fmt.Errorf("llm call: %w", failure)}
 			return ch
 		}})
 	channel, chat := "lineworks", "chat-1"
@@ -42,7 +47,7 @@ func TestHeartbeatDoesNotRepeatATurnWithNoAnswer(t *testing.T) {
 	if runs != 1 {
 		t.Errorf("runs=%d", runs)
 	}
-	if len(events.messages) != 1 || events.messages[0].Content != providers.AgyNoAnswerNotice {
+	if len(events.messages) != 1 || events.messages[0].Content != want {
 		t.Errorf("messages=%v", events.messages)
 	}
 }

@@ -66,6 +66,7 @@ func fakeAgy(t *testing.T, steps ...string) *Session {
 		script += "read line\n" + step + "\n"
 	}
 	bin := writeStub(t, t.TempDir(), "agy.sh", script+"sleep 60\n")
+	t.Setenv(configDirEnv, t.TempDir())
 	sess, err := NewSession(context.Background(), bin, SessionOptions{Workdir: t.TempDir(),
 		ReadyTimeout: 15 * time.Second, TurnTimeout: 4 * time.Second})
 	if err != nil {
@@ -275,7 +276,7 @@ func TestSendPromptOnlyTypesWhereAgyTakesInput(t *testing.T) {
 	}
 	t.Run("Escape brings the input back", func(t *testing.T) {
 		sess, keys := open(t, "draw; echo '? for shortcuts'")
-		record(sess, "q2", "second")
+		keepRecording(t, sess, "q2", "second")
 		if r := turn(t, sess, "q2"); r.Answer != "second" {
 			t.Errorf("answer=%q", r.Answer)
 		}

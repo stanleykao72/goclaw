@@ -62,7 +62,7 @@ func (t *BrowserTool) Parameters() map[string]any {
 			},
 			"targetUrl": map[string]any{
 				"type":        "string",
-				"description": "URL for open/navigate actions",
+				"description": "URL for open/navigate actions: a public http or https page (no local files or internal addresses)",
 			},
 			"targetId": map[string]any{
 				"type":        "string",

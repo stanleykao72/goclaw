@@ -180,6 +180,7 @@
       "read_file": "Đọc nội dung tệp từ workspace của agent theo đường dẫn",
       "write_file": "Ghi nội dung vào tệp trong workspace, tự tạo thư mục nếu cần",
       "list_files": "Liệt kê tệp và thư mục trong một đường dẫn trong workspace",
+      "create_spreadsheet": "Tạo tệp Excel (.xlsx) từ dữ liệu dạng bảng mà agent đã có. Chỉ dùng trong chat riêng, trừ khi allowed_conversations là \"direct_and_group\"",
       "edit": "Áp dụng chỉnh sửa tìm-và-thay-thế vào tệp hiện có mà không cần ghi lại toàn bộ",
       "exec": "Thực thi lệnh shell trong workspace và trả về stdout/stderr",
       "web_search": "Tìm kiếm thông tin trên web bằng công cụ tìm kiếm (Brave hoặc DuckDuckGo)",

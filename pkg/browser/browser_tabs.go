@@ -106,6 +106,9 @@ func (m *Manager) pageVisibleToTenantLocked(targetID, tenantID string) bool {
 // requires 1 conn per tab, and each connection is its own browser, so tenant
 // isolation is automatic).
 func (m *Manager) OpenTab(ctx context.Context, url string) (*TabInfo, error) {
+	if err := checkURL(url); err != nil {
+		return nil, err
+	}
 	scope := scopeFromCtx(ctx)
 	cookies, err := m.cookiesForURL(ctx, scope, url)
 	if err != nil {

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/nextlevelbuilder/goclaw/internal/bus"
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
@@ -284,6 +286,10 @@ func (sm *SubagentManager) executeTask(ctx context.Context, task *SubagentTask) 
 			},
 		}
 
+		if who := callerIdentity(ctx); who != nil {
+			chatReq.Options[providers.OptCallerIdentity] = who
+		}
+
 		llmStart := time.Now().UTC()
 		llmSpanID := sm.emitLLMSpanStart(subTraceCtx, llmStart, iteration, model, activeProvider.Name(), messages)
 
@@ -393,6 +399,31 @@ func (sm *SubagentManager) executeTask(ctx context.Context, task *SubagentTask) 
 	slog.Info("subagent completed", "id", task.ID, "iterations", iteration)
 
 	return iteration
+}
+
+// callerIdentity names the agent and user a subagent works for, nil when there is
+// no agent. Nor is there one in a delegated run: the limits of that cannot be
+// passed along.
+func callerIdentity(ctx context.Context) map[string]any {
+	agentID := store.AgentIDFromContext(ctx)
+	if agentID == uuid.Nil || DelegationIDFromCtx(ctx) != "" {
+		return nil
+	}
+	who := map[string]any{
+		providers.OptAgentID:     agentID.String(),
+		providers.OptUserID:      store.UserIDFromContext(ctx),
+		providers.OptSenderID:    store.SenderIDFromContext(ctx),
+		providers.OptChannel:     ToolChannelFromCtx(ctx),
+		providers.OptChannelType: ToolChannelTypeFromCtx(ctx),
+		providers.OptChatID:      ToolChatIDFromCtx(ctx),
+		providers.OptPeerKind:    ToolPeerKindFromCtx(ctx),
+		providers.OptLocalKey:    ToolLocalKeyFromCtx(ctx),
+		providers.OptWorkspace:   ToolWorkspaceFromCtx(ctx),
+	}
+	if tenantID := store.TenantIDFromContext(ctx); tenantID != uuid.Nil {
+		who[providers.OptTenantID] = tenantID.String()
+	}
+	return who
 }
 
 func (sm *SubagentManager) chatSubagentWithUsageCap(ctx context.Context, task *SubagentTask, activeProvider providers.Provider, model string, chatReq providers.ChatRequest, iteration, attempt int) (*providers.ChatResponse, error) {

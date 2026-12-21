@@ -60,6 +60,7 @@ func makeSeedExternalTools(st store.MCPServerStore, pool *Pool, gc GrantChecker,
 
 		extTools, actorID, err := ResolveExternalBridgeToolsVerified(ctx, st, pool, gc,
 			tenantID, agentID, userID, senderID, peerKind, channelType, senderVerified)
+		extTools = agyExternalTools(ctx, extTools)
 		if err != nil || len(extTools) == 0 {
 			return ctx
 		}
@@ -106,7 +107,18 @@ func makeExternalToolHandler(bt *BridgeTool, actorID string, msgBus *bus.Message
 		if actorID != "" {
 			ctx = store.WithUserID(ctx, actorID)
 		}
-		result := bt.Execute(ctx, req.GetArguments())
+		args := req.GetArguments()
+		if why := agyDelegationRefusal(ctx, args); why != "" {
+			return mcpgo.NewToolResultError(why), nil
+		}
+		args, why := agyWriteIdentity(ctx, bt.OriginalName(), bt.personal, args)
+		if why == "" {
+			why = agyRecordRefusal(ctx, bt.OriginalName(), args, bt.fieldLookup(args))
+		}
+		if why != "" {
+			return mcpgo.NewToolResultError(why), nil
+		}
+		result := bt.Execute(ctx, args)
 		if result == nil {
 			return mcpgo.NewToolResultError("bridge tool returned no result"), nil
 		}

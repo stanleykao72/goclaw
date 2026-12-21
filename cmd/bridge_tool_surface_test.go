@@ -50,7 +50,12 @@ func bridgeToolsList(t *testing.T, policy *config.ToolPolicySpec) []string {
 			reg.Register(stubTool(name))
 		}
 	}
-	bridge := mcpbridge.NewBridgeServer(reg, "test", nil, toolPE, nil, nil, nil)
+	return bridgeListFrom(t, mcpbridge.NewBridgeServer(reg, "test", nil, toolPE, nil, nil, nil), policy)
+}
+
+// bridgeListFrom runs tools/list against bridge as a caller with policy.
+func bridgeListFrom(t *testing.T, bridge http.Handler, policy *config.ToolPolicySpec) []string {
+	t.Helper()
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := store.WithMemoryMode(r.Context(), store.MemoryModeBoth)
 		if policy != nil {
