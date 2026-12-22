@@ -48,6 +48,11 @@ type identityRig struct {
 
 	mu       sync.Mutex
 	turns    map[string]func(url string) // by prompt
+	// early runs before agy takes the prompt: what agy does then is left over
+	// from the turn before.
+	early      map[string]func(url string)
+	unfinished bool // what the next turn reports about agy
+	silent     bool // the next turn gives no answer
 	seen     []string                    // what the upstream server saw
 	launches int
 	listed   []string // tools listed at launch
@@ -81,14 +86,22 @@ type identitySession struct {
 	url string
 }
 
-func (s *identitySession) SendPrompt(_ context.Context, text string) (agycli.TurnResult, error) {
+func (s *identitySession) SendPrompt(ctx context.Context, text string) (agycli.TurnResult, error) {
 	s.r.mu.Lock()
-	f := s.r.turns[text]
+	f, early, unfinished, silent := s.r.turns[text], s.r.early[text], s.r.unfinished, s.r.silent
+	s.r.unfinished, s.r.silent = false, false
 	s.r.mu.Unlock()
+	if early != nil {
+		early(s.url)
+	}
+	agycli.BeforeSend(ctx)
 	if f != nil {
 		f(s.url)
 	}
-	return agycli.TurnResult{Answer: "ok"}, nil
+	if silent {
+		return agycli.TurnResult{}, nil
+	}
+	return agycli.TurnResult{Answer: "ok", Unfinished: unfinished}, nil
 }
 
 func (s *identitySession) Close() error { return nil }
@@ -163,7 +176,7 @@ func upstream(t *testing.T, r *identityRig, tool string) string {
 // has no external tool at all.
 func newIdentityRig(t *testing.T, personalOnly ...bool) *identityRig {
 	t.Helper()
-	r := &identityRig{turns: map[string]func(string){}}
+	r := &identityRig{turns: map[string]func(string){}, early: map[string]func(string){}}
 	// "odoo" uses each person's own key; "shared" uses one account and is told
 	// whom it acts for.
 	own := store.MCPServerData{BaseModel: store.BaseModel{ID: uuid.New()}, Name: "odoo", Enabled: true,
@@ -485,5 +498,48 @@ func TestAgyGroupSystemRunKeepsItsChannelType(t *testing.T) {
 	}
 	if got := strings.Join(r.channelTypes, " "); got != "lineworks lineworks lineworks" {
 		t.Error("channel types:", got)
+	}
+}
+
+// Between B's turn starting and B's message being typed, a call can only be
+// left over from A.
+func TestAgyGroupCallBeforeTheMessageIsTypedIsRefused(t *testing.T) {
+	r, agent := newIdentityRig(t), uuid.New()
+	r.ask(t, agent, "lineworks:a", "1", bothCalls(t))
+	r.early["2"] = func(url string) {
+		for _, c := range []string{"mcp_odoo__whoami", "mcp_shared__my_log"} {
+			if why := call(url, c, map[string]any{}); why == "" {
+				t.Error(c, "ran before B had asked anything")
+			}
+		}
+	}
+	r.ask(t, agent, "lineworks:b", "2", bothCalls(t))
+	want(t, r, as("lineworks:a", "ka"), as("lineworks:b", "kb"))
+}
+
+// agy still working, or nothing answered: that process takes no one else.
+func TestAgyGroupUnfinishedTurnIsNotReused(t *testing.T) {
+	for name, set := range map[string]func(*identityRig){
+		"still working": func(r *identityRig) { r.unfinished = true },
+		"no answer":     func(r *identityRig) { r.silent = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, agent := newIdentityRig(t), uuid.New()
+			set(r)
+			resp, err := r.p.Chat(context.Background(), ChatRequest{
+				Messages: []Message{{Role: "user", Content: "1"}},
+				Options: map[string]any{OptSessionKey: "agent:x:lineworks:group:g1", OptAgentID: agent.String(),
+					OptTenantID: store.MasterTenantID.String(), OptPeerKind: "group", OptSenderID: "lineworks:a",
+					OptWorkspace: "/work/group", OptUserTurn: true},
+			})
+			// The answer in hand is not the place to say the next one starts anew.
+			if err == nil && resp.Content != "ok" {
+				t.Error("answer:", resp.Content)
+			}
+			r.ask(t, agent, "lineworks:b", "2", nil)
+			if r.launches != 2 {
+				t.Errorf("%d agy processes, want 2", r.launches)
+			}
+		})
 	}
 }

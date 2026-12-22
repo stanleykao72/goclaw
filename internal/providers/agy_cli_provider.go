@@ -381,8 +381,10 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 
 	// Build the bridge identity from the SAME Opt* keys the claude path uses
 	// (agent/user/tenant/channel/chat/peer/workspace/local-key/sender/channel-type).
-	// It is consumed only when a bridge is wired AND the session is created here;
-	// reused sessions keep the identity they were minted with.
+	// It is consumed only when a bridge is wired. A kept session gets it anew
+	// each turn, from the moment its message is typed. A call agy issues after
+	// that for an earlier turn cannot be told apart and runs as this one: a
+	// known limitation.
 	bc := bridgeContextFromOpts(req.Options)
 	if who, ok := req.Options[OptCallerIdentity].(map[string]any); ok && sessionKey == "" {
 		bc = bridgeContextFromOpts(who)
@@ -433,7 +435,8 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 		resp, err := p.turnOnEntry(ctx, entry, userMsg, bc)
 		// A timed-out agy may still be working and would draw its late answer
 		// under the next prompt: the next turn starts a new process.
-		if entry.isSpent() {
+		spent := entry.isSpent()
+		if spent {
 			p.drop(sessionKey, entry)
 			p.restarted.Store(sessionKey, true)
 		}
@@ -447,7 +450,8 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 			continue
 		}
 		// Told only to a person who is reading; otherwise it waits for one.
-		if userTurn, _ := req.Options[OptUserTurn].(bool); err == nil && userTurn {
+		// Not on the answer of the process being dropped: on the next one's.
+		if userTurn, _ := req.Options[OptUserTurn].(bool); err == nil && userTurn && !spent {
 			if _, lost := p.restarted.LoadAndDelete(sessionKey); lost {
 				resp.Content = agyRestartedNotice + "\n\n" + resp.Content
 			}
@@ -489,8 +493,12 @@ func (p *AgyCLIProvider) turnOnEntry(ctx context.Context, entry *sessionEntry, u
 		entry.spent = true
 	}
 	if entry.turn != nil && !entry.spent {
-		entry.turn.Set(bc)
-		defer entry.turn.Clear()
+		// Nobody is asking until agy takes the new message: what it does
+		// before that is left over from the turn before.
+		turn := entry.turn
+		turn.Clear()
+		ctx = agycli.WithBeforeSend(ctx, func() { turn.Set(bc) })
+		defer turn.Clear()
 	}
 	if entry.spent {
 		return nil, errAgySessionSpent
@@ -498,7 +506,9 @@ func (p *AgyCLIProvider) turnOnEntry(ctx context.Context, entry *sessionEntry, u
 
 	turn, err := entry.sess.SendPrompt(ctx, userMsg)
 	// Whatever broke it, the session is not kept for the next message.
-	entry.spent = turn.TimedOut || err != nil
+	// Nor is one that may still act, or gave no answer: it would do so in the
+	// next person's turn.
+	entry.spent = turn.TimedOut || turn.Unfinished || err != nil || strings.TrimSpace(turn.Answer) == ""
 	if err != nil {
 		if errors.Is(err, agycli.ErrNotSent) || ctx.Err() != nil {
 			return nil, fmt.Errorf("agy-cli: send prompt: %w", err)

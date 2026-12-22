@@ -118,6 +118,9 @@ type TurnResult struct {
 	HiddenPaths []string
 	TimedOut    bool // true when the turn did not reach ready before TurnTimeout/ctx
 	Blocked     bool // ended early because agy kept asking for permission; TimedOut is set too
+	// Unfinished: agy may still act on this turn, so it is not to be given
+	// another one.
+	Unfinished bool
 }
 
 // Session is a persistent interactive agy process driven over tmux. It is safe
@@ -383,6 +386,7 @@ func (s *Session) ask(ctx context.Context, text string, deadline time.Time, guar
 	if err := s.awaitInput(ctx); err != nil {
 		return TurnResult{}, err
 	}
+	BeforeSend(ctx)
 	if err := tmuxSendKeys(s.name, text, false); err != nil {
 		return TurnResult{}, fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
@@ -399,7 +403,7 @@ func (s *Session) ask(ctx context.Context, text string, deadline time.Time, guar
 		timedOut = timedOut || s.opts.ScreenOnly
 	}
 
-	answer, conf := "", ConfidenceLow
+	answer, conf, unfinished := "", ConfidenceLow, false
 	switch {
 	case guard.blocked: // already logged
 	case errors.Is(turnErr, errEnded) && !s.opts.ScreenOnly:
@@ -408,6 +412,7 @@ func (s *Session) ask(ctx context.Context, text string, deadline time.Time, guar
 		if timedOut = s.conversation == ""; !timedOut {
 			conf = ConfidenceHigh
 		}
+		unfinished = true
 		slog.Warn("agycli: agy ended during the turn", "answered", !timedOut)
 	case timedOut:
 		// A half-drawn screen holds narration and tool output. The turn may
@@ -437,6 +442,12 @@ func (s *Session) ask(ctx context.Context, text string, deadline time.Time, guar
 		if id != "" {
 			conf = ConfidenceHigh
 		}
+		// An answer whose last step still asks for a tool, or a screen that
+		// takes no message: agy may yet act on this turn.
+		if !timedOut && id != "" {
+			_, _, _, stage := lookup(s.opts.Workdir, text, start, id, false)
+			unfinished = stage != "" || s.working()
+		}
 		// Not found: look for the conversation afresh next time.
 		s.conversation = id
 	}
@@ -448,6 +459,7 @@ func (s *Session) ask(ctx context.Context, text string, deadline time.Time, guar
 		Confidence:  conf,
 		TimedOut:    timedOut,
 		Blocked:     guard.blocked,
+		Unfinished:  unfinished,
 	}, nil
 }
 
