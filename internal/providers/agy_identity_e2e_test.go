@@ -46,16 +46,16 @@ type identityRig struct {
 	p   *AgyCLIProvider
 	url string // bridge URL of the newest agy process
 
-	mu       sync.Mutex
-	turns    map[string]func(url string) // by prompt
+	mu    sync.Mutex
+	turns map[string]func(url string) // by prompt
 	// early runs before agy takes the prompt: what agy does then is left over
 	// from the turn before.
 	early      map[string]func(url string)
-	unfinished bool // what the next turn reports about agy
-	silent     bool // the next turn gives no answer
-	seen     []string                    // what the upstream server saw
-	launches int
-	listed   []string // tools listed at launch
+	unfinished bool     // what the next turn reports about agy
+	silent     bool     // the next turn gives no answer
+	seen       []string // what the upstream server saw
+	launches   int
+	listed     []string // tools listed at launch
 
 	// keep: hold one connection per process, as agy does.
 	keep       bool
