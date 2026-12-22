@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -12,10 +15,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/nextlevelbuilder/goclaw/internal/bus"
 	mcpbridge "github.com/nextlevelbuilder/goclaw/internal/mcp"
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
+	"github.com/nextlevelbuilder/goclaw/internal/tools"
 )
 
 // bridgeSessionListenerPath is the path the per-session loopback listener
@@ -93,6 +99,12 @@ func NewBridgeSessionListeners(bridgeHandler http.Handler, token string, agentSt
 // mid-session config reload and no --mcp-config flag today — see
 // docs/agy-bridge-design.md.
 func (m *BridgeSessionListeners) Start(id ResolvedIdentity) (url string, closer func() error, err error) {
+	return m.start(id.Subagent, func() (ResolvedIdentity, bool) { return id, true })
+}
+
+// start is Start with the identity read per request. false from current means
+// nobody is asking: tools may be listed, none called.
+func (m *BridgeSessionListeners) start(subagent bool, current func() (ResolvedIdentity, bool)) (url string, closer func() error, err error) {
 	// 127.0.0.1 only: never expose the per-session listener off-host.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -100,14 +112,29 @@ func (m *BridgeSessionListeners) Start(id ResolvedIdentity) (url string, closer 
 	}
 
 	limits := m.limits()
-	limits.Subagent = id.Subagent
+	limits.Subagent = subagent
 	l := &bridgeListener{}
 	mux := http.NewServeMux()
 	mux.Handle(bridgeSessionListenerPath, tokenAuthMiddleware(m.token,
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			l.inFlight.Add(1)
 			defer l.inFlight.Add(-1)
+			id, asking := current()
+			if !asking {
+				if reqID, refused := toolCall(r); refused {
+					// A protocol error, not an HTTP one, keeps agy connected.
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(mcp.NewJSONRPCError(mcp.NewRequestId(reqID), mcp.INVALID_REQUEST,
+						"no one is asking: no turn is running", nil))
+					return
+				}
+			}
 			ctx := injectBridgeIdentity(r.Context(), id, m.agentStore)
+			// The port vouches for the channel type even when no person is
+			// behind the run, and tools need it to keep to the conversation.
+			if id.ChannelType != "" {
+				ctx = tools.WithToolChannelType(ctx, id.ChannelType)
+			}
 			ctx = mcpbridge.WithAgyLimits(ctx, limits)
 			m.bridgeHandler.ServeHTTP(w, r.WithContext(ctx))
 		}),
@@ -164,6 +191,41 @@ func (m *BridgeSessionListeners) Start(id ResolvedIdentity) (url string, closer 
 // interface structurally; the agy provider depends only on that interface, never
 // on the gateway package, so no import cycle is introduced.
 func (m *BridgeSessionListeners) StartForBridgeContext(bc providers.BridgeContext, sessionKey string) (url string, closer func() error, err error) {
+	base := identityFor(bc, sessionKey)
+	if bc.Turn == nil {
+		return m.Start(base)
+	}
+	return m.start(base.Subagent, func() (ResolvedIdentity, bool) {
+		if now, running := bc.Turn.Get(); running {
+			return identityFor(now, sessionKey), true
+		}
+		idle := base
+		idle.SenderID, idle.SenderVerified = "", false
+		return idle, false
+	})
+}
+
+// toolCall reports whether r may call a tool, and its request id. The body is
+// put back.
+func toolCall(r *http.Request) (id any, calls bool) {
+	if r.Method != http.MethodPost {
+		return nil, false
+	}
+	body, err := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var msg struct {
+		ID     any    `json:"id"`
+		Method string `json:"method"`
+	}
+	// A batch does not decode here, so it counts as a call.
+	if err != nil || json.Unmarshal(body, &msg) != nil {
+		return nil, true
+	}
+	return msg.ID, msg.Method == string(mcp.MethodToolsCall)
+}
+
+// identityFor is whom a request from the process serving bc acts as.
+func identityFor(bc providers.BridgeContext, sessionKey string) ResolvedIdentity {
 	id := ResolvedIdentity{
 		UserID:      bc.UserID,
 		TenantID:    bc.TenantID,
@@ -176,17 +238,20 @@ func (m *BridgeSessionListeners) StartForBridgeContext(bc providers.BridgeContex
 		ChannelType: bc.ChannelType,
 		SenderID:    bc.SenderID,
 		Subagent:    bc.Subagent,
+		UserTurn:    bc.UserTurn,
 		// goclaw mints this identity for a session it launched: the port is the
 		// credential, so tenant + sender are trusted on issuance.
 		TenantVerified: true,
-		SenderVerified: true,
+		// A group run nobody asked for (an announcement, a ticker) has no
+		// person: it gets no one's own tools.
+		SenderVerified: bc.PeerKind != "group" || (bc.SenderID != "" && !bus.IsInternalSender(bc.SenderID)),
 	}
 	if bc.AgentID != "" {
 		if aid, perr := uuid.Parse(bc.AgentID); perr == nil {
 			id.AgentID = aid
 		}
 	}
-	return m.Start(id)
+	return id
 }
 
 // CloseAll shuts down every per-session listener still tracked by the manager.

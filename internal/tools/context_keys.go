@@ -928,6 +928,19 @@ func TenantAllowedPathsFromCtx(ctx context.Context) []string {
 	return nil
 }
 
+const ctxBridgeUserTurn toolContextKey = "tool_bridge_user_turn"
+
+// WithUserTurn marks a tool call made while answering a person's own message.
+func WithUserTurn(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ctxBridgeUserTurn, true)
+}
+
+// UserTurnFromCtx reports that mark. Absent means a system run, or unknown.
+func UserTurnFromCtx(ctx context.Context) bool {
+	v, _ := ctx.Value(ctxBridgeUserTurn).(bool)
+	return v
+}
+
 const ctxBridgeSenderVerified toolContextKey = "tool_bridge_sender_verified"
 
 // WithBridgeSenderVerified marks a bridge request whose sender identity was

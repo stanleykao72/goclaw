@@ -176,6 +176,13 @@ type BridgeContext struct {
 	// Subagent marks a subagent acting for the identity above. Used by the agy
 	// bridge only, which keeps the tools denied to subagents from it.
 	Subagent bool
+	// Turn, set for a kept-alive process, says whom each turn acts for. Used by
+	// the agy bridge only.
+	Turn *BridgeTurn
+	// UserTurn: the run answers a person's own message. False, the default,
+	// means a system run (schedule, heartbeat, reminder, subagent). Carried to
+	// the agy bridge's tools only; nothing is gated on it here.
+	UserTurn bool
 }
 
 // WriteMCPConfig writes a per-session MCP config file with agent context headers.

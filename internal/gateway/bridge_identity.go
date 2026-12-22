@@ -46,6 +46,8 @@ type ResolvedIdentity struct {
 
 	// Subagent: see providers.BridgeContext.
 	Subagent bool
+	// UserTurn: see providers.BridgeContext.
+	UserTurn bool
 
 	TenantVerified bool
 	SenderVerified bool
@@ -192,6 +194,9 @@ func injectBridgeIdentity(ctx context.Context, id ResolvedIdentity, agentStore s
 	// will fail anyway.
 	if id.LocalKey != "" {
 		ctx = tools.WithToolLocalKey(ctx, id.LocalKey)
+	}
+	if id.UserTurn {
+		ctx = tools.WithUserTurn(ctx)
 	}
 	if id.SessionKey != "" {
 		ctx = tools.WithToolSessionKey(ctx, id.SessionKey)

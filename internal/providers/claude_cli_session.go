@@ -328,6 +328,7 @@ func bridgeContextFromOpts(opts map[string]any) BridgeContext {
 		ChannelType:      extractStringOpt(opts, OptChannelType),
 		DelegationID:     extractStringOpt(opts, OptDelegationID),
 		DelegationInputs: extractStringOpt(opts, OptDelegationInputs),
+		UserTurn:         opts[OptUserTurn] == true,
 	}
 }
 

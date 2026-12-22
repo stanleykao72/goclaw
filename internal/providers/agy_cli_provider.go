@@ -104,6 +104,18 @@ type sessionEntry struct {
 	spent        bool // not to be used again: a turn timed out or failed
 	bridgeCloser func() error
 	release      func() // gives the work directory back, may be nil
+	// turn is nil for a process that serves one call only.
+	turn  *BridgeTurn
+	scope sessionScope
+}
+
+// sessionScope is what decides which files and records a process has had in
+// front of it. A turn with another one gets a new process: who is asking is
+// passed per turn, but what agy has already read stays with it.
+type sessionScope struct{ agentID, tenantID, workspace string }
+
+func scopeOf(bc BridgeContext) sessionScope {
+	return sessionScope{bc.AgentID, bc.TenantID, bc.Workspace}
 }
 
 // closeEntry closes the live agy session and tears down its per-session bridge
@@ -391,7 +403,7 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 		}
 		// Tear down both the session AND its per-session bridge listener.
 		defer func() { _ = closeEntry(entry) }()
-		resp, err := p.turnOnEntry(ctx, entry, userMsg)
+		resp, err := p.turnOnEntry(ctx, entry, userMsg, bc)
 		// No session means a call that only produces text (summary, title,
 		// memory), so asking again is harmless. A subagent has effects.
 		if sideEffects, _ := req.Options[OptSideEffects].(bool); errors.Is(err, ErrAgyNoAnswer) && !sideEffects {
@@ -418,7 +430,7 @@ func (p *AgyCLIProvider) runTurn(ctx context.Context, req ChatRequest, _ func(St
 		if err != nil {
 			return nil, err
 		}
-		resp, err := p.turnOnEntry(ctx, entry, userMsg)
+		resp, err := p.turnOnEntry(ctx, entry, userMsg, bc)
 		// A timed-out agy may still be working and would draw its late answer
 		// under the next prompt: the next turn starts a new process.
 		if entry.isSpent() {
@@ -470,9 +482,16 @@ func (p *AgyCLIProvider) drop(key string, entry *sessionEntry) {
 // and maps the TurnResult to a ChatResponse. The system prompt is never folded
 // into the prompt — it was written to the session's GEMINI.md at creation so agy
 // reads it as system/context instructions (see the file header).
-func (p *AgyCLIProvider) turnOnEntry(ctx context.Context, entry *sessionEntry, userMsg string) (*ChatResponse, error) {
+func (p *AgyCLIProvider) turnOnEntry(ctx context.Context, entry *sessionEntry, userMsg string, bc BridgeContext) (*ChatResponse, error) {
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
+	if entry.scope != scopeOf(bc) {
+		entry.spent = true
+	}
+	if entry.turn != nil && !entry.spent {
+		entry.turn.Set(bc)
+		defer entry.turn.Clear()
+	}
 	if entry.spent {
 		return nil, errAgySessionSpent
 	}
@@ -501,6 +520,9 @@ func (p *AgyCLIProvider) turnOnEntry(ctx context.Context, entry *sessionEntry, u
 	}
 	// A cancelled caller must not look like a finished turn.
 	if err := ctx.Err(); err != nil {
+		// agy may still be working on it, and would call tools in the next
+		// person's turn.
+		entry.spent = true
 		return nil, err
 	}
 	// An error, not stand-in text: callers that store answers (summaries,
@@ -679,10 +701,18 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 	}
 
 	var bridgeCloser func() error
+	var turn *BridgeTurn
 	bridgeServer := ""
 	if withBridge {
 		// 1. Bind a per-session loopback listener to this session's identity.
-		bridgeURL, closer, err := bridge.StartForBridgeContext(bc, sessionKey)
+		started := bc
+		if sessionKey != "" {
+			// agy lists its tools while starting, as the one it starts for.
+			turn = &BridgeTurn{}
+			turn.Set(bc)
+			started.Turn = turn
+		}
+		bridgeURL, closer, err := bridge.StartForBridgeContext(started, sessionKey)
 		if err != nil {
 			return nil, fmt.Errorf("agy-cli: start bridge listener: %w", err)
 		}
@@ -724,7 +754,8 @@ func (p *AgyCLIProvider) createEntry(ctx context.Context, sessionKey, model, sys
 		}
 		return nil, fmt.Errorf("agy-cli: new session: %w", err)
 	}
-	return &sessionEntry{sess: sess, lastUsed: time.Now(), bridgeCloser: bridgeCloser, release: release}, nil
+	return &sessionEntry{sess: sess, lastUsed: time.Now(), bridgeCloser: bridgeCloser, release: release,
+		turn: turn, scope: scopeOf(bc)}, nil
 }
 
 // waitToLaunch returns when it is this call's turn to start an agy, and what to
