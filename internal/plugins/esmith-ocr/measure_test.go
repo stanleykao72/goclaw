@@ -73,8 +73,8 @@ func TestMeasureRequest(t *testing.T) {
 
 func TestParseMeasureOutput(t *testing.T) {
 	answer := `{"items":[
-		{"id":"1","mark":"value","text":"3650","basis":"finish","note":"ok"},
-		{"id":"2","mark":"value","text":"13 2","unit":"inch"},
+		{"id":"1","mark":"value","text":"3650","basis":"finish","note":"ok","box":[10,20,30,40]},
+		{"id":"2","mark":"value","text":"13 2","unit":"inch","box":[30,20,10,40]},
 		{"id":"9","mark":"value","text":"1"}],
 		"extra":[{"label":"N1","type":"width","mark":"value","text":"2.4","unit":"m"},{"mark":"blank"}]}`
 	wrapped, _ := json.Marshal(map[string]string{"result": "```json\n" + answer + "\n```"})
@@ -83,11 +83,11 @@ func TestParseMeasureOutput(t *testing.T) {
 		if !ok || len(res.Items) != 3 || len(res.Extra) != 1 {
 			t.Fatalf("got %+v ok=%v", res, ok)
 		}
-		if p := res.Items[0]; p.Mark != MarkValue || p.Text != "3650" || p.Basis != "finish" {
+		if p := res.Items[0]; p.Mark != MarkValue || p.Text != "3650" || p.Basis != "finish" || len(p.Box) != 4 {
 			t.Fatalf("readable value lost: %+v", p)
 		}
 		// not a number, and a point the model left out: never a value
-		if p := res.Items[1]; p.Mark != MarkUnclear || p.Text != "" || p.Unit != "" {
+		if p := res.Items[1]; p.Mark != MarkUnclear || p.Text != "" || p.Unit != "" || p.Box != nil {
 			t.Fatalf("bad number kept: %+v", p)
 		}
 		if p := res.Items[2]; p.Mark != MarkUnclear || p.ID != "3" {

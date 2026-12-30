@@ -63,6 +63,9 @@ type MeasuredPoint struct {
 	Unit       string   `json:"unit,omitempty"`
 	Basis      string   `json:"basis,omitempty"`
 	Note       string   `json:"note,omitempty"`
+	// Where the handwriting is: left, top, right, bottom, 0 to 1000 of the
+	// width and height of the picture. Empty when not known.
+	Box []float64 `json:"box,omitempty"`
 }
 
 // MeasureResult is the draft of one photographed page.
@@ -77,7 +80,7 @@ These are the points the sheet should hold, as JSON (id, label). A label is the 
 %s
 
 Output ONLY a JSON object, no prose and no markdown fences:
-{"items":[{"id":"","mark":"","text":"","candidates":[],"unit":"","basis":"","note":""}],"extra":[{"label":"","type":"","mark":"","text":"","candidates":[],"unit":"","basis":"","note":""}]}
+{"items":[{"id":"","mark":"","text":"","candidates":[],"unit":"","basis":"","note":"","box":[]}],"extra":[{"label":"","type":"","mark":"","text":"","candidates":[],"unit":"","basis":"","note":"","box":[]}]}
 
 - items: exactly one entry for every point listed above, with its id.
 - mark: "value" when a handwritten number is certain; "same" when the box "same as design" is ticked or OK / 同 is written for it; "absent" when X, 無 or 量不到 is written; "unclear" when something is written but any digit is not certain; "blank" when nothing is written.
@@ -86,6 +89,7 @@ Output ONLY a JSON object, no prose and no markdown fences:
 - unit: "mm", "cm", "m" or "deg" only when a unit is written next to the number, else "".
 - basis: "finish" when 完成面 is ticked or written, "frame" when 骨料 is, else "".
 - note: the handwritten remark of that point, as written, else "".
+- box: where the handwriting of that point is, as [left, top, right, bottom], each from 0 to 1000 of the width and height of the picture. [] when nothing is written or you are not sure.
 - extra: handwritten measurements that belong to none of the points. label is a code written beside it, else ""; type is "length", "height", "depth" or "angle" when it is clear, else "".
 
 Never copy a printed design value into text. A crossed-out number with a new one beside it: give the new one. If a digit was written over, or touches a line of the drawing, use "unclear". Do not check sums and do not correct anything: report what is on the paper.`
@@ -219,8 +223,16 @@ func cleanPoint(p MeasuredPoint) MeasuredPoint {
 	if !slices.Contains([]string{"length", "height", "depth", "angle"}, p.Type) {
 		p.Type = ""
 	}
+	if !validBox(p.Box) {
+		p.Box = nil
+	}
 	p.Label, p.Note = shorten(p.Label), shorten(p.Note)
 	return p
+}
+
+func validBox(box []float64) bool {
+	return len(box) == 4 && box[0] >= 0 && box[1] >= 0 && box[2] <= 1000 && box[3] <= 1000 &&
+		box[0] < box[2] && box[1] < box[3]
 }
 
 // isPlainNumber accepts ASCII digits with at most one decimal point.
