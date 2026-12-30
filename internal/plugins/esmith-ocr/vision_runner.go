@@ -249,9 +249,27 @@ func appendModel(args []string, flag, model string) []string {
 //   - binary not found → (nil, error): deployment problem worth surfacing
 func defaultRunner(ctx context.Context, imagePath string) (*Result, error) {
 	cfg := loadVisionConfig()
-	prompt := fmt.Sprintf(ocrPromptTemplate, imagePath)
+	raw, err := runVision(ctx, cfg, func() (runSpec, error) {
+		return buildRunSpec(cfg, fmt.Sprintf(ocrPromptTemplate, imagePath), imagePath)
+	})
+	if err != nil || raw == nil {
+		return nil, err
+	}
 
-	spec, err := buildRunSpec(cfg, prompt, imagePath)
+	res, ok := parseVisionOutput(raw)
+	if !ok {
+		slog.Warn("esmith-ocr: vision output unparseable",
+			"provider", cfg.Provider, "bin", cfg.Bin, "model", cfg.Model,
+			"stdout", truncate(string(raw), 400))
+		return nil, nil
+	}
+	return res, nil
+}
+
+// runVision runs one CLI call and returns the model's raw answer. A timeout or
+// a failed run is (nil, nil); only a missing binary is an error.
+func runVision(ctx context.Context, cfg visionConfig, build func() (runSpec, error)) ([]byte, error) {
+	spec, err := build()
 	if err != nil {
 		return nil, err
 	}
@@ -286,21 +304,12 @@ func defaultRunner(ctx context.Context, imagePath string) (*Result, error) {
 	}
 
 	// Prefer last-message file when the provider wrote one (codex).
-	raw := out
 	if spec.LastMsgPath != "" {
 		if b, rerr := os.ReadFile(spec.LastMsgPath); rerr == nil && len(bytesTrimSpace(b)) > 0 {
-			raw = b
+			return b, nil
 		}
 	}
-
-	res, ok := parseVisionOutput(raw)
-	if !ok {
-		slog.Warn("esmith-ocr: vision output unparseable",
-			"provider", cfg.Provider, "bin", cfg.Bin, "model", cfg.Model,
-			"stdout", truncate(string(raw), 400))
-		return nil, nil
-	}
-	return res, nil
+	return out, nil
 }
 
 func bytesTrimSpace(b []byte) []byte {

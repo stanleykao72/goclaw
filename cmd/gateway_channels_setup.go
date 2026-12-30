@@ -232,7 +232,7 @@ func registerEsmithOcrOnGateway(srv *gateway.Server) {
 	}
 	srv.RegisterPluginHandler(handler)
 	slog.Info("esmith-ocr: HTTP handler registered on gateway",
-		"routes", []string{"POST /fr/ocr/extract"})
+		"routes", []string{"POST /fr/ocr/extract", "POST /fr/ocr/measure"})
 }
 
 // makeLineFactoryWithEsmithKm closes over the gateway server so each LINE

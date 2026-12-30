@@ -58,6 +58,8 @@ type Handler struct {
 
 	// runner executes the vision extraction; tests inject a fake.
 	runner func(ctx context.Context, imagePath string) (*Result, error)
+	// measureRunner reads a handwritten measurement sheet; tests inject a fake.
+	measureRunner func(ctx context.Context, imagePath string, expected []ExpectedPoint) (*MeasureResult, error)
 	// sem bounds concurrent runner invocations (blocking queue).
 	sem chan struct{}
 	// now is injected for deterministic exp checks in tests.
@@ -68,11 +70,12 @@ type Handler struct {
 // and a semaphore of maxConcurrentRunners.
 func NewHandler(secret string, allowOrigins []string) *Handler {
 	return &Handler{
-		Secret:       secret,
-		AllowOrigins: allowOrigins,
-		runner:       defaultRunner,
-		sem:          make(chan struct{}, maxConcurrentRunners),
-		now:          time.Now,
+		Secret:        secret,
+		AllowOrigins:  allowOrigins,
+		runner:        defaultRunner,
+		measureRunner: defaultMeasureRunner,
+		sem:           make(chan struct{}, maxConcurrentRunners),
+		now:           time.Now,
 	}
 }
 
@@ -80,6 +83,7 @@ func NewHandler(secret string, allowOrigins []string) *Handler {
 // gateway.HTTPRoutes contract.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/fr/ocr/extract", h.cors(h.handleExtract))
+	mux.HandleFunc("/fr/ocr/measure", h.cors(h.handleMeasure))
 }
 
 // --- CORS (mirrors esmith-km LiffHandler) -----------------------------------
@@ -208,60 +212,11 @@ func (h *Handler) handleExtract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Strip an optional data-URI prefix (`data:image/jpeg;base64,....`).
-	imageB64 := req.Image
-	if strings.HasPrefix(imageB64, "data:") {
-		if idx := strings.Index(imageB64, ","); idx >= 0 {
-			imageB64 = imageB64[idx+1:]
-		}
-	}
-	// Cheap pre-decode guard: base64 expands ~4/3, so anything whose encoded
-	// length cannot decode under the cap is rejected without allocating.
-	if len(imageB64) > (maxImageBytes/3+1)*4+4 {
-		badRequest(w, "image too large")
+	tmpPath, cleanup, ok := saveImage(w, req.Image)
+	if !ok {
 		return
 	}
-	raw, err := base64.StdEncoding.DecodeString(imageB64)
-	if err != nil {
-		badRequest(w, "invalid image encoding")
-		return
-	}
-	if len(raw) > maxImageBytes {
-		badRequest(w, "image too large")
-		return
-	}
-	switch http.DetectContentType(raw) {
-	case "image/jpeg", "image/png", "image/webp":
-		// ok
-	default:
-		badRequest(w, "unsupported image type")
-		return
-	}
-
-	tmp, err := os.CreateTemp("", "esmith-ocr-*.jpg")
-	if err != nil {
-		slog.Warn("esmith-ocr: temp file create failed", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
-		return
-	}
-	tmpPath := tmp.Name()
-	// Always remove the temp file — on every exit path, error or not.
-	defer func() {
-		if rmErr := os.Remove(tmpPath); rmErr != nil && !os.IsNotExist(rmErr) {
-			slog.Warn("esmith-ocr: temp file cleanup failed", "err", rmErr)
-		}
-	}()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		slog.Warn("esmith-ocr: temp file write failed", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		slog.Warn("esmith-ocr: temp file close failed", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
-		return
-	}
+	defer cleanup()
 
 	// Acquire the runner semaphore (blocking queue, bounded by client ctx).
 	select {
@@ -292,4 +247,65 @@ func (h *Handler) handleExtract(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("esmith-ocr: extract ok", "invoice_no", invNo, "seller_vat", sellerVat, "has_result", result != nil)
 	writeJSON(w, http.StatusOK, extractResponse{Success: true, Result: result})
+}
+
+// saveImage decodes and checks a base64 image and writes it to a temp file.
+// On failure it has answered the request. The caller runs cleanup on every
+// exit path.
+func saveImage(w http.ResponseWriter, imageB64 string) (path string, cleanup func(), ok bool) {
+	// Strip an optional data-URI prefix (`data:image/jpeg;base64,....`).
+	if strings.HasPrefix(imageB64, "data:") {
+		if idx := strings.Index(imageB64, ","); idx >= 0 {
+			imageB64 = imageB64[idx+1:]
+		}
+	}
+	// Cheap pre-decode guard: base64 expands ~4/3, so anything whose encoded
+	// length cannot decode under the cap is rejected without allocating.
+	if len(imageB64) > (maxImageBytes/3+1)*4+4 {
+		badRequest(w, "image too large")
+		return "", nil, false
+	}
+	raw, err := base64.StdEncoding.DecodeString(imageB64)
+	if err != nil {
+		badRequest(w, "invalid image encoding")
+		return "", nil, false
+	}
+	if len(raw) > maxImageBytes {
+		badRequest(w, "image too large")
+		return "", nil, false
+	}
+	switch http.DetectContentType(raw) {
+	case "image/jpeg", "image/png", "image/webp":
+		// ok
+	default:
+		badRequest(w, "unsupported image type")
+		return "", nil, false
+	}
+
+	tmp, err := os.CreateTemp("", "esmith-ocr-*.jpg")
+	if err != nil {
+		slog.Warn("esmith-ocr: temp file create failed", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return "", nil, false
+	}
+	tmpPath := tmp.Name()
+	cleanup = func() {
+		if rmErr := os.Remove(tmpPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			slog.Warn("esmith-ocr: temp file cleanup failed", "err", rmErr)
+		}
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		slog.Warn("esmith-ocr: temp file write failed", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		cleanup()
+		return "", nil, false
+	}
+	if err := tmp.Close(); err != nil {
+		slog.Warn("esmith-ocr: temp file close failed", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		cleanup()
+		return "", nil, false
+	}
+	return tmpPath, cleanup, true
 }
