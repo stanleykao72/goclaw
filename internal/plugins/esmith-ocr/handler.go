@@ -62,6 +62,8 @@ type Handler struct {
 	measureRunner func(ctx context.Context, imagePath string, expected []ExpectedPoint) (*MeasureResult, error)
 	// sem bounds concurrent runner invocations (blocking queue).
 	sem chan struct{}
+	// measureSem does the same for measurement sheets.
+	measureSem chan struct{}
 	// now is injected for deterministic exp checks in tests.
 	now func() time.Time
 }
@@ -75,6 +77,7 @@ func NewHandler(secret string, allowOrigins []string) *Handler {
 		runner:        defaultRunner,
 		measureRunner: defaultMeasureRunner,
 		sem:           make(chan struct{}, maxConcurrentRunners),
+		measureSem:    make(chan struct{}, maxConcurrentMeasures),
 		now:           time.Now,
 	}
 }

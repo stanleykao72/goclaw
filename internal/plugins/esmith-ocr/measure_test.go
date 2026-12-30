@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -113,17 +115,58 @@ func TestParseMeasureSameIDTwiceIsUnclear(t *testing.T) {
 
 func TestMeasureReadsWithClaudeAndOnlyReads(t *testing.T) {
 	t.Setenv(envOCRProvider, "agy")
-	t.Setenv(envMeasureProvider, "")
+	t.Setenv("ESMITH_MEASURE_PROVIDER", "agy")
 	t.Setenv(envMeasureModel, "")
 	cfg := loadMeasureConfig()
-	if cfg.Provider != "claude" {
-		t.Fatalf("the receipt provider must not decide who sees the sheets: %+v", cfg)
+	if cfg.Provider != "claude" || cfg.Bin != "claude" {
+		t.Fatalf("no setting may send the sheets to another provider: %+v", cfg)
 	}
-	spec, err := buildMeasureSpec(cfg, "p", "/tmp/x.jpg")
+	args := buildMeasureSpec(cfg, "p", "/tmp/x").Args
+	if at := slices.Index(args, "--tools"); at < 0 || args[at+1] != "Read" {
+		t.Fatalf("args %v", args)
+	}
+	// a rule for Read would open every file of the server
+	for _, never := range []string{"--allowedTools", "--dangerously-skip-permissions", "bypassPermissions"} {
+		if slices.Contains(args, never) {
+			t.Fatalf("%s in %v", never, args)
+		}
+	}
+	if !slices.Contains(args, "--no-session-persistence") {
+		t.Fatalf("the photo would stay on the server: %v", args)
+	}
+}
+
+func TestMeasureRunsAloneWithItsPhotoAndWithoutSecrets(t *testing.T) {
+	work := t.TempDir()
+	// stands in for the CLI: says where it is, what is there and what it knows
+	bin := filepath.Join(work, "claude")
+	report := filepath.Join(work, "report")
+	script := "#!/bin/sh\n{ pwd; ls -A; env; } > " + report + "\necho '{\"items\":[]}'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	photo := filepath.Join(work, "photo.jpg")
+	if err := os.WriteFile(photo, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMeasureBin, bin)
+	t.Setenv("SOME_GATEWAY_SECRET", "do-not-pass")
+	t.Setenv("CLAUDE_CONFIG_DIR", "/kept")
+	if res, err := defaultMeasureRunner(t.Context(), photo, threePoints); err != nil || res == nil {
+		t.Fatalf("res %v err %v", res, err)
+	}
+	raw, err := os.ReadFile(report)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(spec.Args, "bypassPermissions") || !slices.Contains(spec.Args, "--tools") {
-		t.Fatalf("args %v", spec.Args)
+	lines := strings.Split(string(raw), "\n")
+	if lines[0] == work || lines[1] != "sheet.jpg" {
+		t.Fatalf("not alone with the photo: %q", lines[:3])
+	}
+	if strings.Contains(string(raw), "do-not-pass") || !slices.Contains(lines, "CLAUDE_CONFIG_DIR=/kept") {
+		t.Fatalf("environment: %s", raw)
+	}
+	if _, err := os.Stat(lines[0]); !os.IsNotExist(err) {
+		t.Fatalf("the directory stays: %v", err)
 	}
 }

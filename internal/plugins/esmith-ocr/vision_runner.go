@@ -67,7 +67,9 @@ type runSpec struct {
 	Args          []string
 	LastMsgPath   string // if set, parse this file instead of stdout (codex -o)
 	CleanupPaths  []string
-	AttachViaFlag bool // documentation/logging only
+	AttachViaFlag bool     // documentation/logging only
+	Dir           string   // working directory; empty: this process's
+	Env           []string // environment; nil: this process's
 }
 
 func envTrim(key string) string {
@@ -280,6 +282,7 @@ func runVision(ctx context.Context, cfg visionConfig, build func() (runSpec, err
 	}()
 
 	cmd := exec.CommandContext(ctx, cfg.Bin, spec.Args...)
+	cmd.Dir, cmd.Env = spec.Dir, spec.Env // empty: those of this process
 	out, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {
