@@ -32,6 +32,7 @@ const (
 //   - pancake:  internal/channels/pancake/media_handler.go:18
 //   - facebook: internal/channels/facebook/facebook.go:205
 //   - mattermost: internal/channels/mattermost/send.go:46
+//   - line: internal/channels/line/send.go (local files need gateway.public_url)
 //
 // NOT in this list:
 //   - zalo_oa: internal/channels/zalo/zalo.go:115 — Send() does NOT consume msg.Media
@@ -45,6 +46,7 @@ var mediaCapableTypes = map[string]bool{
 	TypePancake:      true,
 	TypeFacebook:     true,
 	TypeMattermost:   true,
+	TypeLine:         true,
 }
 
 var mediaBatchCapabilities = map[string]MediaBatchCapability{

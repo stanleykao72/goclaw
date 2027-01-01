@@ -335,6 +335,14 @@
     "app_id": {
       "label": "App ID"
     },
+    "channel_access_token": {
+      "label": "Channel Access Token",
+      "help": "长期令牌，来自 LINE Developers Console → 您的频道 → Messaging API"
+    },
+    "channel_secret": {
+      "label": "Channel Secret",
+      "help": "来自 LINE Developers Console → 您的频道 → Basic settings。用于验证 Webhook 签名。"
+    },
     "app_secret": {
       "label": "App Secret"
     },

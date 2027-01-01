@@ -12,6 +12,7 @@ export const channelTypeLabels: Record<string, string> = {
   discord: "Discord",
   slack: "Slack",
   mattermost: "Mattermost",
+  line: "LINE",
   feishu: "Feishu / Lark",
   zalo_oa: "Zalo OA",
   zalo_personal: "Zalo Personal",

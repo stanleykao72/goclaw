@@ -551,3 +551,37 @@ func TestMattermostBotTokenIsSecret(t *testing.T) {
 		t.Error("StripSecrets must clear bot_token before saving config.json")
 	}
 }
+
+func TestLoad_ChannelAutoEnable_Line(t *testing.T) {
+	t.Setenv("GOCLAW_LINE_CHANNEL_ACCESS_TOKEN", "line-token")
+	t.Setenv("GOCLAW_LINE_CHANNEL_SECRET", "line-secret")
+
+	cfg, err := Load("/nonexistent/path")
+	if err != nil {
+		t.Fatalf("load error: %v", err)
+	}
+	ln := cfg.Channels.Line
+	if !ln.Enabled || ln.ChannelAccessToken != "line-token" || ln.ChannelSecret != "line-secret" {
+		t.Errorf("LINE should be auto-enabled from env, got enabled=%t", ln.Enabled)
+	}
+}
+
+func TestLineCredentialsAreSecret(t *testing.T) {
+	cfg := Default()
+	cfg.Channels.Line.ChannelAccessToken = "line-token"
+	cfg.Channels.Line.ChannelSecret = "line-secret"
+
+	masked := cfg.MaskedCopy()
+	if masked.Channels.Line.ChannelAccessToken != secretMask || masked.Channels.Line.ChannelSecret != secretMask {
+		t.Error("MaskedCopy must mask the LINE credentials")
+	}
+	masked.StripMaskedSecrets()
+	if masked.Channels.Line.ChannelAccessToken != "" || masked.Channels.Line.ChannelSecret != "" {
+		t.Error("StripMaskedSecrets must drop the masked LINE credentials")
+	}
+
+	cfg.StripSecrets()
+	if cfg.Channels.Line.ChannelAccessToken != "" || cfg.Channels.Line.ChannelSecret != "" {
+		t.Error("StripSecrets must clear the LINE credentials before saving config.json")
+	}
+}

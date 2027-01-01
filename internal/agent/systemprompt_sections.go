@@ -547,7 +547,7 @@ func buildRuntimeSection(cfg SystemPromptConfig) []string {
 }
 
 // buildChannelFormattingHint returns platform-specific formatting guidance.
-// Zalo does not render any markup, so we instruct the model to use plain text.
+// Zalo and LINE do not render any markup, so we instruct the model to use plain text.
 // Mattermost renders Markdown and can show message attachment cards.
 func buildChannelFormattingHint(channelType string) []string {
 	switch channelType {
@@ -561,11 +561,15 @@ func buildChannelFormattingHint(channelType string) []string {
 			"The block is removed from the text and rendered as a card under your message. Use it only when a card is clearly better than plain Markdown.",
 			"",
 		}
-	case "zalo", "zalo_personal":
+	case "zalo", "zalo_personal", "line":
+		platform := "Zalo"
+		if channelType == "line" {
+			platform = "LINE"
+		}
 		return []string{
 			"## Output Formatting",
 			"",
-			"This channel (Zalo) does NOT support any text formatting — no Markdown, no HTML, no bold/italic/code.",
+			"This channel (" + platform + ") does NOT support any text formatting — no Markdown, no HTML, no bold/italic/code.",
 			"Always respond in clean plain text. Do not use **, __, `, ```, #, > or any markup syntax.",
 			"For lists use simple dashes or bullets (•). For code, just paste the code as-is without fencing.",
 			"",

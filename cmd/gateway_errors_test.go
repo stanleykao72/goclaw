@@ -29,13 +29,12 @@ func TestIsExternalChannel(t *testing.T) {
 		{"pancake", channels.TypePancake, true},
 		{"slack", channels.TypeSlack, true},
 		{"mattermost", channels.TypeMattermost, true},
+		{"line", channels.TypeLine, true},
 
 		// Internal / unknown channel types — errors must still surface.
 		{"ws", "ws", false},
 		{"empty", "", false},
 		{"unknown", "myplatform", false},
-		// "line" is a Pancake sub-platform, not a top-level channel type.
-		{"line_not_top_level", "line", false},
 		// Legacy short "zalo" string must NOT match — real constants are zalo_oa / zalo_personal.
 		{"zalo_short_form", "zalo", false},
 	}

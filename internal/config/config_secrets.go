@@ -55,6 +55,8 @@ func (c *Config) MaskedCopy() *Config {
 	maskNonEmpty(&cp.Channels.Slack.BotToken)
 	maskNonEmpty(&cp.Channels.Slack.AppToken)
 	maskNonEmpty(&cp.Channels.Mattermost.BotToken)
+	maskNonEmpty(&cp.Channels.Line.ChannelAccessToken)
+	maskNonEmpty(&cp.Channels.Line.ChannelSecret)
 	maskNonEmpty(&cp.Channels.Zalo.Token)
 	maskNonEmpty(&cp.Channels.Zalo.WebhookSecret)
 	maskNonEmpty(&cp.Channels.Feishu.AppID)
@@ -115,6 +117,8 @@ func (c *Config) StripSecrets() {
 	c.Channels.Slack.BotToken = ""
 	c.Channels.Slack.AppToken = ""
 	c.Channels.Mattermost.BotToken = ""
+	c.Channels.Line.ChannelAccessToken = ""
+	c.Channels.Line.ChannelSecret = ""
 	c.Channels.Zalo.Token = ""
 	c.Channels.Zalo.WebhookSecret = ""
 	c.Channels.Feishu.AppID = ""
@@ -178,6 +182,8 @@ func (c *Config) StripMaskedSecrets() {
 	stripIfMasked(&c.Channels.Slack.BotToken)
 	stripIfMasked(&c.Channels.Slack.AppToken)
 	stripIfMasked(&c.Channels.Mattermost.BotToken)
+	stripIfMasked(&c.Channels.Line.ChannelAccessToken)
+	stripIfMasked(&c.Channels.Line.ChannelSecret)
 	stripIfMasked(&c.Channels.Zalo.Token)
 	stripIfMasked(&c.Channels.Zalo.WebhookSecret)
 	stripIfMasked(&c.Channels.Feishu.AppID)

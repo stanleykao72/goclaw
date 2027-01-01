@@ -285,6 +285,14 @@
       "help": "선택사항: 커스텀 봇 식별을 위한 사용자 OAuth 토큰. 기본 봇 식별을 사용하려면 비워두세요."
     },
     "app_id": { "label": "앱 ID" },
+    "channel_access_token": {
+      "label": "채널 액세스 토큰",
+      "help": "LINE Developers Console → 채널 → Messaging API의 장기 토큰"
+    },
+    "channel_secret": {
+      "label": "채널 시크릿",
+      "help": "LINE Developers Console → 채널 → Basic settings. 웹훅 서명 검증에 사용됩니다."
+    },
     "app_secret": { "label": "앱 시크릿" },
     "encrypt_key": { "label": "암호화 키", "help": "웹훅 모드용" },
     "verification_token": {

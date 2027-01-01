@@ -217,6 +217,8 @@ func (c *Config) applyEnvOverrides() {
 	envStr("GOCLAW_SLACK_USER_TOKEN", &c.Channels.Slack.UserToken)
 	envStr("GOCLAW_MATTERMOST_SERVER_URL", &c.Channels.Mattermost.ServerURL)
 	envStr("GOCLAW_MATTERMOST_BOT_TOKEN", &c.Channels.Mattermost.BotToken)
+	envStr("GOCLAW_LINE_CHANNEL_ACCESS_TOKEN", &c.Channels.Line.ChannelAccessToken)
+	envStr("GOCLAW_LINE_CHANNEL_SECRET", &c.Channels.Line.ChannelSecret)
 
 	// TTS secrets
 	envStr("GOCLAW_TTS_OPENAI_API_KEY", &c.Tts.OpenAI.APIKey)
@@ -243,6 +245,9 @@ func (c *Config) applyEnvOverrides() {
 	}
 	if c.Channels.Mattermost.ServerURL != "" && c.Channels.Mattermost.BotToken != "" {
 		c.Channels.Mattermost.Enabled = true
+	}
+	if c.Channels.Line.ChannelAccessToken != "" && c.Channels.Line.ChannelSecret != "" {
+		c.Channels.Line.Enabled = true
 	}
 
 	// Claude CLI provider

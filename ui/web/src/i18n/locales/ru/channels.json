@@ -314,6 +314,14 @@
       "help": "Необязательно: пользовательский OAuth-токен для собственной идентичности бота. Оставьте пустым, чтобы использовать идентичность бота по умолчанию."
     },
     "app_id": { "label": "App ID" },
+    "channel_access_token": {
+      "label": "Токен доступа канала",
+      "help": "Долгосрочный токен: LINE Developers Console → ваш канал → Messaging API"
+    },
+    "channel_secret": {
+      "label": "Секрет канала",
+      "help": "LINE Developers Console → ваш канал → Basic settings. Используется для проверки подписи вебхуков."
+    },
     "app_secret": { "label": "Секрет приложения" },
     "encrypt_key": { "label": "Ключ шифрования", "help": "Для режима вебхука" },
     "verification_token": {

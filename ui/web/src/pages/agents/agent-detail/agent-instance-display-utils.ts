@@ -33,6 +33,7 @@ const CHANNEL_PREFIX_LABELS: Array<[string, string]> = [
   ["lark", "Lark"],
   ["slack", "Slack"],
   ["mattermost", "Mattermost"],
+  ["line", "LINE"],
   ["zalo", "Zalo"],
 ];
 

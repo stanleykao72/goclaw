@@ -99,6 +99,10 @@ export const credentialsSchema: Record<string, FieldDef[]> = {
   mattermost: [
     { key: "bot_token", label: "Bot Token", type: "password", required: true, help: "Access token of a bot account (Integrations → Bot Accounts) or a personal access token" },
   ],
+  line: [
+    { key: "channel_access_token", label: "Channel Access Token", type: "password", required: true, help: "Long-lived token from LINE Developers Console → your channel → Messaging API" },
+    { key: "channel_secret", label: "Channel Secret", type: "password", required: true, help: "From LINE Developers Console → your channel → Basic settings. Used to verify webhook signatures." },
+  ],
   feishu: [
     { key: "app_id", label: "App ID", type: "text", required: true, placeholder: "cli_xxxxx" },
     { key: "app_secret", label: "App Secret", type: "password", required: true },
@@ -206,6 +210,14 @@ export const configSchema: Record<string, FieldDef[]> = {
     { key: "group_dm_as_direct", label: "Group messages as DMs", type: "boolean", defaultValue: false, help: "Treat group direct messages (3–8 people) like DMs: reply to every message without @mention or threads. The group policy still applies and the conversation stays one shared group session. Off = handle them like channels." },
     { key: "reaction_level", label: "Reaction Level", type: "select", options: [{ value: "off", label: "Off" }, { value: "minimal", label: "Minimal (thinking + done)" }, { value: "full", label: "Full (all status emoji)" }], defaultValue: "off", help: "Show emoji reactions on user messages during agent processing" },
     { key: "allow_from", label: "Allowed Users", type: "tags", help: "Mattermost user IDs or channel IDs allowed to interact; empty = no allowlist filter" },
+    ...chatBehaviorOverrideFields,
+  ],
+  line: [
+    { key: "dm_policy", label: "DM Policy", type: "select", options: dmPolicyOptions, defaultValue: "pairing", help: "How to handle direct messages from unknown users" },
+    { key: "group_policy", label: "Group Policy", type: "select", options: groupPolicyOptions, defaultValue: "pairing", help: "How to handle messages from groups and multi-person chats" },
+    { key: "require_mention", label: "Require @mention in groups", type: "boolean", defaultValue: true, help: "Bot only responds when explicitly @mentioned in groups (recommended)" },
+    { key: "history_limit", label: "Group History Limit", type: "number", defaultValue: 50, help: "Max pending group messages for context (0 = disabled)" },
+    { key: "allow_from", label: "Allowed Users", type: "tags", help: "LINE user IDs or group IDs" },
     ...chatBehaviorOverrideFields,
   ],
   feishu: [

@@ -6,9 +6,11 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/nextlevelbuilder/goclaw/internal/config"
 	"github.com/nextlevelbuilder/goclaw/internal/edition"
@@ -69,6 +71,37 @@ func (h *FilesHandler) handleSign(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"url": urlPath + "?ft=" + ft,
 	})
+}
+
+// PublicLinkTTL is how long a link from PublicURLFunc stays valid. External
+// platforms may load the file when a recipient opens the chat, not on delivery.
+// Links also end with the process, because the signing key lives in memory.
+const PublicLinkTTL = 7 * 24 * time.Hour
+
+// PublicURLFunc returns a function that maps a local file to a signed absolute
+// URL for platforms that fetch media themselves. It reports false for every
+// file when baseURL is not https, and for files this handler would not serve.
+func (h *FilesHandler) PublicURLFunc(baseURL string) func(path string) (string, bool) {
+	base, err := url.Parse(strings.TrimRight(baseURL, "/"))
+	if err != nil || base.Scheme != "https" || base.Host == "" {
+		return func(string) (string, bool) { return "", false }
+	}
+	return func(path string) (string, bool) {
+		if !filepath.IsAbs(path) || strings.Contains(path, "..") {
+			return "", false
+		}
+		file, _, _, ok := h.openValidatedFile(nil, filepath.Clean(path), true)
+		if !ok {
+			return "", false
+		}
+		_ = file.Close()
+
+		urlPath := fileURLPath(path)
+		link := *base
+		link.Path = base.Path + urlPath
+		link.RawQuery = "ft=" + SignFileToken(urlPath, FileSigningKey(), PublicLinkTTL)
+		return link.String(), true
+	}
 }
 
 func (h *FilesHandler) auth(next http.HandlerFunc) http.HandlerFunc {

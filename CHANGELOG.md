@@ -16,6 +16,12 @@ All notable changes to GoClaw are documented here. For full documentation, see [
 
 ### Added
 
+- **LINE channel** — new `line` channel type for the LINE Messaging API: one signed
+  webhook shared by all instances, DM and group policies with pairing, mention gating
+  with group history, and replies through the free reply API with a push fallback.
+  Files on the gateway are delivered through signed links when `gateway.public_url`
+  is set. See `docs/05-channels-messaging.md` § 18 (LINE).
+
 - **Task detail dialog shows the full task UUID with one-click copy** — the
   short identifier (`T-015-cc8e`) carries only the last four hex characters of
   the UUID, while the agent-facing `team_tasks` tool and RPCs take the full

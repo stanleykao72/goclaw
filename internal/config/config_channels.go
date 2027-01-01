@@ -65,6 +65,7 @@ type ChannelsConfig struct {
 	Discord           DiscordConfig            `json:"discord"`
 	Slack             SlackConfig              `json:"slack"`
 	Mattermost        MattermostConfig         `json:"mattermost"`
+	Line              LineConfig               `json:"line"`
 	WhatsApp          WhatsAppConfig           `json:"whatsapp"`
 	Zalo              ZaloConfig               `json:"zalo"`
 	ZaloPersonal      ZaloPersonalConfig       `json:"zalo_personal"`
@@ -203,6 +204,20 @@ type MattermostConfig struct {
 	ChatBehavior    *ChatBehaviorConfig `json:"chat_behavior,omitempty"`      // override gateway chat behavior (nil = inherit)
 	ThreadTTL       *int                `json:"thread_ttl,omitempty"`         // hours before thread participation expires (default 24, 0=always require @mention)
 	GroupDMAsDirect *bool               `json:"group_dm_as_direct,omitempty"` // answer group DMs (channel type G) flat like DMs, without mention or threads; still group peers (default false = like channels)
+}
+
+// LineConfig configures a LINE Messaging API channel.
+type LineConfig struct {
+	Enabled            bool                `json:"enabled"`
+	ChannelAccessToken string              `json:"channel_access_token"`
+	ChannelSecret      string              `json:"channel_secret"`
+	AllowFrom          FlexibleStringSlice `json:"allow_from"`                // LINE user IDs or group/room IDs
+	DMPolicy           string              `json:"dm_policy,omitempty"`       // "pairing" (default), "allowlist", "open", "disabled"
+	GroupPolicy        string              `json:"group_policy,omitempty"`    // "pairing" (default for DB instances), "open" (default for config), "allowlist", "disabled"
+	RequireMention     *bool               `json:"require_mention,omitempty"` // only respond in groups when the bot is @mentioned (default true)
+	HistoryLimit       *int                `json:"history_limit,omitempty"`   // max pending group messages for context (default 50, 0=disabled)
+	BlockReply         *bool               `json:"block_reply,omitempty"`     // override gateway block_reply (nil = inherit)
+	ChatBehavior       *ChatBehaviorConfig `json:"chat_behavior,omitempty"`   // override gateway chat behavior (nil = inherit)
 }
 
 type WhatsAppConfig struct {

@@ -14,6 +14,7 @@ import (
 	"github.com/nextlevelbuilder/goclaw/internal/channels"
 	"github.com/nextlevelbuilder/goclaw/internal/channels/discord"
 	"github.com/nextlevelbuilder/goclaw/internal/channels/feishu"
+	linechannel "github.com/nextlevelbuilder/goclaw/internal/channels/line"
 	"github.com/nextlevelbuilder/goclaw/internal/channels/mattermost"
 	slackchannel "github.com/nextlevelbuilder/goclaw/internal/channels/slack"
 	"github.com/nextlevelbuilder/goclaw/internal/channels/telegram"
@@ -31,7 +32,7 @@ import (
 
 // registerConfigChannels registers config-based channels as fallback when no DB instances are loaded.
 // audioMgr is optional (nil = STT disabled for channels).
-func registerConfigChannels(cfg *config.Config, channelMgr *channels.Manager, msgBus *bus.MessageBus, pgStores *store.Stores, instanceLoader *channels.InstanceLoader, audioMgr *audio.Manager) {
+func registerConfigChannels(cfg *config.Config, channelMgr *channels.Manager, msgBus *bus.MessageBus, pgStores *store.Stores, instanceLoader *channels.InstanceLoader, audioMgr *audio.Manager, lineMediaURL linechannel.MediaURLFunc) {
 	if instanceLoader != nil {
 		return
 	}
@@ -141,6 +142,21 @@ func registerConfigChannels(cfg *config.Config, channelMgr *channels.Manager, ms
 			} else {
 				channelMgr.RegisterChannel(channels.TypeMattermost, mm)
 				slog.Info("mattermost channel enabled (config)")
+			}
+		}
+	}
+
+	if cfg.Channels.Line.Enabled {
+		if cfg.Channels.Line.ChannelAccessToken == "" || cfg.Channels.Line.ChannelSecret == "" {
+			recordMissingConfig(channels.TypeLine, "Set channels.line.channel_access_token and channels.line.channel_secret in config.")
+		} else {
+			ln, err := linechannel.New(cfg.Channels.Line, msgBus, pgStores.Pairing, pgStores.PendingMessages, lineMediaURL)
+			if err != nil {
+				channelMgr.RecordFailure(channels.TypeLine, "", err)
+				slog.Error("failed to initialize line channel", "error", err)
+			} else {
+				channelMgr.RegisterChannel(channels.TypeLine, ln)
+				slog.Info("line channel enabled (config)")
 			}
 		}
 	}

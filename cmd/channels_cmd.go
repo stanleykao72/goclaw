@@ -97,6 +97,7 @@ func runChannelsAdd() {
 		{"Discord", "discord"},
 		{"Slack", "slack"},
 		{"Mattermost", "mattermost"},
+		{"LINE", "line"},
 	}
 	channelType, err := promptSelect("Channel type", typeOptions, 0)
 	if err != nil {
@@ -155,6 +156,19 @@ func runChannelsAdd() {
 			return
 		}
 		creds["bot_token"] = token
+	case "line":
+		token, err := promptPassword("Channel access token", "from LINE Developers Console → Messaging API")
+		if err != nil || token == "" {
+			fmt.Println("Cancelled.")
+			return
+		}
+		creds["channel_access_token"] = token
+		secret, err := promptPassword("Channel secret", "from LINE Developers Console → Basic settings")
+		if err != nil || secret == "" {
+			fmt.Println("Cancelled.")
+			return
+		}
+		creds["channel_secret"] = secret
 	}
 
 	// Step 4: Bind to agent

@@ -583,6 +583,7 @@ Relevant for `POST /v1/webhooks/message` with `media_url`.
 | `zalo_personal` | yes | yes |
 | `pancake` | yes | yes |
 | `facebook` | yes | yes |
+| `line` | yes | yes (see [LINE outbound media](./05-channels-messaging.md#line-outbound-media)) |
 | `zalo_oa` | yes | no |
 
 When `media_url` is sent to a non-media-capable channel:

@@ -19,6 +19,7 @@ const CHANNEL_META: Record<string, { label: string; secretEnv: string; secretFie
   discord: { label: "Discord", secretEnv: "GOCLAW_DISCORD_TOKEN", secretField: "token" },
   slack: { label: "Slack", secretEnv: "GOCLAW_SLACK_BOT_TOKEN", secretField: "bot_token" },
   mattermost: { label: "Mattermost", secretEnv: "GOCLAW_MATTERMOST_BOT_TOKEN", secretField: "bot_token" },
+  line: { label: "LINE", secretEnv: "GOCLAW_LINE_CHANNEL_ACCESS_TOKEN", secretField: "channel_access_token" },
   whatsapp: { label: "WhatsApp", secretEnv: "", secretField: "" },
   zalo: { label: "Zalo", secretEnv: "GOCLAW_ZALO_TOKEN", secretField: "token" },
   feishu: { label: "Feishu / Lark", secretEnv: "GOCLAW_FEISHU_APP_SECRET", secretField: "app_secret" },

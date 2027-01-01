@@ -335,6 +335,14 @@
     "app_id": {
       "label": "App ID"
     },
+    "channel_access_token": {
+      "label": "Channel Access Token",
+      "help": "Token dài hạn từ LINE Developers Console → kênh của bạn → Messaging API"
+    },
+    "channel_secret": {
+      "label": "Channel Secret",
+      "help": "Từ LINE Developers Console → kênh của bạn → Basic settings. Dùng để xác minh chữ ký webhook."
+    },
     "app_secret": {
       "label": "App Secret"
     },

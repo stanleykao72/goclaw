@@ -3,6 +3,7 @@ export const CHANNEL_TYPES = [
   { value: "discord", label: "Discord" },
   { value: "facebook", label: "Facebook" },
   { value: "feishu", label: "Feishu / Lark" },
+  { value: "line", label: "LINE" },
   { value: "mattermost", label: "Mattermost" },
   { value: "pancake", label: "Pancake (pages.fm)" },
   { value: "slack", label: "Slack" },

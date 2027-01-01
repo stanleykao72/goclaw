@@ -125,6 +125,7 @@ func runDoctor() {
 		checkChannel("Zalo", cfg.Channels.Zalo.Enabled, cfg.Channels.Zalo.Token != "")
 		checkChannel("Feishu", cfg.Channels.Feishu.Enabled, cfg.Channels.Feishu.AppID != "")
 		checkChannel("Mattermost", cfg.Channels.Mattermost.Enabled, cfg.Channels.Mattermost.ServerURL != "" && cfg.Channels.Mattermost.BotToken != "")
+		checkChannel("LINE", cfg.Channels.Line.Enabled, cfg.Channels.Line.ChannelAccessToken != "" && cfg.Channels.Line.ChannelSecret != "")
 		checkChannel("WhatsApp", cfg.Channels.WhatsApp.Enabled, cfg.Channels.WhatsApp.Enabled)
 	}
 

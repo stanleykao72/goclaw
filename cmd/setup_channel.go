@@ -22,6 +22,7 @@ func setupChannelStep() {
 		{"Discord", "discord"},
 		{"Slack", "slack"},
 		{"Mattermost", "mattermost"},
+		{"LINE", "line"},
 	}
 	channelType, err := promptSelect("Channel type", typeOptions, 0)
 	if err != nil {
@@ -71,6 +72,17 @@ func setupChannelStep() {
 			return
 		}
 		creds["bot_token"] = token
+	case "line":
+		token, err := promptPassword("Channel access token", "from LINE Developers Console → Messaging API")
+		if err != nil || token == "" {
+			return
+		}
+		creds["channel_access_token"] = token
+		secret, err := promptPassword("Channel secret", "from LINE Developers Console → Basic settings")
+		if err != nil || secret == "" {
+			return
+		}
+		creds["channel_secret"] = secret
 	}
 
 	// Bind to agent

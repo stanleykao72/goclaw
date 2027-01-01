@@ -78,6 +78,7 @@ const (
 	TypeDiscord      = "discord"
 	TypeFacebook     = "facebook"
 	TypeFeishu       = "feishu"
+	TypeLine         = "line"
 	TypeMattermost   = "mattermost"
 	TypePancake      = "pancake"
 	TypeSlack        = "slack"

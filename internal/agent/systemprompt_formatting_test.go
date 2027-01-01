@@ -17,6 +17,15 @@ func TestSystemPromptFormattingHint_MattermostAttachments(t *testing.T) {
 	})
 }
 
+func TestSystemPromptFormattingHint_LinePlainText(t *testing.T) {
+	cfg := fullTestConfig()
+	cfg.ChannelType = "line"
+
+	assertPromptContains(t, BuildSystemPrompt(cfg), []string{
+		"This channel (LINE) does NOT support any text formatting",
+	})
+}
+
 func TestSystemPromptFormattingHint_AbsentForOtherChannels(t *testing.T) {
 	cfg := fullTestConfig()
 	cfg.ChannelType = "telegram"

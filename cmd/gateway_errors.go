@@ -98,7 +98,8 @@ func isExternalChannel(channelType string) bool {
 		channels.TypeZaloPersonal,
 		channels.TypePancake,
 		channels.TypeSlack,
-		channels.TypeMattermost:
+		channels.TypeMattermost,
+		channels.TypeLine:
 		return true
 	}
 	return false

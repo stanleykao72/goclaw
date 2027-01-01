@@ -13,6 +13,7 @@ flowchart LR
         DC["Discord"]
         SL["Slack"]
         MM["Mattermost"]
+        LN["LINE"]
         FS["Feishu/Lark"]
         ZL["Zalo Bot"]
         ZLP["Zalo Personal"]
@@ -38,6 +39,7 @@ flowchart LR
     DC --> CH
     SL --> CH
     MM --> CH
+    LN --> CH
     FS --> CH
     ZL --> CH
     ZLP --> CH
@@ -169,11 +171,11 @@ Every channel must implement the base interface:
 | Interface | Purpose | Implemented By |
 |-----------|---------|----------------|
 | `StreamingChannel` | Real-time streaming updates | Mattermost, Telegram, Slack |
-| `WebhookChannel` | Webhook HTTP handler mounting | Facebook, Feishu/Lark, Pancake |
+| `WebhookChannel` | Webhook HTTP handler mounting | Facebook, Feishu/Lark, LINE, Pancake |
 | `ReactionChannel` | Status reactions on messages | Mattermost, Telegram, Slack, Feishu |
 | `ActivityIndicatorChannel` | Ephemeral "agent is working" indicator | Bitrix24 |
-| `BlockReplyChannel` | Override gateway block_reply setting | Discord, Feishu/Lark, Mattermost, Pancake, Slack, Zalo Bot, Zalo Personal |
-| `ChatBehaviorChannel` | Override gateway chat_behavior setting | Bitrix24, Discord, Feishu/Lark, Mattermost, Pancake, Slack, Telegram, WhatsApp, Zalo Bot, Zalo Personal |
+| `BlockReplyChannel` | Override gateway block_reply setting | Discord, Feishu/Lark, LINE, Mattermost, Pancake, Slack, Zalo Bot, Zalo Personal |
+| `ChatBehaviorChannel` | Override gateway chat_behavior setting | Bitrix24, Discord, Feishu/Lark, LINE, Mattermost, Pancake, Slack, Telegram, WhatsApp, Zalo Bot, Zalo Personal |
 | `ReasoningDeliveryChannel` | Override channel-visible reasoning delivery | Telegram |
 
 `BaseChannel` provides a shared implementation that all channels embed: allowlist matching, `HandleMessage()`, `CheckPolicy()`, and user ID extraction.
@@ -260,22 +262,22 @@ flowchart TD
 
 ## 4. Channel Comparison
 
-| Feature | Telegram | Feishu/Lark | Discord | Slack | WhatsApp | Zalo Bot | Zalo Personal | Bitrix24 |
-|---------|----------|-------------|---------|-------|----------|---------|---------------|----------|
-| Connection | Long polling | WS (default) / Webhook | Gateway events | Socket Mode | Direct protocol (in-process) | Long polling | Internal protocol | Long polling (REST) |
-| DM support | Yes | Yes | Yes | Yes | Yes | Yes (DM only) | Yes | Yes |
-| Group support | Yes (mention gating) | Yes | Yes | Yes (mention gating + thread cache) | Yes | No | Yes | Yes |
-| Forum/Topics | Yes (per-topic config) | Yes (topic session mode) | -- | -- | -- | -- | -- | -- |
-| Message limit | 4,096 chars | Configurable (default 4,000) | 2,000 chars | 4,000 chars | WhatsApp native limit | 2,000 chars | 2,000 chars | 4,096 chars |
-| Streaming | Typing indicator | Streaming message cards | Edit "Thinking..." | Edit "Thinking..." (throttled 1s) | No | No | No | No |
-| Media | Photos, voice, files | Images, files (30 MB) | Files, embeds | Files (download w/ SSRF protection) | Images, audio, video, documents | Images (5 MB) | -- | Files (20 MB default) |
-| Speech-to-text | Yes (STT proxy) | -- | -- | -- | -- | -- | -- | -- |
-| Voice routing | Yes (VoiceAgentID) | -- | -- | -- | -- | -- | -- | -- |
-| Rich formatting | Markdown → HTML | Card messages | Markdown | Markdown → mrkdwn | Plain text | Plain text | Plain text | Plain text |
-| Bot commands | 10+ commands | -- | -- | -- | -- | -- | -- | -- |
-| Tool allow list | Per-topic | -- | -- | -- | -- | -- | -- | -- |
-| Pairing support | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| Status reactions | Yes | Yes | -- | Yes | -- | -- | -- | -- |
+| Feature | Telegram | Feishu/Lark | Discord | Slack | WhatsApp | Zalo Bot | Zalo Personal | Bitrix24 | LINE |
+|---------|----------|-------------|---------|-------|----------|---------|---------------|----------|------|
+| Connection | Long polling | WS (default) / Webhook | Gateway events | Socket Mode | Direct protocol (in-process) | Long polling | Internal protocol | Long polling (REST) | Webhook |
+| DM support | Yes | Yes | Yes | Yes | Yes | Yes (DM only) | Yes | Yes | Yes |
+| Group support | Yes (mention gating) | Yes | Yes | Yes (mention gating + thread cache) | Yes | No | Yes | Yes | Yes (mention gating) |
+| Forum/Topics | Yes (per-topic config) | Yes (topic session mode) | -- | -- | -- | -- | -- | -- | -- |
+| Message limit | 4,096 chars | Configurable (default 4,000) | 2,000 chars | 4,000 chars | WhatsApp native limit | 2,000 chars | 2,000 chars | 4,096 chars | 5,000 UTF-16 code units |
+| Streaming | Typing indicator | Streaming message cards | Edit "Thinking..." | Edit "Thinking..." (throttled 1s) | No | No | No | No | Loading animation (DMs) |
+| Media | Photos, voice, files | Images, files (30 MB) | Files, embeds | Files (download w/ SSRF protection) | Images, audio, video, documents | Images (5 MB) | -- | Files (20 MB default) | In: images, audio (20 MB). Out: images, other files as links |
+| Speech-to-text | Yes (STT proxy) | -- | -- | -- | -- | -- | -- | -- | -- |
+| Voice routing | Yes (VoiceAgentID) | -- | -- | -- | -- | -- | -- | -- | -- |
+| Rich formatting | Markdown → HTML | Card messages | Markdown | Markdown → mrkdwn | Plain text | Plain text | Plain text | Plain text | Plain text |
+| Bot commands | 10+ commands | -- | -- | -- | -- | -- | -- | -- | -- |
+| Tool allow list | Per-topic | -- | -- | -- | -- | -- | -- | -- | -- |
+| Pairing support | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| Status reactions | Yes | Yes | -- | Yes | -- | -- | -- | -- | -- |
 
 ---
 
@@ -929,12 +931,56 @@ Auto-enables when both are set. `bot_token` is masked in `config.get` and never 
 
 ---
 
+## 18. LINE
+
+The LINE channel uses the Messaging API: events arrive on a webhook mounted on the gateway port, replies go out through the reply API with a push fallback. Configured as a DB channel instance (Web UI, `goclaw channels add`, HTTP/WS API) or through `channels.line` in `config.json` / env vars (used only when no DB instance loader is active).
+
+### Setup
+
+1. In the [LINE Developers Console](https://developers.line.biz/console/), create a Messaging API channel. Copy the **channel secret** (Basic settings) and issue a long-lived **channel access token** (Messaging API).
+2. Create a channel instance of type `line` with the credentials `channel_access_token` and `channel_secret`.
+3. Restart the gateway if this is its first LINE instance: webhook routes are mounted at startup.
+4. Set the webhook URL to `https://<gateway>/channels/line/webhook`, enable **Use webhook**, and turn off **Auto-reply messages** in the LINE Official Account settings. LINE accepts HTTPS with a public certificate only.
+5. To use the bot in groups, allow it to join group chats in the console.
+
+All LINE instances share the one webhook URL. Each LINE channel signs its deliveries with its own channel secret, and the instance whose secret verifies the signature gets the events. Two instances for the same LINE channel are refused: the second one fails to start.
+
+### Environment Variables
+
+```
+GOCLAW_LINE_CHANNEL_ACCESS_TOKEN  → channels.line.channel_access_token
+GOCLAW_LINE_CHANNEL_SECRET        → channels.line.channel_secret
+```
+
+Auto-enables when both are set. Both are masked in `config.get` and never written to `config.json`. In config mode `group_policy` defaults to `open`; DB instances default to `pairing`.
+
+### LINE Outbound Media
+
+LINE has no upload API. It takes images by public HTTPS URL and bots cannot send other files at all, so:
+
+- A file on the gateway is published as a signed `/v1/files/` link. This needs `gateway.public_url` set to the gateway's public `https://` address. Without it, or for files outside the workspace and data directories (such as temporary files), the text is delivered and the attachment fails with a notice in the chat.
+- JPEG and PNG images up to 1 MB are sent as images. Larger images and every other file type are sent as a link.
+- Links are valid for 7 days and end when the gateway restarts, because the signing key is kept in memory. Anyone who has a link can open that one file until then.
+
+### Key Behaviors
+
+- **Replies and quota**: the first five messages use the reply token of the latest message in the chat (free, valid for about a minute). Everything else is pushed, which counts against the monthly quota. A rate-limit or quota error marks the channel degraded until the next successful push
+- **Mention gating**: `require_mention` default true. Only LINE's own mention of the bot counts (`isSelf`); `@All` does not. Messages without a mention are kept as group history and prepended on the next mention
+- **Peer kinds**: one-on-one chats → direct; groups and multi-person chats → group
+- **Pairing / policies**: same `dm_policy` / `group_policy` semantics as Slack; `allowlist` accepts user IDs or group IDs in `allow_from`. An unpaired group gets the pairing prompt only for messages addressed to the bot
+- **Media**: images and audio are downloaded (20 MB per file). Stickers, videos, files and locations are ignored
+- **Formatting**: LINE shows text literally, so the system prompt asks for plain text and the markers of `**bold**` spans are removed outside code. Messages are split at 5,000 UTF-16 code units, the unit LINE counts in
+- **Redelivery**: events are deduplicated by webhook event ID for 10 minutes
+- **Hooks**: Go code that embeds GoClaw can register a `MessageHook` to observe text, audio and postback events that pass the policy, and answer through `LineSender` (text or Flex messages). See `internal/channels/line/hooks.go`. With a hook registered, audio goes to the hooks instead of the agent
+
+---
+
 ## File Reference
 
 | Module | Path | Purpose |
 |---|---|---|
 | Channel core | `internal/channels/` | `Channel` interface, `BaseChannel` (incl. `HandleMessageMedia()` method), `Manager` (StartAll/StopAll), outbound dispatcher, DB instance loader |
-| Platform adapters | `internal/channels/{telegram,feishu,discord,slack,mattermost,whatsapp,zalo,bitrix24}/` | Per-platform: message handling, formatting, streaming, reactions, media, pairing |
+| Platform adapters | `internal/channels/{telegram,feishu,discord,slack,mattermost,line,whatsapp,zalo,bitrix24}/` | Per-platform: message handling, formatting, streaming, reactions, media, pairing |
 | Bitrix24 media | `internal/channels/bitrix24/download.go`, `send_media.go` | Inbound file download via `imbot.v2.File.download`, outbound upload via `imbot.v2.File.upload` |
 | Audio / STT | `internal/audio/` | Audio manager, STT chain resolution, legacy STT bridge |
 | Pairing & routing | `internal/store/pg/pairing.go`, `cmd/gateway_consumer.go` | Pairing code persistence, inbound message routing and cancel interception |

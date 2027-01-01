@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { configSchema } from "./channel-schemas";
+import { configSchema, credentialsSchema } from "./channel-schemas";
 import { deliveryModelKey, isDeliveryModelKey, isDeliveryProviderKey } from "./channel-delivery-provider-fields";
 import { normalizeReasoningDeliveryConfig, resolveReasoningDeliveryValue } from "./reasoning-delivery-config";
 
@@ -81,6 +81,19 @@ describe("discord configSchema", () => {
     expect(historyLimit).toBeDefined();
     expect(historyLimit!.defaultValue).toBe(200);
     expect(historyLimit!.help).toMatch(/0 = disabled/i);
+  });
+});
+
+describe("line schemas", () => {
+  it("requires both credentials and hides them", () => {
+    const creds = credentialsSchema["line"]!;
+    expect(creds.map((f) => f.key)).toEqual(["channel_access_token", "channel_secret"]);
+    expect(creds.every((f) => f.required && f.type === "password")).toBe(true);
+  });
+
+  it("matches the backend defaults", () => {
+    const defaults = Object.fromEntries(configSchema["line"]!.map((f) => [f.key, f.defaultValue]));
+    expect(defaults).toMatchObject({ dm_policy: "pairing", group_policy: "pairing", require_mention: true, history_limit: 50 });
   });
 });
 
